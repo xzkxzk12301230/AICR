@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const findingRemediationPolicy = "complete-source-replacement-v2-source-contract-recovery"
+const findingRemediationPolicy = "complete-source-replacement-v3-declaration-envelope"
 
 func findingRemediationSource(finding models.Finding) (source ai.RemediationSource) {
 	defer func() {
