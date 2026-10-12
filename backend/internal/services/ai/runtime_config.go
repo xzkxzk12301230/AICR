@@ -12,35 +12,41 @@ import (
 )
 
 type RuntimeConfig struct {
-	Provider            string
-	APIKey              string
-	Model               string
-	BaseURL             string
-	Concurrent          int
-	PerTaskConcurrent   int
-	PerTaskBurst        int
-	RequestsPerSecond   float64
-	Timeout             int
-	Stream              bool
-	Temperature         float64
-	MaxTokens           int
-	ContextWindow       int
-	TopP                float64
-	FrequencyPenalty    float64
-	PresencePenalty     float64
-	ScannerModel        string
-	AnalyzerModel       string
-	ConfirmerModel      string
-	ScannerBatchMax     int
-	Deterministic       bool
-	EmbeddingModel      string
-	EmbeddingBaseURL    string
-	EmbeddingAPIKey     string
-	EmbeddingDimensions int
-	EmbeddingConcurrent int
-	RAGChunkSize        int
-	RAGChunkOverlap     int
-	RAGTopK             int
+	Provider          string
+	APIKey            string
+	Model             string
+	BaseURL           string
+	Concurrent        int
+	PerTaskConcurrent int
+	PerTaskBurst      int
+	RequestsPerSecond float64
+	Timeout           int
+	Stream            bool
+	Temperature       float64
+	MaxTokens         int
+	ContextWindow     int
+	TopP              float64
+	FrequencyPenalty  float64
+	PresencePenalty   float64
+	ScannerModel      string
+	AnalyzerModel     string
+	ConfirmerModel    string
+	ScannerBatchMax   int
+	Deterministic     bool
+	// High-impact review of Critical/High confirmations.
+	AdversarialReview     bool
+	SecondOpinionProvider string
+	SecondOpinionModel    string
+	SecondOpinionBaseURL  string
+	SecondOpinionAPIKey   string
+	EmbeddingModel        string
+	EmbeddingBaseURL      string
+	EmbeddingAPIKey       string
+	EmbeddingDimensions   int
+	EmbeddingConcurrent   int
+	RAGChunkSize          int
+	RAGChunkOverlap       int
+	RAGTopK               int
 }
 
 // DynamicMaxOutputTokens derives a conservative response ceiling from the only
@@ -249,34 +255,39 @@ func runtimeConfigFromGlobal() RuntimeConfig {
 		return RuntimeConfig{}
 	}
 	return NormalizeRuntimeTokenBudget(RuntimeConfig{
-		Provider:            configpkg.Config.LLMProvider,
-		APIKey:              configpkg.Config.LLMAPIKey,
-		Model:               configpkg.Config.LLMModel,
-		BaseURL:             configpkg.Config.LLMBaseURL,
-		Concurrent:          configpkg.Config.LLMConcurrent,
-		Timeout:             configpkg.Config.LLMTimeout,
-		Stream:              configpkg.Config.LLMStream,
-		Temperature:         configpkg.Config.LLMTemperature,
-		MaxTokens:           configpkg.Config.LLMMaxTokens,
-		ContextWindow:       configpkg.Config.LLMContextWindow,
-		TopP:                configpkg.Config.LLMTopP,
-		FrequencyPenalty:    configpkg.Config.LLMFrequencyPenalty,
-		PresencePenalty:     configpkg.Config.LLMPresencePenalty,
-		ScannerModel:        configpkg.Config.AIAgentScannerModel,
-		AnalyzerModel:       configpkg.Config.AIAgentAnalyzerModel,
-		ConfirmerModel:      configpkg.Config.AIAgentConfirmerModel,
-		ScannerBatchMax:     configpkg.Config.AIAgentScannerBatchMax,
-		PerTaskConcurrent:   configpkg.Config.AIAgentPerTaskConcurrency,
-		PerTaskBurst:        configpkg.Config.AIAgentPerTaskBurst,
-		RequestsPerSecond:   configpkg.Config.AIAgentRequestsPerSecond,
-		EmbeddingModel:      configpkg.Config.EmbeddingModel,
-		EmbeddingBaseURL:    configpkg.Config.EmbeddingBaseURL,
-		EmbeddingAPIKey:     configpkg.Config.EmbeddingAPIKey,
-		EmbeddingDimensions: configpkg.Config.EmbeddingDimensions,
-		EmbeddingConcurrent: configpkg.Config.EmbeddingConcurrent,
-		RAGChunkSize:        configpkg.Config.RAGChunkSize,
-		RAGChunkOverlap:     configpkg.Config.RAGChunkOverlap,
-		RAGTopK:             configpkg.Config.RAGTopK,
+		Provider:              configpkg.Config.LLMProvider,
+		APIKey:                configpkg.Config.LLMAPIKey,
+		Model:                 configpkg.Config.LLMModel,
+		BaseURL:               configpkg.Config.LLMBaseURL,
+		Concurrent:            configpkg.Config.LLMConcurrent,
+		Timeout:               configpkg.Config.LLMTimeout,
+		Stream:                configpkg.Config.LLMStream,
+		Temperature:           configpkg.Config.LLMTemperature,
+		MaxTokens:             configpkg.Config.LLMMaxTokens,
+		ContextWindow:         configpkg.Config.LLMContextWindow,
+		TopP:                  configpkg.Config.LLMTopP,
+		FrequencyPenalty:      configpkg.Config.LLMFrequencyPenalty,
+		PresencePenalty:       configpkg.Config.LLMPresencePenalty,
+		ScannerModel:          configpkg.Config.AIAgentScannerModel,
+		AnalyzerModel:         configpkg.Config.AIAgentAnalyzerModel,
+		ConfirmerModel:        configpkg.Config.AIAgentConfirmerModel,
+		ScannerBatchMax:       configpkg.Config.AIAgentScannerBatchMax,
+		AdversarialReview:     configpkg.Config.AIAgentAdversarialReview,
+		SecondOpinionProvider: configpkg.Config.AIAgentSecondOpinionProvider,
+		SecondOpinionModel:    configpkg.Config.AIAgentSecondOpinionModel,
+		SecondOpinionBaseURL:  configpkg.Config.AIAgentSecondOpinionBaseURL,
+		SecondOpinionAPIKey:   configpkg.Config.AIAgentSecondOpinionAPIKey,
+		PerTaskConcurrent:     configpkg.Config.AIAgentPerTaskConcurrency,
+		PerTaskBurst:          configpkg.Config.AIAgentPerTaskBurst,
+		RequestsPerSecond:     configpkg.Config.AIAgentRequestsPerSecond,
+		EmbeddingModel:        configpkg.Config.EmbeddingModel,
+		EmbeddingBaseURL:      configpkg.Config.EmbeddingBaseURL,
+		EmbeddingAPIKey:       configpkg.Config.EmbeddingAPIKey,
+		EmbeddingDimensions:   configpkg.Config.EmbeddingDimensions,
+		EmbeddingConcurrent:   configpkg.Config.EmbeddingConcurrent,
+		RAGChunkSize:          configpkg.Config.RAGChunkSize,
+		RAGChunkOverlap:       configpkg.Config.RAGChunkOverlap,
+		RAGTopK:               configpkg.Config.RAGTopK,
 	})
 }
 
@@ -355,6 +366,17 @@ func applyStoredLLMConfig(runtime *RuntimeConfig, cfg models.LLMConfig) {
 	}
 	if cfg.ScannerBatchMax > 0 {
 		runtime.ScannerBatchMax = cfg.ScannerBatchMax
+	}
+	runtime.AdversarialReview = !cfg.AdversarialReviewDisabled
+	if value := strings.TrimSpace(cfg.SecondOpinionModel); value != "" {
+		runtime.SecondOpinionProvider = strings.TrimSpace(cfg.SecondOpinionProvider)
+		runtime.SecondOpinionModel = value
+		runtime.SecondOpinionBaseURL = strings.TrimSpace(cfg.SecondOpinionBaseURL)
+		runtime.SecondOpinionAPIKey = decryptRuntimeSecret(cfg.SecondOpinionAPIKeyEnc)
+	} else {
+		// A stored configuration without a second model must not inherit
+		// another scope's second-opinion endpoint or secret.
+		runtime.SecondOpinionProvider, runtime.SecondOpinionModel, runtime.SecondOpinionBaseURL, runtime.SecondOpinionAPIKey = "", "", "", ""
 	}
 	if value := decryptRuntimeSecret(cfg.APIKeyEncrypted); value != "" {
 		runtime.APIKey = value
@@ -447,4 +469,44 @@ func applyRuntimeConfigToGlobal(runtime RuntimeConfig) {
 	configpkg.Config.RAGChunkSize = runtime.RAGChunkSize
 	configpkg.Config.RAGChunkOverlap = runtime.RAGChunkOverlap
 	configpkg.Config.RAGTopK = runtime.RAGTopK
+}
+
+// SecondOpinionRuntimeConfig derives the second reviewer's settings. A secret
+// is reused only for the identical provider and endpoint; it is never sent to
+// a different provider.
+func SecondOpinionRuntimeConfig(runtime RuntimeConfig) (RuntimeConfig, bool) {
+	model := strings.TrimSpace(runtime.SecondOpinionModel)
+	if model == "" {
+		return RuntimeConfig{}, false
+	}
+	second := runtime
+	second.Model = model
+	second.ScannerModel, second.AnalyzerModel, second.ConfirmerModel = "", "", ""
+	second.Deterministic = false
+	provider := strings.ToLower(strings.TrimSpace(runtime.SecondOpinionProvider))
+	if provider == "" {
+		provider = strings.ToLower(strings.TrimSpace(runtime.Provider))
+	}
+	baseURL := strings.TrimRight(strings.TrimSpace(runtime.SecondOpinionBaseURL), "/")
+	sameEndpoint := provider == strings.ToLower(strings.TrimSpace(runtime.Provider)) && (baseURL == "" || baseURL == strings.TrimRight(runtime.BaseURL, "/"))
+	second.Provider = provider
+	if baseURL != "" {
+		second.BaseURL = baseURL
+	} else if !sameEndpoint {
+		if info := GetProviderInfo(provider); info != nil {
+			second.BaseURL = info.BaseURL
+		}
+	}
+	switch {
+	case strings.TrimSpace(runtime.SecondOpinionAPIKey) != "":
+		second.APIKey = strings.TrimSpace(runtime.SecondOpinionAPIKey)
+	case sameEndpoint:
+		second.APIKey = runtime.APIKey
+	default:
+		second.APIKey = ""
+	}
+	if !RuntimeConfigAvailable(second) {
+		return RuntimeConfig{}, false
+	}
+	return second, true
 }

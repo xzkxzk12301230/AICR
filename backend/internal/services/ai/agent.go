@@ -4105,7 +4105,8 @@ func confirmationClusterKey(finding FindingInput) string {
 
 // ConfirmerAgent independently reviews high-risk findings before reporting.
 type ConfirmerAgent struct {
-	llm LLMAdapter
+	llm        LLMAdapter
+	highImpact HighImpactReviewConfig
 }
 
 type confirmerParallelResult struct {
@@ -4360,6 +4361,9 @@ Finding:
 			if outcome != "" && outcome != "unchanged" && outcome != "not_applicable" {
 				tighteningCounts["postcheck_"+outcome]++
 			}
+			// Critical/High confirmations must survive an adversarial
+			// refutation and, when configured, a second model's blind review.
+			finding = a.reviewHighImpactConfirmation(ctx, finding, messages, promptFinding)
 		} else {
 			finding.VerificationStatus = "needs_review"
 			finding.Status = "open"

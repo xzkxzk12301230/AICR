@@ -391,6 +391,14 @@ type LLMConfig struct {
 	AgentRequestsPerSecond float64 `json:"agent_requests_per_second"`
 	ScannerBatchMax        int     `json:"scanner_batch_max"`
 
+	// 高危复核：Critical/High 确认后的对抗反驳与第二模型独立盲审
+	AdversarialReviewDisabled bool   `gorm:"not null;default:false" json:"adversarial_review_disabled"`
+	SecondOpinionProvider     string `gorm:"size:50" json:"second_opinion_provider"`
+	SecondOpinionModel        string `gorm:"size:100" json:"second_opinion_model"`
+	SecondOpinionBaseURL      string `gorm:"size:500" json:"second_opinion_base_url"`
+	SecondOpinionAPIKeyEnc    string `gorm:"type:text" json:"-"`
+	SecondOpinionAPIKeyMasked string `gorm:"size:120" json:"second_opinion_api_key_masked"`
+
 	// Embedding 配置
 	EmbeddingModel        string `gorm:"size:100" json:"embedding_model"`
 	EmbeddingBaseURL      string `gorm:"size:500" json:"embedding_base_url"`

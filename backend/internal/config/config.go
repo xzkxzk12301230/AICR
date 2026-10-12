@@ -122,22 +122,29 @@ type AppConfig struct {
 	AIAgentScannerModel       string
 	AIAgentAnalyzerModel      string
 	AIAgentConfirmerModel     string
-	AIAgentMaxFileInputs      int
-	AIAgentMaxFindings        int
-	AIAgentMaxSourceMB        int
-	ScanConcurrency           int
-	ScanConcurrencyLimit      int
-	SandboxImage              string
-	SandboxMemory             string
-	SandboxCPU                float64
-	SandboxConcurrency        int
-	SandboxTimeout            int
-	SandboxEnabled            bool
-	SandboxBuildContext       string
-	SandboxWorkspaceRoot      string
-	SandboxHostWorkspaceRoot  string
-	SandboxTrivyCacheVolume   string
-	SandboxDBUpdateHours      int
+	// High-impact review: adversarial refutation of Critical/High
+	// confirmations and an optional second, independent model.
+	AIAgentAdversarialReview     bool
+	AIAgentSecondOpinionProvider string
+	AIAgentSecondOpinionModel    string
+	AIAgentSecondOpinionBaseURL  string
+	AIAgentSecondOpinionAPIKey   string
+	AIAgentMaxFileInputs         int
+	AIAgentMaxFindings           int
+	AIAgentMaxSourceMB           int
+	ScanConcurrency              int
+	ScanConcurrencyLimit         int
+	SandboxImage                 string
+	SandboxMemory                string
+	SandboxCPU                   float64
+	SandboxConcurrency           int
+	SandboxTimeout               int
+	SandboxEnabled               bool
+	SandboxBuildContext          string
+	SandboxWorkspaceRoot         string
+	SandboxHostWorkspaceRoot     string
+	SandboxTrivyCacheVolume      string
+	SandboxDBUpdateHours         int
 
 	// RAG 配置
 	VectorDBPath    string
@@ -236,33 +243,38 @@ func Load() error {
 		SMTPPassword: getEnv("SMTP_PASSWORD", ""),
 		SMTPFrom:     getEnv("SMTP_FROM", ""),
 
-		MaxAnalyzeFiles:           getEnvInt("MAX_ANALYZE_FILES", 100000),
-		MaxFileSizeKB:             getEnvInt("MAX_FILE_SIZE_KB", 200),
-		AIAgentConcurrency:        getEnvInt("AI_AGENT_CONCURRENCY", 8),
-		AIAgentGlobalConcurrency:  getEnvInt("AI_AGENT_GLOBAL_CONCURRENCY", getEnvInt("AI_AGENT_CONCURRENCY", 8)),
-		AIAgentPerTaskConcurrency: getEnvInt("AI_AGENT_PER_TASK_CONCURRENCY", 2),
-		AIAgentPerTaskBurst:       getEnvInt("AI_AGENT_PER_TASK_BURST", 4),
-		AIAgentRequestsPerSecond:  getEnvFloat("AI_AGENT_REQUESTS_PER_SECOND", 4.0),
-		AIAgentScannerBatchMax:    getEnvInt("AI_AGENT_SCANNER_BATCH_MAX", 16),
-		AIAgentScannerModel:       getEnv("AI_AGENT_SCANNER_MODEL", ""),
-		AIAgentAnalyzerModel:      getEnv("AI_AGENT_ANALYZER_MODEL", ""),
-		AIAgentConfirmerModel:     getEnv("AI_AGENT_CONFIRMER_MODEL", ""),
-		AIAgentMaxFileInputs:      getEnvInt("AI_AGENT_MAX_FILE_INPUTS", DefaultAIAgentMaxFileInputs),
-		AIAgentMaxFindings:        getEnvInt("AI_AGENT_MAX_FINDINGS", DefaultAIAgentMaxFindings),
-		AIAgentMaxSourceMB:        getEnvInt("AI_AGENT_MAX_SOURCE_MB", 128),
-		ScanConcurrency:           getEnvInt("SCAN_CONCURRENCY", 3),
-		ScanConcurrencyLimit:      getEnvInt("SCAN_CONCURRENCY_LIMIT", 3),
-		SandboxImage:              getEnv("SANDBOX_IMAGE", "aicr/sandbox:latest"),
-		SandboxMemory:             getEnv("SANDBOX_MEMORY", "4G"),
-		SandboxCPU:                getEnvFloat("SANDBOX_CPU", 2),
-		SandboxConcurrency:        getEnvInt("SANDBOX_CONCURRENCY", 2),
-		SandboxTimeout:            getEnvInt("SANDBOX_TIMEOUT", 120),
-		SandboxEnabled:            getEnvBool("SANDBOX_ENABLED", false),
-		SandboxBuildContext:       getEnv("SANDBOX_BUILD_CONTEXT", "./docker/sandbox"),
-		SandboxWorkspaceRoot:      getEnv("SANDBOX_WORKSPACE_ROOT", ""),
-		SandboxHostWorkspaceRoot:  getEnv("SANDBOX_HOST_WORKSPACE_ROOT", ""),
-		SandboxTrivyCacheVolume:   getEnv("SANDBOX_TRIVY_CACHE_VOLUME", "aicr-trivy-cache"),
-		SandboxDBUpdateHours:      getEnvInt("SANDBOX_DB_UPDATE_HOURS", 24),
+		MaxAnalyzeFiles:              getEnvInt("MAX_ANALYZE_FILES", 100000),
+		MaxFileSizeKB:                getEnvInt("MAX_FILE_SIZE_KB", 200),
+		AIAgentConcurrency:           getEnvInt("AI_AGENT_CONCURRENCY", 8),
+		AIAgentGlobalConcurrency:     getEnvInt("AI_AGENT_GLOBAL_CONCURRENCY", getEnvInt("AI_AGENT_CONCURRENCY", 8)),
+		AIAgentPerTaskConcurrency:    getEnvInt("AI_AGENT_PER_TASK_CONCURRENCY", 2),
+		AIAgentPerTaskBurst:          getEnvInt("AI_AGENT_PER_TASK_BURST", 4),
+		AIAgentRequestsPerSecond:     getEnvFloat("AI_AGENT_REQUESTS_PER_SECOND", 4.0),
+		AIAgentScannerBatchMax:       getEnvInt("AI_AGENT_SCANNER_BATCH_MAX", 16),
+		AIAgentScannerModel:          getEnv("AI_AGENT_SCANNER_MODEL", ""),
+		AIAgentAnalyzerModel:         getEnv("AI_AGENT_ANALYZER_MODEL", ""),
+		AIAgentConfirmerModel:        getEnv("AI_AGENT_CONFIRMER_MODEL", ""),
+		AIAgentAdversarialReview:     getEnvBool("AI_AGENT_ADVERSARIAL_REVIEW", true),
+		AIAgentSecondOpinionProvider: getEnv("AI_AGENT_SECOND_OPINION_PROVIDER", ""),
+		AIAgentSecondOpinionModel:    getEnv("AI_AGENT_SECOND_OPINION_MODEL", ""),
+		AIAgentSecondOpinionBaseURL:  getEnv("AI_AGENT_SECOND_OPINION_BASE_URL", ""),
+		AIAgentSecondOpinionAPIKey:   getEnv("AI_AGENT_SECOND_OPINION_API_KEY", ""),
+		AIAgentMaxFileInputs:         getEnvInt("AI_AGENT_MAX_FILE_INPUTS", DefaultAIAgentMaxFileInputs),
+		AIAgentMaxFindings:           getEnvInt("AI_AGENT_MAX_FINDINGS", DefaultAIAgentMaxFindings),
+		AIAgentMaxSourceMB:           getEnvInt("AI_AGENT_MAX_SOURCE_MB", 128),
+		ScanConcurrency:              getEnvInt("SCAN_CONCURRENCY", 3),
+		ScanConcurrencyLimit:         getEnvInt("SCAN_CONCURRENCY_LIMIT", 3),
+		SandboxImage:                 getEnv("SANDBOX_IMAGE", "aicr/sandbox:latest"),
+		SandboxMemory:                getEnv("SANDBOX_MEMORY", "4G"),
+		SandboxCPU:                   getEnvFloat("SANDBOX_CPU", 2),
+		SandboxConcurrency:           getEnvInt("SANDBOX_CONCURRENCY", 2),
+		SandboxTimeout:               getEnvInt("SANDBOX_TIMEOUT", 120),
+		SandboxEnabled:               getEnvBool("SANDBOX_ENABLED", false),
+		SandboxBuildContext:          getEnv("SANDBOX_BUILD_CONTEXT", "./docker/sandbox"),
+		SandboxWorkspaceRoot:         getEnv("SANDBOX_WORKSPACE_ROOT", ""),
+		SandboxHostWorkspaceRoot:     getEnv("SANDBOX_HOST_WORKSPACE_ROOT", ""),
+		SandboxTrivyCacheVolume:      getEnv("SANDBOX_TRIVY_CACHE_VOLUME", "aicr-trivy-cache"),
+		SandboxDBUpdateHours:         getEnvInt("SANDBOX_DB_UPDATE_HOURS", 24),
 
 		VectorDBPath:    getEnv("VECTOR_DB_PATH", "./data/vector_db"),
 		EmbeddingModel:  getEnv("EMBEDDING_MODEL", "text-embedding-3-small"),

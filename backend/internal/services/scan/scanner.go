@@ -2679,6 +2679,18 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	ctx = ai.WithLLMTaskID(ctx, task.ID)
 	ctx, responseReuseObserver := ai.ObserveDeterministicResponseReuse(ctx)
 	orchestrator := ai.NewOrchestratorWithStageAdapters(trackedAdapter, trackedScanner, trackedAnalyzer, trackedConfirmer, agentTimeout)
+	// High-impact review. The second model is deliberately not wrapped in the
+	// fatal-error tracker: its unavailability withholds nothing and must never
+	// abort the scan.
+	highImpact := ai.HighImpactReviewConfig{Adversarial: runtime.AdversarialReview}
+	if secondRuntime, ok := ai.SecondOpinionRuntimeConfig(runtime); ok {
+		highImpact.SecondOpinion = ai.NewAdapterWithRuntimeConfig(secondRuntime)
+		agentContext["second_opinion_model"] = secondRuntime.Provider + "/" + secondRuntime.Model
+	}
+	orchestrator.ConfigureHighImpactReview(highImpact)
+	recordAgentCheckpoint(db, task.ID, "high_impact_review", "High-Impact Review", "verification", 0, map[string]interface{}{
+		"policy": ai.HighImpactReviewPolicy, "adversarial": highImpact.Adversarial, "second_opinion": agentContext["second_opinion_model"],
+	})
 	var agentProgressMu sync.Mutex
 	input.Progress = func(progress ai.AgentProgress) {
 		agentProgressMu.Lock()

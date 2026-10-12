@@ -137,6 +137,12 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 		AgentPerTaskBurst      int     `json:"agent_per_task_burst"`
 		AgentRequestsPerSecond float64 `json:"agent_requests_per_second"`
 		ScannerBatchMax        int     `json:"scanner_batch_max"`
+		// High-impact review
+		AdversarialReview     *bool  `json:"adversarial_review"`
+		SecondOpinionProvider string `json:"second_opinion_provider"`
+		SecondOpinionModel    string `json:"second_opinion_model"`
+		SecondOpinionBaseURL  string `json:"second_opinion_base_url"`
+		SecondOpinionAPIKey   string `json:"second_opinion_api_key"`
 		// Embedding
 		EmbeddingModel      string `json:"embedding_model"`
 		EmbeddingBaseURL    string `json:"embedding_base_url"`
@@ -164,6 +170,13 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 	req.ScannerModel = strings.TrimSpace(req.ScannerModel)
 	req.AnalyzerModel = strings.TrimSpace(req.AnalyzerModel)
 	req.ConfirmerModel = strings.TrimSpace(req.ConfirmerModel)
+	req.SecondOpinionProvider = strings.ToLower(strings.TrimSpace(req.SecondOpinionProvider))
+	req.SecondOpinionModel = strings.TrimSpace(req.SecondOpinionModel)
+	req.SecondOpinionBaseURL = strings.TrimRight(strings.TrimSpace(req.SecondOpinionBaseURL), "/")
+	req.SecondOpinionAPIKey = strings.TrimSpace(req.SecondOpinionAPIKey)
+	if req.SecondOpinionModel == "" {
+		req.SecondOpinionProvider, req.SecondOpinionBaseURL, req.SecondOpinionAPIKey = "", "", ""
+	}
 	if req.Provider == "" {
 		req.Provider = strings.ToLower(strings.TrimSpace(configpkg.Config.LLMProvider))
 	}
@@ -310,6 +323,19 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 		apiKeyEnc = enc
 		apiKeyMasked = maskToken(req.APIKey)
 	}
+	var secondKeyEnc, secondKeyMasked string
+	if req.SecondOpinionAPIKey != "" {
+		enc, err := ai.EncryptRuntimeSecret(req.SecondOpinionAPIKey)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "encrypt_error"})
+			return
+		}
+		secondKeyEnc, secondKeyMasked = enc, maskToken(req.SecondOpinionAPIKey)
+	}
+	adversarialDisabled := existing.AdversarialReviewDisabled
+	if req.AdversarialReview != nil {
+		adversarialDisabled = !*req.AdversarialReview
+	}
 	if req.EmbeddingAPIKey != "" {
 		enc, err := ai.EncryptRuntimeSecret(req.EmbeddingAPIKey)
 		if err != nil {
@@ -321,39 +347,45 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 	}
 
 	config := models.LLMConfig{
-		Scope:                  req.Scope,
-		TargetID:               req.TargetID,
-		CreatorID:              userID,
-		Provider:               req.Provider,
-		Model:                  req.Model,
-		BaseURL:                req.BaseURL,
-		APIKeyEncrypted:        apiKeyEnc,
-		APIKeyMasked:           apiKeyMasked,
-		Concurrent:             req.Concurrent,
-		Timeout:                req.Timeout,
-		Stream:                 stream,
-		Temperature:            req.Temperature,
-		MaxTokens:              maxTokens,
-		ContextWindow:          req.ContextWindow,
-		TopP:                   req.TopP,
-		FrequencyPenalty:       req.FrequencyPenalty,
-		PresencePenalty:        req.PresencePenalty,
-		ScannerModel:           req.ScannerModel,
-		AnalyzerModel:          req.AnalyzerModel,
-		ConfirmerModel:         req.ConfirmerModel,
-		AgentPerTaskConcurrent: req.AgentPerTaskConcurrent,
-		AgentPerTaskBurst:      req.AgentPerTaskBurst,
-		AgentRequestsPerSecond: req.AgentRequestsPerSecond,
-		ScannerBatchMax:        req.ScannerBatchMax,
-		EmbeddingModel:         req.EmbeddingModel,
-		EmbeddingBaseURL:       req.EmbeddingBaseURL,
-		EmbeddingAPIKeyEnc:     embKeyEnc,
-		EmbeddingAPIKeyMasked:  embKeyMasked,
-		EmbeddingDimensions:    req.EmbeddingDimensions,
-		EmbeddingConcurrent:    req.EmbeddingConcurrent,
-		RAGChunkSize:           req.RAGChunkSize,
-		RAGChunkOverlap:        req.RAGChunkOverlap,
-		RAGTopK:                req.RAGTopK,
+		Scope:                     req.Scope,
+		TargetID:                  req.TargetID,
+		CreatorID:                 userID,
+		Provider:                  req.Provider,
+		Model:                     req.Model,
+		BaseURL:                   req.BaseURL,
+		APIKeyEncrypted:           apiKeyEnc,
+		APIKeyMasked:              apiKeyMasked,
+		Concurrent:                req.Concurrent,
+		Timeout:                   req.Timeout,
+		Stream:                    stream,
+		Temperature:               req.Temperature,
+		MaxTokens:                 maxTokens,
+		ContextWindow:             req.ContextWindow,
+		TopP:                      req.TopP,
+		FrequencyPenalty:          req.FrequencyPenalty,
+		PresencePenalty:           req.PresencePenalty,
+		ScannerModel:              req.ScannerModel,
+		AnalyzerModel:             req.AnalyzerModel,
+		ConfirmerModel:            req.ConfirmerModel,
+		AgentPerTaskConcurrent:    req.AgentPerTaskConcurrent,
+		AgentPerTaskBurst:         req.AgentPerTaskBurst,
+		AgentRequestsPerSecond:    req.AgentRequestsPerSecond,
+		ScannerBatchMax:           req.ScannerBatchMax,
+		AdversarialReviewDisabled: adversarialDisabled,
+		SecondOpinionProvider:     req.SecondOpinionProvider,
+		SecondOpinionModel:        req.SecondOpinionModel,
+		SecondOpinionBaseURL:      req.SecondOpinionBaseURL,
+		SecondOpinionAPIKeyEnc:    secondKeyEnc,
+		SecondOpinionAPIKeyMasked: secondKeyMasked,
+		EmbeddingModel:            req.EmbeddingModel,
+		EmbeddingBaseURL:          req.EmbeddingBaseURL,
+		EmbeddingAPIKeyEnc:        embKeyEnc,
+		EmbeddingAPIKeyMasked:     embKeyMasked,
+		EmbeddingDimensions:       req.EmbeddingDimensions,
+		EmbeddingConcurrent:       req.EmbeddingConcurrent,
+		RAGChunkSize:              req.RAGChunkSize,
+		RAGChunkOverlap:           req.RAGChunkOverlap,
+		RAGTopK:                   req.RAGTopK,
 	}
 
 	if req.Provider != "ollama" && req.APIKey == "" && (result.RowsAffected == 0 || strings.TrimSpace(existing.APIKeyEncrypted) == "") {
@@ -364,32 +396,36 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 	if result.RowsAffected > 0 {
 		// 更新已有配置
 		updates := map[string]interface{}{
-			"provider":                  config.Provider,
-			"model":                     config.Model,
-			"base_url":                  config.BaseURL,
-			"concurrent":                config.Concurrent,
-			"timeout":                   config.Timeout,
-			"stream":                    config.Stream,
-			"temperature":               config.Temperature,
-			"max_tokens":                config.MaxTokens,
-			"context_window":            config.ContextWindow,
-			"top_p":                     config.TopP,
-			"frequency_penalty":         config.FrequencyPenalty,
-			"presence_penalty":          config.PresencePenalty,
-			"scanner_model":             config.ScannerModel,
-			"analyzer_model":            config.AnalyzerModel,
-			"confirmer_model":           config.ConfirmerModel,
-			"agent_per_task_concurrent": config.AgentPerTaskConcurrent,
-			"agent_per_task_burst":      config.AgentPerTaskBurst,
-			"agent_requests_per_second": config.AgentRequestsPerSecond,
-			"scanner_batch_max":         config.ScannerBatchMax,
-			"embedding_model":           config.EmbeddingModel,
-			"embedding_base_url":        config.EmbeddingBaseURL,
-			"embedding_dimensions":      config.EmbeddingDimensions,
-			"embedding_concurrent":      config.EmbeddingConcurrent,
-			"rag_chunk_size":            config.RAGChunkSize,
-			"rag_chunk_overlap":         config.RAGChunkOverlap,
-			"rag_top_k":                 config.RAGTopK,
+			"provider":                    config.Provider,
+			"model":                       config.Model,
+			"base_url":                    config.BaseURL,
+			"concurrent":                  config.Concurrent,
+			"timeout":                     config.Timeout,
+			"stream":                      config.Stream,
+			"temperature":                 config.Temperature,
+			"max_tokens":                  config.MaxTokens,
+			"context_window":              config.ContextWindow,
+			"top_p":                       config.TopP,
+			"frequency_penalty":           config.FrequencyPenalty,
+			"presence_penalty":            config.PresencePenalty,
+			"scanner_model":               config.ScannerModel,
+			"analyzer_model":              config.AnalyzerModel,
+			"confirmer_model":             config.ConfirmerModel,
+			"agent_per_task_concurrent":   config.AgentPerTaskConcurrent,
+			"agent_per_task_burst":        config.AgentPerTaskBurst,
+			"agent_requests_per_second":   config.AgentRequestsPerSecond,
+			"scanner_batch_max":           config.ScannerBatchMax,
+			"adversarial_review_disabled": config.AdversarialReviewDisabled,
+			"second_opinion_provider":     config.SecondOpinionProvider,
+			"second_opinion_model":        config.SecondOpinionModel,
+			"second_opinion_base_url":     config.SecondOpinionBaseURL,
+			"embedding_model":             config.EmbeddingModel,
+			"embedding_base_url":          config.EmbeddingBaseURL,
+			"embedding_dimensions":        config.EmbeddingDimensions,
+			"embedding_concurrent":        config.EmbeddingConcurrent,
+			"rag_chunk_size":              config.RAGChunkSize,
+			"rag_chunk_overlap":           config.RAGChunkOverlap,
+			"rag_top_k":                   config.RAGTopK,
 		}
 		if req.APIKey != "" || clearInternalKey {
 			updates["api_key_encrypted"] = apiKeyEnc
@@ -397,6 +433,15 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 		} else {
 			config.APIKeyEncrypted = existing.APIKeyEncrypted
 			config.APIKeyMasked = existing.APIKeyMasked
+		}
+		// The second-opinion secret is kept only while the endpoint is
+		// unchanged; clearing the model clears it.
+		if req.SecondOpinionAPIKey != "" {
+			updates["second_opinion_api_key_enc"] = secondKeyEnc
+			updates["second_opinion_api_key_masked"] = secondKeyMasked
+		} else if req.SecondOpinionModel == "" || req.SecondOpinionProvider != existing.SecondOpinionProvider || req.SecondOpinionBaseURL != existing.SecondOpinionBaseURL {
+			updates["second_opinion_api_key_enc"] = ""
+			updates["second_opinion_api_key_masked"] = ""
 		}
 		if req.EmbeddingAPIKey != "" {
 			updates["embedding_api_key_enc"] = embKeyEnc
@@ -450,6 +495,13 @@ func (h *Handler) SaveLLMConfig(c *gin.Context) {
 		configpkg.Config.AIAgentPerTaskBurst = req.AgentPerTaskBurst
 		configpkg.Config.AIAgentRequestsPerSecond = req.AgentRequestsPerSecond
 		configpkg.Config.AIAgentScannerBatchMax = req.ScannerBatchMax
+		configpkg.Config.AIAgentAdversarialReview = !config.AdversarialReviewDisabled
+		configpkg.Config.AIAgentSecondOpinionProvider = config.SecondOpinionProvider
+		configpkg.Config.AIAgentSecondOpinionModel = config.SecondOpinionModel
+		configpkg.Config.AIAgentSecondOpinionBaseURL = config.SecondOpinionBaseURL
+		if plain, err := ai.DecryptRuntimeSecret(config.SecondOpinionAPIKeyEnc); err == nil || config.SecondOpinionAPIKeyEnc == "" {
+			configpkg.Config.AIAgentSecondOpinionAPIKey = plain
+		}
 		configpkg.Config.EmbeddingModel = req.EmbeddingModel
 		configpkg.Config.EmbeddingBaseURL = req.EmbeddingBaseURL
 		if req.EmbeddingAPIKey != "" {
