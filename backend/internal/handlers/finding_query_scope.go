@@ -78,7 +78,10 @@ func formalFindingPredicate(qualifier string) string {
 		scanner, evidence, evidence, filePath,
 		scanner, evidence, evidence, evidence, filePath, line, snippet, functionCode)
 
+	// Informational component risks (unreachable / dev-only dependencies)
+	// are formal evidence but not vulnerabilities; list them only on request.
 	predicate := fmt.Sprintf(`
+		LOWER(COALESCE(`+prefix+`confidence_tier, '')) <> 'informational' AND
 		LOWER(COALESCE(%s, 'open')) NOT IN ('false_positive', 'ignored') AND %s AND (
 			LOWER(COALESCE(%s, '')) = 'confirmed'
 			OR %s
@@ -102,6 +105,34 @@ func applyActiveFindingScope(query *gorm.DB, qualifier string) *gorm.DB {
 // scanner candidate back into a user-facing vulnerability. Rejected/ignored
 // rows remain explicitly queryable for review history and audit purposes.
 func applyFindingVisibilityScope(query *gorm.DB, qualifier, status string, includeReview bool) *gorm.DB {
+	return applyFindingVisibilityScopeWithTier(query, qualifier, status, includeReview, "")
+}
+
+// applyFindingVisibilityScopeWithTier adds the confidence-tier view:
+// "reportable" = deterministic confirmations plus Critical/High model
+// confirmations; a single tier name filters exactly; "informational" lists
+// component risks that the formal scope hides.
+func applyFindingVisibilityScopeWithTier(query *gorm.DB, qualifier, status string, includeReview bool, tier string) *gorm.DB {
+	tier = strings.ToLower(strings.TrimSpace(tier))
+	prefix := findingQueryQualifier(qualifier)
+	switch tier {
+	case "informational":
+		query = applyActiveFindingScope(query, qualifier)
+		return query.Where(fmt.Sprintf("LOWER(COALESCE(%sconfidence_tier, '')) = 'informational'", prefix))
+	case "reportable":
+		query = applyFindingVisibilityScopeWithoutTier(query, qualifier, status, includeReview)
+		return query.Where(fmt.Sprintf("(LOWER(COALESCE(%[1]sconfidence_tier, '')) = 'confirmed' OR (LOWER(COALESCE(%[1]sconfidence_tier, '')) IN ('likely', '') AND LOWER(COALESCE(%[1]sseverity, '')) IN ('critical', 'high')))", prefix))
+	case "confirmed", "likely", "needs_review", "rejected":
+		if tier == "rejected" {
+			return query.Where(fmt.Sprintf("LOWER(COALESCE(%sconfidence_tier, '')) = 'rejected'", prefix))
+		}
+		query = applyFindingVisibilityScopeWithoutTier(query, qualifier, status, includeReview || tier == "needs_review")
+		return query.Where(fmt.Sprintf("LOWER(COALESCE(%sconfidence_tier, '')) = ?", prefix), tier)
+	}
+	return applyFindingVisibilityScopeWithoutTier(query, qualifier, status, includeReview)
+}
+
+func applyFindingVisibilityScopeWithoutTier(query *gorm.DB, qualifier, status string, includeReview bool) *gorm.DB {
 	status = strings.ToLower(strings.TrimSpace(status))
 	prefix := findingQueryQualifier(qualifier)
 	if status == "false_positive" || status == "ignored" {

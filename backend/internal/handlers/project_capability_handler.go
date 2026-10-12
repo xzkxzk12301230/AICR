@@ -809,8 +809,10 @@ func benchmarkReportableFindings(findings []models.Finding) []models.Finding {
 	return result
 }
 
+// Component risks (unreachable / dev-only dependencies) are not vulnerabilities
+// and stay out of the formal report body.
 func findingIsFormalReportFinding(finding models.Finding) bool {
-	return scan.FindingIsFormal(finding)
+	return scan.FindingIsFormal(finding) && scan.FindingConfidenceTier(finding) != scan.ConfidenceTierInformational
 }
 
 func reviewCandidateFindings(findings []models.Finding) []models.Finding {

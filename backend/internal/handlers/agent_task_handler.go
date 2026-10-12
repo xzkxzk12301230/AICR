@@ -154,7 +154,7 @@ func (h *Handler) GetAgentTaskFindings(c *gin.Context) {
 	}
 	var findings []models.Finding
 	query := h.DB.Where("scan_task_id = ?", task.ID)
-	query = applyFindingVisibilityScope(query, "", strings.TrimSpace(c.Query("status")), strings.EqualFold(c.Query("include_review"), "true"))
+	query = applyFindingVisibilityScopeWithTier(query, "", strings.TrimSpace(c.Query("status")), strings.EqualFold(c.Query("include_review"), "true"), c.Query("confidence_tier"))
 	query.Order("severity DESC, created_at DESC").Find(&findings)
 	for i := range findings {
 		findings[i] = scan.PrepareFindingForDetail(findings[i])

@@ -127,6 +127,7 @@ func main() {
 	// 6. 注册路由
 	h := handlers.NewHandler(database.DB, licSvc)
 	scan.StartScheduler(database.DB)
+	go scan.BackfillConfidenceTiers(database.DB)
 	defer scan.StopScheduler()
 	sandboxMaintenance := sandbox.DefaultMaintenanceManager()
 	sandboxMaintenance.StartTrivyDBScheduler()

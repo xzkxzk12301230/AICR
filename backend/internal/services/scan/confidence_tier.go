@@ -1,9 +1,12 @@
 package scan
 
 import (
+	"log"
 	"strings"
+	"time"
 
 	"github.com/aicr/platform/internal/models"
+	"gorm.io/gorm"
 )
 
 // Confidence tiers separate what a deterministic check proved from what a model
@@ -131,4 +134,36 @@ func confidenceTierReportable(f models.Finding) bool {
 		}
 	}
 	return false
+}
+
+// BackfillConfidenceTiers stamps rows persisted before the confidence_tier
+// column existed, in small batches so a very large findings table does not
+// block startup. Query-side tier filters rely on the stored value.
+func BackfillConfidenceTiers(db *gorm.DB) {
+	if db == nil {
+		return
+	}
+	updated := 0
+	for batch := 0; batch < 100000; batch++ {
+		var findings []models.Finding
+		if err := db.Where("confidence_tier IS NULL OR confidence_tier = ''").Order("id").Limit(500).Find(&findings).Error; err != nil {
+			log.Printf("[ConfidenceTier] backfill query failed: %v", err)
+			return
+		}
+		if len(findings) == 0 {
+			break
+		}
+		for _, finding := range findings {
+			tier := computeFindingConfidenceTier(finding)
+			if err := db.Model(&models.Finding{}).Where("id = ?", finding.ID).UpdateColumn("confidence_tier", tier).Error; err != nil {
+				log.Printf("[ConfidenceTier] backfill update failed for %s: %v", finding.ID, err)
+				return
+			}
+			updated++
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if updated > 0 {
+		log.Printf("[ConfidenceTier] backfilled %d findings (%s)", updated, confidenceTierPolicy)
+	}
 }

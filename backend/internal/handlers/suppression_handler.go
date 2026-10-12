@@ -80,6 +80,7 @@ func (h *Handler) CreateFindingSuppression(c *gin.Context) {
 	h.DB.Model(&models.Finding{}).Where("id = ?", finding.ID).Updates(map[string]interface{}{
 		"status":              "ignored",
 		"verification_status": "rejected",
+		"confidence_tier":     "rejected",
 	})
 	finding.Status = "ignored"
 	finding.VerificationStatus = "rejected"
