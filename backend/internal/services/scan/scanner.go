@@ -5718,6 +5718,17 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 	for index := range candidates {
 		candidates[index] = archiveFindingRepairSource(codePath, candidates[index])
 	}
+	// Re-derive claimed flows from the original source before the evidence
+	// contract and persistence (paths are still repository-relative here).
+	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
+	var proofCounts map[string]int
+	candidates, proofCounts = applyChainProofs(codePath, candidates, proofModels)
+	if len(proofCounts) > 0 {
+		recordAgentCheckpoint(db, task.ID, "chain_proof", "Deterministic Chain Proof", "verification", proofCounts[proofStatusVerified], map[string]interface{}{"version": chainProofVersion, "counts": proofCounts})
+		if proofCounts["downgraded"] > 0 {
+			recordScanNotice(db, task, fmt.Sprintf("确定性链路检查将 %d 个模型确认的发现降为待复核：引用节点不在源码中、经过净化函数或函数内无数据流；断点已写入缺失证据。", proofCounts["downgraded"]))
+		}
+	}
 	candidates = prefixSourceFindings(db, candidates, sourcePrefix)
 	if activeScanCancelled(task) {
 		return nil, errScanCancelled
