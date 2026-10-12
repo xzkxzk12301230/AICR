@@ -356,6 +356,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				return result
 			}
 			decision, parsed, issues = evaluate(response, truncated)
+			if len(issues) > 0 {
+				logInvalidVerificationResponse(requestCtx, "business_chain_repair", response)
+			}
 		}
 		// A valid unknown verdict is not a retrieval plan. Give the model one
 		// bounded opportunity to name missing local source before stopping; it
@@ -738,8 +741,72 @@ func cleanChainSourceQuote(path string, line int, quote string, refs []Repositor
 		if index >= 0 && index < len(lines) && strings.TrimSpace(lines[index]) == raw {
 			return raw
 		}
+		// Store the original line, not the model's presentation of it.
+		if index >= 0 && index < len(lines) && (sourceLinesMatch(lines[index], raw) || sourceLinesMatch(lines[index], cleanChainQuote(quote))) {
+			return strings.TrimSpace(lines[index])
+		}
 	}
 	return cleanChainQuote(quote)
+}
+
+// sourceLinesMatch compares one original source line with a model quotation of
+// that same line. It tolerates presentation only: a dropped statement
+// terminator (; or ,) and an omitted trailing comment of the SOURCE line. A
+// quote that adds text, changes code or is empty never matches.
+func sourceLinesMatch(source, quote string) bool {
+	source, quote = strings.TrimSpace(source), strings.TrimSpace(quote)
+	if quote == "" {
+		return false
+	}
+	if source == quote {
+		return true
+	}
+	trimTerminator := func(s string) string {
+		return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), ";,"))
+	}
+	code := trimTerminator(stripTrailingSourceComment(source))
+	return code != "" && code == trimTerminator(quote)
+}
+
+// Remove a trailing //, /* */ or "# " comment outside string literals.
+func stripTrailingSourceComment(line string) string {
+	var quote rune
+	escaped := false
+	runes := []rune(line)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+		if quote != 0 {
+			if r == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch r {
+		case '"', '\'', '`':
+			quote = r
+		case '/':
+			if i+1 < len(runes) && runes[i+1] == '/' {
+				return strings.TrimSpace(string(runes[:i]))
+			}
+			if i+1 < len(runes) && runes[i+1] == '*' && strings.HasSuffix(strings.TrimSpace(string(runes[i:])), "*/") {
+				return strings.TrimSpace(string(runes[:i]))
+			}
+		case '#':
+			// Python/shell comment; not a JS private field (#name) or selector.
+			if i > 0 && (runes[i-1] == ' ' || runes[i-1] == '\t') && (i+1 == len(runes) || runes[i+1] == ' ' || runes[i+1] == '\t') {
+				return strings.TrimSpace(string(runes[:i]))
+			}
+		}
+	}
+	return line
 }
 
 func cleanChainQuote(quote string) string {
@@ -845,7 +912,7 @@ func chainSourceQuote(path string, line int, quote string, refs []RepositorySour
 		i := line - ref.Line
 		if i >= 0 && i < len(lines) {
 			target := strings.TrimSpace(lines[i])
-			if target == clean || target == rawQuote {
+			if target == clean || target == rawQuote || sourceLinesMatch(target, rawQuote) || sourceLinesMatch(target, clean) {
 				return true
 			}
 		}
