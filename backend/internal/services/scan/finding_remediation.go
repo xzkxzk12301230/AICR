@@ -1,0 +1,221 @@
+package scan
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/ai"
+	"gorm.io/gorm"
+)
+
+const findingRemediationPolicy = "complete-source-replacement-v2-source-contract-recovery"
+
+func findingRemediationSource(finding models.Finding) (source ai.RemediationSource) {
+	defer func() {
+		if evidence := repositoryEvidenceFromMetadata(finding.FindingMetadata); evidence != nil {
+			for _, ref := range evidence.References {
+				if !ref.Truncated && ref.Code != "" {
+					source.SupportingCode = append(source.SupportingCode, ref.Code)
+				}
+			}
+		}
+		for _, node := range findingFunctionArchive(finding).Nodes {
+			if node.FunctionSourceStatus == "complete" {
+				source.SupportingCode = append(source.SupportingCode, node.FunctionCode)
+			}
+		}
+	}()
+	finding, _ = PrepareFindingFunctionSources(finding, nil)
+	if finding.FunctionSourceStatus == "complete" {
+		return ai.RemediationSource{FilePath: finding.FilePath, Line: finding.FunctionStartLine, EndLine: finding.FunctionEndLine, Code: finding.FunctionCode, Complete: true}
+	}
+	var metadata struct {
+		Source ai.RemediationSource `json:"remediation_source"`
+	}
+	_ = json.Unmarshal([]byte(finding.FindingMetadata), &metadata)
+	if metadata.Source.Complete && metadata.Source.Line > 0 && finding.LineNumber >= metadata.Source.Line && finding.LineNumber <= metadata.Source.EndLine {
+		// A repository display prefix is applied after source archival. The
+		// archived content remains the same selected revision and original lines.
+		metadata.Source.FilePath = finding.FilePath
+		return metadata.Source
+	}
+	return ai.RemediationSource{FilePath: finding.FilePath}
+}
+
+func isRepairConfiguration(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".json", ".yaml", ".yml", ".toml", ".ini", ".properties", ".conf", ".xml", ".env":
+		return true
+	}
+	return false
+}
+
+// Archive before repository prefixes and clone cleanup. A configuration is
+// copied in full; source windows cannot masquerade as a replacement document.
+func archiveFindingRepairSource(root string, finding models.Finding) models.Finding {
+	finding = ArchiveFindingFunctionSources(root, finding)
+	if !isRepairConfiguration(finding.FilePath) || isTrivyFinding(finding) {
+		return finding
+	}
+	path, ok := resolveFindingPath(root, finding.FilePath)
+	if !ok {
+		return finding
+	}
+	code, reason := readAuditableSource(path)
+	if reason != "" || len(code) == 0 || len(code) > 256<<10 {
+		return finding
+	}
+	text := strings.ReplaceAll(string(code), "\r\n", "\n")
+	source := ai.RemediationSource{FilePath: finding.FilePath, Line: 1, EndLine: len(strings.Split(text, "\n")), Code: text, Complete: true}
+	metadata := findingMetadataObject(finding.FindingMetadata)
+	metadata["remediation_source"] = source
+	raw, _ := json.Marshal(metadata)
+	finding.FindingMetadata = string(raw)
+	return finding
+}
+
+func findingMetadataObject(raw string) map[string]interface{} {
+	metadata := map[string]interface{}{}
+	_ = json.Unmarshal([]byte(raw), &metadata)
+	if metadata == nil {
+		metadata = map[string]interface{}{}
+	}
+	return metadata
+}
+
+func storeFindingRemediation(finding models.Finding, result ai.FindingRemediation) models.Finding {
+	metadata := findingMetadataObject(finding.FindingMetadata)
+	metadata["remediation_policy"] = findingRemediationPolicy
+	metadata["remediation"] = result
+	raw, _ := json.Marshal(metadata)
+	finding.FindingMetadata = string(raw)
+	finding.FixCode, finding.FixDescription = result.FixCode, result.FixDescription
+	return finding
+}
+
+// GenerateFindingRemediation changes presentation material only. A missing
+// repair does not change or invalidate the independent security verdict.
+func GenerateFindingRemediation(ctx context.Context, llm ai.LLMAdapter, root string, finding models.Finding) (models.Finding, ai.FindingRemediation, error) {
+	if isTrivyFinding(finding) || !FindingIsFormal(finding) {
+		result := ai.FindingRemediation{Status: "not_applicable", Reason: "Trivy 或尚未确认的候选不生成源码替换代码。"}
+		return storeFindingRemediation(finding, result), result, nil
+	}
+	if strings.TrimSpace(root) != "" {
+		finding = archiveFindingRepairSource(root, finding)
+	}
+	source := findingRemediationSource(finding)
+	findingInput := ai.FindingInput{
+		CandidateID: finding.ID, FilePath: finding.FilePath, LineNumber: finding.LineNumber,
+		Title: finding.Title, Category: finding.Category, CWE: finding.CWE, Scanner: finding.Scanner,
+		Description: finding.Description, Suggestion: finding.Suggestion, VerificationReason: finding.VerificationReason,
+		VerificationStatus: "confirmed", FunctionCode: source.Code, FixCode: finding.FixCode, FixDescription: finding.FixDescription,
+	}
+	findingInput.RepositoryEvidence = repositoryEvidenceFromMetadata(finding.FindingMetadata)
+	if findingInput.RepositoryEvidence == nil {
+		findingInput.RepositoryEvidence = &ai.RepositoryEvidence{}
+	}
+	for _, node := range findingFunctionArchive(finding).Nodes {
+		if node.FunctionSourceStatus == "complete" {
+			findingInput.RepositoryEvidence.References = append(findingInput.RepositoryEvidence.References, ai.RepositorySourceReference{FilePath: node.FilePath, Line: node.FunctionStartLine, EndLine: node.FunctionEndLine, Code: node.FunctionCode, Kind: "scanned_complete_function"})
+		}
+	}
+	// Prefer a source-derived, self-contained repair when one is available.
+	if _, reason := ai.ValidateRemediationReplacement(source, findingInput.FixCode); reason != "" {
+		findingInput.FixCode = sourceDerivedFixCode(finding.Category+" "+finding.CWE+" "+finding.Suggestion, source.Code)
+	}
+	result, err := ai.GenerateFindingRemediation(ctx, llm, findingInput, source)
+	finding = storeFindingRemediation(finding, result)
+	return finding, result, err
+}
+
+// Details never label a partial/unchanged legacy snippet as copyable fixed
+// code. New metadata retains full replacement text alongside its source hash.
+func PrepareFindingRemediationForDetail(finding models.Finding) models.Finding {
+	if isTrivyFinding(finding) || !FindingIsFormal(finding) {
+		finding.FixCode = ""
+		return finding
+	}
+	source := findingRemediationSource(finding)
+	var metadata struct {
+		Remediation ai.FindingRemediation `json:"remediation"`
+	}
+	_ = json.Unmarshal([]byte(finding.FindingMetadata), &metadata)
+	if metadata.Remediation.Status == "ready" {
+		finding.FixCode, finding.FixDescription = metadata.Remediation.FixCode, metadata.Remediation.FixDescription
+	}
+	code, reason := ai.ValidateRemediationReplacement(source, finding.FixCode)
+	if reason == "" {
+		finding.FixCode = code
+	} else {
+		finding.FixCode = ""
+	}
+	return finding
+}
+
+func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []models.Finding) ([]models.Finding, error) {
+	if task == nil || len(findings) == 0 {
+		return findings, nil
+	}
+	ctx := ai.WithLLMTaskID(activeScanContext(task.ID), task.ID)
+	runtime := ai.EffectiveRuntimeConfig(db, task.UserID)
+	if runtime.AnalyzerModel != "" {
+		runtime.Model = runtime.AnalyzerModel
+	}
+	var llm ai.LLMAdapter
+	var tracked *ai.FatalLLMTrackingAdapter
+	if ai.RuntimeConfigAvailable(runtime) {
+		tracked = ai.NewFatalLLMTrackingAdapter(ai.NewAdapterWithRuntimeConfig(runtime))
+		llm = tracked
+	}
+	progress, finish := startPreparationProgress(db, task, "remediation", "正在生成可复制修复代码", len(findings))
+	defer finish()
+	var processed atomic.Int64
+	workers := runtime.PerTaskConcurrent
+	if workers < 1 {
+		workers = runtime.Concurrent
+	}
+	workers = min(len(findings), max(1, min(workers, 8)))
+	jobs := make(chan int)
+	var wait sync.WaitGroup
+	for range workers {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			for index := range jobs {
+				if ctx.Err() != nil {
+					continue
+				}
+				requestCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+				requestAdapter := llm
+				if tracked != nil && tracked.FatalError() != nil {
+					requestAdapter = nil
+				}
+				updated, _, _ := GenerateFindingRemediation(requestCtx, requestAdapter, "", findings[index])
+				cancel()
+				findings[index] = updated
+				progress(int(processed.Add(1)))
+			}
+		}()
+	}
+	for index := range findings {
+		select {
+		case jobs <- index:
+		case <-ctx.Done():
+			close(jobs)
+			wait.Wait()
+			return nil, errScanCancelled
+		}
+	}
+	close(jobs)
+	wait.Wait()
+	if ctx.Err() != nil || activeScanCancelled(task) {
+		return nil, errScanCancelled
+	}
+	return findings, nil
+}

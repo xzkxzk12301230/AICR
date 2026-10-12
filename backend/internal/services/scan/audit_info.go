@@ -1,0 +1,202 @@
+package scan
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+
+	"github.com/aicr/platform/internal/models"
+	"gorm.io/gorm"
+)
+
+// Automated verification is useful provenance, but feeding one scan's LLM
+// verdict back into another concurrent scan makes paired runs influence each
+// other. Only analyst-maintained knowledge is admitted as prior evidence.
+func scanReviewKnowledgeQuery(db *gorm.DB, task *models.ScanTask) *gorm.DB {
+	query := db.Where("(source IS NULL OR source <> ?)", "ai_verification")
+	return scanReferenceSnapshotQuery(query, task)
+}
+
+func scanReferenceSnapshotQuery(query *gorm.DB, task *models.ScanTask) *gorm.DB {
+	if query == nil || task == nil {
+		return query
+	}
+	var cutoff time.Time
+	if task.StartedAt != nil {
+		cutoff = *task.StartedAt
+	} else {
+		cutoff = task.CreatedAt
+	}
+	if cutoff.IsZero() {
+		return query
+	}
+	return query.Where("updated_at <= ?", cutoff)
+}
+
+func buildAuditInfoContext(db *gorm.DB, task *models.ScanTask) string {
+	if db == nil || task == nil || strings.TrimSpace(task.ProjectID) == "" {
+		return ""
+	}
+	var knowledge []models.FindingReviewKnowledge
+	if err := scanReviewKnowledgeQuery(db, task).
+		Where("project_id = ? AND active = ?", task.ProjectID, true).
+		Order("updated_at DESC, id ASC").
+		Limit(16).
+		Find(&knowledge).Error; err != nil {
+		log.Printf("[Scan %s] load AuditInfo context failed: %v", task.ID, err)
+		return ""
+	}
+	if len(knowledge) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Known AuditInfo for this project. Use it as prior evidence, but still verify the current code path:\n")
+	for _, item := range knowledge {
+		location := normalizeRelativePath(item.FilePath)
+		if item.LineNumber > 0 {
+			location = fmt.Sprintf("%s:%d", location, item.LineNumber)
+		}
+		content := strings.TrimSpace(item.Content)
+		if content == "" {
+			content = firstNonEmpty(item.Title, item.Category, item.Signature)
+		}
+		fmt.Fprintf(&b, "- verdict=%s source=%s category=%s cwe=%s location=%s title=%s note=%s\n",
+			item.Verdict,
+			firstNonEmpty(item.Source, "manual_review"),
+			item.Category,
+			item.CWE,
+			location,
+			item.Title,
+			truncateAuditInfoText(content, 320),
+		)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func persistFindingAuditInfoKnowledge(db *gorm.DB, task *models.ScanTask, finding models.Finding) {
+	if db == nil || task == nil || strings.TrimSpace(finding.ProjectID) == "" {
+		return
+	}
+	verdict := ""
+	switch normalizeAgentVerificationStatus(finding.VerificationStatus) {
+	case "confirmed":
+		verdict = "confirmed"
+	case "rejected":
+		verdict = "false_positive"
+	default:
+		return
+	}
+	signatures := findingReviewSignatures(finding)
+	if len(signatures) == 0 {
+		return
+	}
+	content := findingAuditInfoContent(finding, verdict)
+	evidenceJSON := findingAuditInfoEvidenceJSON(finding)
+	sourceFingerprint, candidateFingerprint, ruleVersion, exactReusable := exactAutomatedVerdictIdentity(task, finding)
+	values := map[string]interface{}{
+		"finding_id":            finding.ID,
+		"scan_task_id":          finding.ScanTaskID,
+		"user_id":               task.UserID,
+		"title":                 finding.Title,
+		"category":              finding.Category,
+		"scanner":               finding.Scanner,
+		"file_path":             finding.FilePath,
+		"line_number":           finding.LineNumber,
+		"cwe":                   finding.CWE,
+		"confidence":            finding.Confidence,
+		"scope":                 "finding",
+		"source":                "ai_verification",
+		"source_fingerprint":    sourceFingerprint,
+		"candidate_fingerprint": candidateFingerprint,
+		"rule_version":          ruleVersion,
+		"content":               content,
+		"evidence_json":         evidenceJSON,
+		"active":                true,
+	}
+	for _, signature := range signatures {
+		if strings.TrimSpace(signature) == "" {
+			continue
+		}
+		var existing models.FindingReviewKnowledge
+		lookup := db.Where("project_id = ? AND signature = ? AND verdict = ? AND source = ?", finding.ProjectID, signature, verdict, "ai_verification")
+		if exactReusable {
+			lookup = lookup.Where("source_fingerprint = ? AND candidate_fingerprint = ? AND rule_version = ?", sourceFingerprint, candidateFingerprint, ruleVersion)
+		}
+		err := lookup.First(&existing).Error
+		if err == nil {
+			if updateErr := db.Model(&existing).Updates(values).Error; updateErr != nil {
+				log.Printf("[Scan %s] update AuditInfo failed: %v", task.ID, updateErr)
+			}
+			continue
+		}
+		if err != nil && err != gorm.ErrRecordNotFound {
+			log.Printf("[Scan %s] lookup AuditInfo failed: %v", task.ID, err)
+			continue
+		}
+		record := models.FindingReviewKnowledge{
+			ProjectID:            finding.ProjectID,
+			FindingID:            finding.ID,
+			ScanTaskID:           finding.ScanTaskID,
+			UserID:               task.UserID,
+			Verdict:              verdict,
+			Signature:            signature,
+			Title:                finding.Title,
+			Category:             finding.Category,
+			Scanner:              finding.Scanner,
+			FilePath:             finding.FilePath,
+			LineNumber:           finding.LineNumber,
+			CWE:                  finding.CWE,
+			Confidence:           finding.Confidence,
+			Scope:                "finding",
+			Source:               "ai_verification",
+			SourceFingerprint:    sourceFingerprint,
+			CandidateFingerprint: candidateFingerprint,
+			RuleVersion:          ruleVersion,
+			Content:              content,
+			EvidenceJSON:         evidenceJSON,
+			Active:               true,
+		}
+		if createErr := db.Create(&record).Error; createErr != nil {
+			log.Printf("[Scan %s] create AuditInfo failed: %v", task.ID, createErr)
+		}
+	}
+}
+
+func findingAuditInfoContent(finding models.Finding, verdict string) string {
+	parts := []string{
+		"verdict=" + verdict,
+		"verification_status=" + finding.VerificationStatus,
+	}
+	if reason := strings.TrimSpace(finding.VerificationReason); reason != "" {
+		parts = append(parts, "reason="+reason)
+	}
+	if flow := strings.TrimSpace(finding.DataFlow); flow != "" {
+		parts = append(parts, "data_flow="+truncateAuditInfoText(flow, 500))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func findingAuditInfoEvidenceJSON(finding models.Finding) string {
+	chainNodes := strings.TrimSpace(finding.ChainNodes)
+	if chainNodes == "" || !json.Valid([]byte(chainNodes)) {
+		chainNodes = "[]"
+	}
+	payload := map[string]interface{}{
+		"verification_status": finding.VerificationStatus,
+		"verification_reason": finding.VerificationReason,
+		"data_flow":           finding.DataFlow,
+		"chain_nodes":         json.RawMessage(chainNodes),
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}
+
+func truncateAuditInfoText(value string, limit int) string {
+	value = strings.TrimSpace(value)
+	return truncateUTF8Text(value, limit, "...")
+}

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "scope": "component_regression_not_llm_end_to_end_accuracy",
+  "cases": [
+    {"id":"ui-open-negative","stage":"candidate","file":"ui.js","cwe":"CWE-22","source":"window.open(req.query.path);","expected":false},
+    {"id":"fs-open-positive","stage":"candidate","file":"api.js","cwe":"CWE-22","source":"fs.open(req.query.path, 'r', callback);","expected":true},
+    {"id":"ui-and-fs-same-line","stage":"candidate","file":"mixed.js","cwe":"CWE-22","source":"layer.open({title: input}); fs.open(input, 'r', cb);","expected":true},
+    {"id":"sql-declaration-negative","stage":"candidate","file":"Query.java","cwe":"CWE-89","source":"public List<Map<String, Object>> query(String sql) { return service.find(sql); }","expected":false},
+    {"id":"sql-concat-positive","stage":"candidate","file":"Query.java","cwe":"CWE-89","source":"jdbcTemplate.execute(\"DELETE FROM users WHERE id=\" + input);","expected":true},
+    {"id":"sql-bound-negative","stage":"candidate","file":"query.go","cwe":"CWE-89","source":"db.Exec(\"DELETE FROM users WHERE id = ?\", input)","expected":false},
+    {"id":"sql-identifier-positive","stage":"candidate","file":"query.go","cwe":"CWE-89","source":"db.Exec(\"DELETE FROM \" + table + \" WHERE id = ?\", input)","expected":true},
+    {"id":"vue-decoration-negative","stage":"candidate","file":"View.vue","cwe":"CWE-89","source":"<template><p>dao.execute(input)</p></template>","expected":false},
+    {"id":"vue-script-positive","stage":"candidate","file":"View.vue","cwe":"CWE-89","source":"<template><p>Example</p></template>\n<script setup>\ndao.execute(input);\n</script>","expected":true},
+    {"id":"vue-raw-output-positive","stage":"candidate","file":"View.vue","cwe":"CWE-79","source":"<template><div v-html=\"userInput\"></div></template>","expected":true},
+    {"id":"prepared-exact-safe","stage":"sql_guard","file":"Query.java","source":"PreparedStatement stmt = connection.prepareStatement(\"SELECT * FROM users WHERE id = ?\");\nstmt.setString(1, input);\nreturn stmt.executeQuery();","sink":"return stmt.executeQuery();","expected":true},
+    {"id":"prepared-other-receiver","stage":"sql_guard","file":"Query.java","source":"PreparedStatement stmt = connection.prepareStatement(\"SELECT * FROM users WHERE id = ?\");\nother.setString(1, input);\nreturn stmt.executeQuery();","sink":"return stmt.executeQuery();","expected":false},
+    {"id":"prepared-unsafe-sibling","stage":"sql_guard","file":"Query.java","source":"PreparedStatement stmt = connection.prepareStatement(\"SELECT * FROM users WHERE id = ?\");\nstmt.setString(1, input);\nstmt.executeQuery(); other.executeQuery(input);","sink":"stmt.executeQuery(); other.executeQuery(input);","expected":false},
+    {"id":"prepared-scope-mismatch","stage":"sql_guard","file":"Query.java","source":"void first() {\nPreparedStatement stmt = connection.prepareStatement(\"SELECT * FROM users WHERE id = ?\");\nstmt.setString(1, input);\n}\nvoid second() {\nreturn stmt.executeQuery();\n}","sink":"return stmt.executeQuery();","expected":false}
+  ]
+}

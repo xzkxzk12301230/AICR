@@ -1,0 +1,361 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+SELF="${BASH_SOURCE[0]}"
+while [[ -L "$SELF" ]]; do
+  SELF_DIR="$(cd -P -- "$(dirname -- "$SELF")" && pwd)"
+  LINK_TARGET="$(readlink -- "$SELF")"
+  if [[ "$LINK_TARGET" == /* ]]; then
+    SELF="$LINK_TARGET"
+  else
+    SELF="$SELF_DIR/$LINK_TARGET"
+  fi
+done
+readonly ROOT="$(cd -P -- "$(dirname -- "$SELF")" && pwd)"
+readonly ENV_FILE="$ROOT/.env"
+readonly COMPOSE_FILE="$ROOT/docker-compose.yml"
+
+log() { printf '[AICR] %s\n' "$*"; }
+warn() { printf '[AICR] WARNING: %s\n' "$*" >&2; }
+die() { printf '[AICR] ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+  cat <<'EOF'
+Usage: aicrctl COMMAND [arguments]
+
+Commands:
+  start                         Start all services
+  stop                          Stop services without deleting them
+  restart                       Restart all services
+  status                        Show service status
+  logs [SERVICE]                Follow recent logs
+  backup [OUTPUT_DIR]           Create a consistent backup archive
+  license machine-code          Print the machine code used for licensing
+  license install FILE [--public-key KEY]
+                                Install and validate a license
+  update RELEASE_DIR            Install an extracted newer release package
+  doctor                        Run deployment diagnostics
+  uninstall                     Remove containers, preserving data and config
+  uninstall --purge --yes       Also delete named volumes and local data
+  help                          Show this help
+EOF
+}
+
+require_install() {
+  [[ -f "$ENV_FILE" && -f "$COMPOSE_FILE" ]] || die "AICR is not installed correctly in $ROOT"
+  command -v docker >/dev/null 2>&1 || die "Docker is not installed"
+  docker compose version >/dev/null 2>&1 || die "Docker Compose v2 is not installed"
+  docker info >/dev/null 2>&1 || die "cannot access the Docker daemon; use sudo or join the docker group"
+}
+
+require_root() {
+  [[ $EUID -eq 0 ]] || die "this command must run as root; use sudo aicrctl $*"
+}
+
+compose() {
+  docker compose \
+    --project-name aicr \
+    --project-directory "$ROOT" \
+    --env-file "$ENV_FILE" \
+    -f "$COMPOSE_FILE" \
+    "$@"
+}
+
+get_env() {
+  local key="$1"
+  awk -F= -v key="$key" '$1 == key { sub(/^[^=]*=/, ""); sub(/\r$/, ""); print; exit }' "$ENV_FILE"
+}
+
+set_env() {
+  local key="$1" value="$2" tmp
+  [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || die "environment value for $key contains a newline"
+  tmp="$(mktemp "$ROOT/.env.tmp.XXXXXX")"
+  awk -v key="$key" -v value="$value" '
+    BEGIN { found=0 }
+    $0 ~ "^" key "=" { print key "=" value; found=1; next }
+    { print }
+    END { if (!found) print key "=" value }
+  ' "$ENV_FILE" > "$tmp"
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$ENV_FILE"
+}
+
+wait_for_health() {
+  local service="$1" max_seconds="${2:-120}" elapsed=0 id state
+  while ((elapsed < max_seconds)); do
+    id="$(compose ps -q "$service" 2>/dev/null || true)"
+    state=""
+    [[ -z "$id" ]] || state="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$id" 2>/dev/null || true)"
+    case "$state" in
+      healthy|running) return 0 ;;
+      unhealthy|exited|dead) return 1 ;;
+    esac
+    sleep 2
+    ((elapsed += 2))
+  done
+  return 1
+}
+
+license_is_valid() {
+  local backend_id
+  backend_id="$(compose ps -q backend 2>/dev/null || true)"
+  [[ -n "$backend_id" ]] || return 1
+  docker exec "$backend_id" wget -q -O- http://localhost:8080/api/v1/license/status 2>/dev/null | \
+    grep -q '"valid":true'
+}
+
+backup_command() {
+  local output_dir="${1:-$ROOT/backups}"
+  local timestamp temp_dir output_file db_user redis_password backend_id neo4j_id
+  local services_stopped=false
+
+  output_dir="$(mkdir -p -- "$output_dir" && cd -- "$output_dir" && pwd -P)"
+  timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
+  output_file="$output_dir/aicr-backup-$timestamp.tar.gz"
+  temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/aicr-backup.XXXXXX")"
+
+  cleanup_backup() {
+    if $services_stopped; then
+      compose start neo4j >/dev/null 2>&1 || true
+      wait_for_health neo4j 120 >/dev/null 2>&1 || true
+      compose start backend >/dev/null 2>&1 || true
+    fi
+    rm -rf -- "$temp_dir"
+  }
+  trap cleanup_backup EXIT
+  trap 'exit 130' INT TERM
+
+  log "Creating PostgreSQL logical backup..."
+  db_user="$(get_env DB_USER)"
+  [[ -n "$db_user" ]] || db_user=aicr
+  compose exec -T postgres pg_dumpall --clean --if-exists -U "$db_user" | gzip -c > "$temp_dir/postgres.sql.gz"
+
+  log "Saving Redis data..."
+  redis_password="$(get_env REDIS_PASSWORD)"
+  compose exec -T redis redis-cli -a "$redis_password" --no-auth-warning SAVE >/dev/null
+  mkdir -p "$temp_dir/redis"
+  docker cp "$(compose ps -q redis):/data/dump.rdb" "$temp_dir/redis/dump.rdb" >/dev/null
+
+  backend_id="$(compose ps -q backend)"
+  neo4j_id="$(compose ps -q neo4j)"
+  [[ -n "$backend_id" && -n "$neo4j_id" ]] || die "backend or Neo4j container is not running"
+
+  log "Pausing backend and Neo4j for a consistent file backup..."
+  compose stop backend neo4j >/dev/null
+  services_stopped=true
+  mkdir -p "$temp_dir/vector-data" "$temp_dir/neo4j-data"
+  docker cp "$backend_id:/app/data/." "$temp_dir/vector-data/" >/dev/null
+  docker cp "$neo4j_id:/data/." "$temp_dir/neo4j-data/" >/dev/null
+
+  compose start neo4j >/dev/null
+  wait_for_health neo4j 180 || die "Neo4j did not recover after backup"
+  compose start backend >/dev/null
+  wait_for_health backend 180 || die "backend did not recover after backup"
+  services_stopped=false
+
+  log "Archiving application files and configuration..."
+  tar -C "$ROOT" -czf "$temp_dir/application-files.tar.gz" data license-data
+  install -m 0600 "$ENV_FILE" "$temp_dir/.env"
+  install -m 0644 "$COMPOSE_FILE" "$temp_dir/docker-compose.yml"
+  {
+    printf 'created_utc=%s\n' "$timestamp"
+    printf 'aicr_version=%s\n' "$(get_env AICR_VERSION)"
+    printf 'host=%s\n' "$(hostname)"
+    printf 'note=The .env file in this archive contains deployment secrets.\n'
+  } > "$temp_dir/MANIFEST"
+
+  tar -C "$temp_dir" -czf "$output_file" .
+  chmod 0600 "$output_file"
+  trap - EXIT INT TERM
+  rm -rf -- "$temp_dir"
+  log "Backup created: $output_file"
+  warn "the backup contains credentials and the license; store it securely"
+}
+
+license_command() {
+  local action="${1:-}"
+  shift || true
+  case "$action" in
+    machine-code)
+      compose exec -T backend wget -q -O- http://localhost:8080/api/v1/license/machine-code
+      printf '\n'
+      ;;
+    install)
+      require_root "license install"
+      local license_file="${1:-}" public_key="" env_backup license_backup had_license=false
+      [[ -n "$license_file" ]] || die "usage: aicrctl license install FILE [--public-key KEY]"
+      shift
+      while (($#)); do
+        case "$1" in
+          --public-key)
+            [[ $# -ge 2 ]] || die "--public-key requires a value"
+            public_key="$2"
+            shift 2
+            ;;
+          *) die "unknown license option: $1" ;;
+        esac
+      done
+      license_file="$(readlink -f -- "$license_file")"
+      [[ -s "$license_file" ]] || die "license file does not exist or is empty"
+      [[ -n "$public_key" ]] || public_key="$(get_env LICENSE_PUBLIC_KEY)"
+      [[ -n "$public_key" ]] || die "license public key is required"
+
+      env_backup="$(mktemp "$ROOT/.env.license-backup.XXXXXX")"
+      cp -p "$ENV_FILE" "$env_backup"
+      license_backup="$(mktemp "$ROOT/license-data/license-backup.XXXXXX")"
+      if [[ -f "$ROOT/license-data/license.lic" ]]; then
+        cp -p "$ROOT/license-data/license.lic" "$license_backup"
+        had_license=true
+      fi
+      install -m 0600 "$license_file" "$ROOT/license-data/license.lic"
+      set_env LICENSE_PUBLIC_KEY "$public_key"
+      set_env LICENSE_STRICT_MODE true
+      log "Validating the license by restarting the backend..."
+      compose up -d --force-recreate backend >/dev/null
+      if wait_for_health backend 120 && license_is_valid; then
+        rm -f -- "$env_backup" "$license_backup"
+        log "License installed and strict mode enabled."
+      else
+        warn "license validation failed; restoring the previous configuration"
+        cp -p "$env_backup" "$ENV_FILE"
+        if $had_license; then
+          cp -p "$license_backup" "$ROOT/license-data/license.lic"
+        else
+          rm -f -- "$ROOT/license-data/license.lic"
+        fi
+        rm -f -- "$env_backup" "$license_backup"
+        compose up -d --force-recreate backend >/dev/null || true
+        compose logs --tail=100 backend >&2 || true
+        die "license was rejected"
+      fi
+      ;;
+    *)
+      die "usage: aicrctl license {machine-code|install FILE [--public-key KEY]}"
+      ;;
+  esac
+}
+
+doctor_command() {
+  local version image failed=0
+  log "Install directory: $ROOT"
+  log "Docker: $(docker --version)"
+  log "Compose: $(docker compose version --short 2>/dev/null || docker compose version)"
+  log "Disk: $(df -h "$ROOT" | awk 'NR==2 {print $4 " available of " $2}')"
+  log "Memory: $(awk '/MemTotal/ {printf "%.1f GiB", $2/1024/1024}' /proc/meminfo)"
+  if ! compose config --quiet; then
+    warn "Compose configuration is invalid"
+    failed=1
+  fi
+  version="$(get_env AICR_VERSION)"
+  for image in "aicr/backend:$version" "aicr/frontend:$version" "aicr/sandbox:$version"; do
+    if docker image inspect "$image" >/dev/null 2>&1; then
+      log "Image OK: $image"
+    else
+      warn "Image missing: $image"
+      failed=1
+    fi
+  done
+  compose ps
+  ((failed == 0)) || return 1
+}
+
+uninstall_command() {
+  local purge=false confirmed=false
+  while (($#)); do
+    case "$1" in
+      --purge) purge=true ;;
+      --yes) confirmed=true ;;
+      *) die "unknown uninstall option: $1" ;;
+    esac
+    shift
+  done
+  require_root uninstall
+  if $purge && ! $confirmed; then
+    die "purge permanently deletes databases, files, licenses, and backups; rerun with --purge --yes"
+  fi
+  if $purge; then
+    compose down --volumes --remove-orphans
+    [[ "$ROOT" == /* && "$ROOT" != "/" && ${#ROOT} -ge 6 ]] || die "unsafe installation directory: $ROOT"
+    rm -rf -- "$ROOT/data" "$ROOT/license-data" "$ROOT/workspace" "$ROOT/backups"
+    rm -f -- "$ROOT/.env" "$ROOT/docker-compose.yml" "$ROOT/.env.example" \
+      "$ROOT/install.sh" "$ROOT/VERSION" "$ROOT/ARCH" "$ROOT/README.md"
+    rm -rf -- "$ROOT/deploy" "$ROOT/sandbox-build"
+    log "AICR containers, volumes, configuration, and local data were removed."
+  else
+    compose down --remove-orphans
+    log "AICR containers were removed. Configuration and data remain in $ROOT."
+  fi
+  if [[ -L /usr/local/bin/aicrctl ]] && [[ "$(readlink -f /usr/local/bin/aicrctl)" == "$ROOT/aicrctl" ]]; then
+    rm -f /usr/local/bin/aicrctl
+  fi
+  if $purge; then
+    rm -f -- "$ROOT/aicrctl"
+    rmdir -- "$ROOT" 2>/dev/null || true
+  fi
+}
+
+COMMAND="${1:-help}"
+shift || true
+
+case "$COMMAND" in
+  help|-h|--help)
+    usage
+    ;;
+  start)
+    require_install
+    compose up -d
+    ;;
+  stop)
+    require_install
+    compose stop
+    ;;
+  restart)
+    require_install
+    compose restart
+    ;;
+  status)
+    require_install
+    compose ps
+    ;;
+  logs)
+    require_install
+    if (($#)); then
+      compose logs --tail=200 -f "$1"
+    else
+      compose logs --tail=200 -f
+    fi
+    ;;
+  backup)
+    require_install
+    require_root backup
+    backup_command "${1:-}"
+    ;;
+  license)
+    require_install
+    license_command "$@"
+    ;;
+  update)
+    require_install
+    RELEASE_DIR="${1:-}"
+    [[ -n "$RELEASE_DIR" ]] || die "usage: aicrctl update RELEASE_DIR"
+    RELEASE_DIR="$(readlink -f -- "$RELEASE_DIR")"
+    [[ -x "$RELEASE_DIR/install.sh" ]] || die "release directory does not contain an executable install.sh"
+    if [[ $EUID -eq 0 ]]; then
+      "$RELEASE_DIR/install.sh" --install-dir "$ROOT"
+    else
+      command -v sudo >/dev/null 2>&1 || die "sudo is required for updates"
+      sudo "$RELEASE_DIR/install.sh" --install-dir "$ROOT"
+    fi
+    ;;
+  doctor)
+    require_install
+    doctor_command
+    ;;
+  uninstall)
+    require_install
+    uninstall_command "$@"
+    ;;
+  *)
+    die "unknown command: $COMMAND (run 'aicrctl help')"
+    ;;
+esac

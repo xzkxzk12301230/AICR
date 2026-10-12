@@ -1,0 +1,683 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Badge, Button, Card, Empty, Form, Input, InputNumber, Modal, Pagination, Progress, Select, Space, Tag, Tooltip, message } from 'antd'
+import {
+  BugOutlined,
+  DownloadOutlined,
+  EyeOutlined,
+  UnorderedListOutlined,
+} from '@ant-design/icons'
+import { scanAPI } from '@/lib/api'
+import { findingIsTrivy, findingRemediationView } from '@/lib/findingSource'
+import { useTranslation } from 'react-i18next'
+import i18n from '@/i18n'
+import PageHeader from '@/components/PageHeader'
+import { SeverityPill, TableToolbar } from '@/components/Pills'
+import FindingDetailModal, { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
+
+const SEVERITY_MAP: any = {
+  critical: { color: 'red', text: i18n.t('findings.sev.critical', '严重'), bg: '#fff1f0', border: '#ff4d4f', softBorder: '#ffccc7' },
+  high: { color: 'orange', text: i18n.t('findings.sev.high', '高危'), bg: '#fff7e6', border: '#fa8c16', softBorder: '#ffd591' },
+  medium: { color: 'gold', text: i18n.t('findings.sev.medium', '中危'), bg: '#fffbe6', border: '#faad14', softBorder: '#ffe58f' },
+  low: { color: 'blue', text: i18n.t('findings.sev.low', '低危'), bg: '#e6f4ff', border: '#1677ff', softBorder: '#91caff' },
+  info: { color: 'default', text: i18n.t('findings.sev.info', '信息'), bg: '#f5f5f5', border: '#8c8c8c', softBorder: '#d9d9d9' },
+}
+
+const STATUS_MAP: any = {
+  open: { color: 'error', text: i18n.t('findings.status.open', '待处理') },
+  confirmed: { color: 'warning', text: i18n.t('findings.status.confirmed', '已确认') },
+  fixed: { color: 'success', text: i18n.t('findings.status.fixed', '已修复') },
+  false_positive: { color: 'default', text: i18n.t('findings.status.fp', '误报') },
+  ignored: { color: 'default', text: i18n.t('findings.status.ignored', '已忽略') },
+}
+
+const VERIFICATION_MAP: any = {
+  confirmed: { color: 'success', text: '已确认', rank: 4 },
+  rejected: { color: 'default', text: '已驳回', rank: 5 },
+  needs_review: { color: 'warning', text: '待人工复核', rank: 3 },
+  not_required: { color: 'default', text: '不适用 LLM 复核', rank: 2 },
+  unverified: { color: 'default', text: '尚未复核', rank: 1 },
+}
+
+const EVIDENCE_GRADE_MAP: any = {
+  A: { color: 'green', text: '证据 A' },
+  B: { color: 'blue', text: '证据 B' },
+  C: { color: 'orange', text: '证据 C' },
+  D: { color: 'red', text: '证据 D' },
+}
+
+const severityOrder = ['critical', 'high', 'medium', 'low', 'info']
+
+function scannerColor(scanner?: string) {
+  if (scanner === 'verified_merged') return 'green'
+  if (scanner === 'ai_llm') return 'purple'
+  if (scanner?.startsWith('rule:')) return 'cyan'
+  if (scanner) return 'geekblue'
+  return 'default'
+}
+
+function scannerLabel(scanner?: string) {
+  if (scanner === 'verified_merged') return i18n.t('findings.scanner.verified', '已验证')
+  if (!scanner) return 'unknown'
+  return scanner
+}
+
+function findingScannerNames(finding: any): string[] {
+  const names = new Set<string>()
+  const add = (value: any) => {
+    const name = String(value || '').trim()
+    if (name && name !== 'verified_merged') names.add(name)
+  }
+  const collectEvidence = (value: any) => {
+    if (!value || typeof value !== 'object') return
+    add(value.tool)
+    add(value.scanner)
+    if (Array.isArray(value.evidence_scanners)) value.evidence_scanners.forEach(add)
+    if (Array.isArray(value.evidence_sources)) value.evidence_sources.forEach(collectEvidence)
+  }
+  if (Array.isArray(finding?.evidence_scanners)) finding.evidence_scanners.forEach(add)
+  collectEvidence(parseEvidenceJSON(finding?.evidence_json))
+  if (names.size === 0) add(finding?.scanner)
+  return Array.from(names).sort()
+}
+
+function firstNonEmpty(...values: any[]) {
+  for (const value of values) {
+    const text = String(value || '').trim()
+    if (text) return text
+  }
+  return ''
+}
+
+function truncateText(value: string, max = 180) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim()
+  if (text.length <= max) return text
+  return `${text.slice(0, max)}...`
+}
+
+function findingLocation(finding: any) {
+  const path = finding?.file_path || '-'
+  const line = finding?.line_number ? `:${finding.line_number}` : ''
+  return `${path}${line}`
+}
+
+function severityMeta(severity?: string) {
+  return SEVERITY_MAP[severity || ''] || { color: 'default', text: severity || i18n.t('findings.unknown', '未知'), bg: '#f5f5f5', border: '#8c8c8c', softBorder: '#d9d9d9' }
+}
+
+function statusMeta(status?: string) {
+  return STATUS_MAP[status || ''] || { color: 'default', text: status || i18n.t('findings.unknown', '未知') }
+}
+
+function normalizeVerificationStatus(status?: string) {
+  return String(status || '').trim().toLowerCase().replace(/[-\s]+/g, '_')
+}
+
+function verificationMeta(status?: string) {
+  const key = normalizeVerificationStatus(status)
+  return VERIFICATION_MAP[key] || { color: 'default', text: key || '尚未复核', rank: 0 }
+}
+
+function evidenceGrade(finding: any) {
+  const direct = String(finding?.evidence_grade || '').trim().toUpperCase()
+  if (direct) return direct
+  const evidence = parseEvidenceJSON(finding?.evidence_json)
+  return String(evidence?.evidence_grade || '').trim().toUpperCase()
+}
+
+function parseEvidenceJSON(value: any): any {
+  if (!value) return {}
+  if (typeof value === 'object') return value
+  try {
+    return JSON.parse(String(value))
+  } catch {
+    return {}
+  }
+}
+
+function evidenceGradeMeta(finding: any) {
+  const grade = evidenceGrade(finding)
+  return EVIDENCE_GRADE_MAP[grade] || { color: 'default', text: grade ? `Evidence ${grade}` : 'Evidence -' }
+}
+
+function formatConfidence(value: any) {
+  const confidence = Number(value || 0)
+  if (!confidence) return '-'
+  return `${Math.round(Math.min(1, confidence) * 100)}%`
+}
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  URL.revokeObjectURL(url)
+}
+
+export default function Findings() {
+  const { t } = useTranslation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const scanTaskId = searchParams.get('scan_task_id') || ''
+  const [loading, setLoading] = useState(true)
+  const [findings, setFindings] = useState<any[]>([])
+  const [scanOptions, setScanOptions] = useState<any[]>([])
+  const [total, setTotal] = useState(0)
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState(12)
+  const [severity, setSeverity] = useState<string>('')
+  const [status, setStatus] = useState<string>('')
+  const [scanner, setScanner] = useState<string>('')
+  const [category, setCategory] = useState<string>('')
+  const [keyword, setKeyword] = useState<string>('')
+  const [keywordInput, setKeywordInput] = useState<string>('')
+  const [detail, setDetail] = useState<any>(null)
+  const [manualFindingOpen, setManualFindingOpen] = useState(false)
+  const [editingFinding, setEditingFinding] = useState<any>(null)
+  const [manualForm] = Form.useForm()
+
+  const [summaryStats, setSummaryStats] = useState<any>(null)
+  const [reviewQueue, setReviewQueue] = useState<any[]>([])
+  const [reviewQueueTotal, setReviewQueueTotal] = useState(0)
+  const [reviewQueueDeferredTotal, setReviewQueueDeferredTotal] = useState(0)
+  const [reviewQueueDeferredReasons, setReviewQueueDeferredReasons] = useState<Record<string, number>>({})
+  const [reviewQueuePage, setReviewQueuePage] = useState(1)
+  const [reviewQueueLoading, setReviewQueueLoading] = useState(false)
+
+  useEffect(() => {
+    loadFindings()
+  }, [page, pageSize, severity, status, scanner, category, keyword, scanTaskId])
+
+  useEffect(() => {
+    loadReviewQueue()
+  }, [scanTaskId, reviewQueuePage])
+
+  useEffect(() => {
+    setPage(1)
+    setReviewQueuePage(1)
+  }, [scanTaskId])
+
+  useEffect(() => {
+    loadScanOptions()
+  }, [])
+
+
+
+  const loadScanOptions = async () => {
+    try {
+      const res: any = await scanAPI.list({ page: 1, page_size: 200 })
+      setScanOptions(res?.items || [])
+    } catch {
+      // Scan filters remain usable when the optional scan-options request fails.
+    }
+  }
+
+  const loadFindings = async () => {
+    setLoading(true)
+    try {
+      const params: any = { page, page_size: pageSize, grouped: true }
+      if (scanTaskId) params.scan_task_id = scanTaskId
+      if (severity) params.severity = severity
+      if (status) params.status = status
+      if (scanner) params.scanner = scanner
+      if (category) params.category = category
+      if (keyword) params.search = keyword
+      const res: any = await scanAPI.getAllFindings(params)
+      setFindings(res?.items || [])
+      setTotal(res?.total || 0)
+      setSummaryStats(res?.stats || null)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const loadReviewQueue = async () => {
+    setReviewQueueLoading(true)
+    try {
+      const params: any = { page: reviewQueuePage, page_size: 20 }
+      if (scanTaskId) params.scan_task_id = scanTaskId
+      const res: any = await scanAPI.getReviewQueue(params)
+      setReviewQueue(res?.items || [])
+      setReviewQueueTotal(res?.total || 0)
+      setReviewQueueDeferredTotal(res?.deferred_total || 0)
+      setReviewQueueDeferredReasons(res?.deferred_reasons || {})
+    } finally {
+      setReviewQueueLoading(false)
+    }
+  }
+
+  const pageStats = useMemo(() => {
+    const severityCounts: Record<string, number> = summaryStats?.raw_severity || summaryStats?.severity || {}
+    const statusCounts: Record<string, number> = summaryStats?.status || {}
+    return { severityCounts, statusCounts }
+  }, [summaryStats])
+
+  const openManualFinding = (finding?: any) => {
+    setEditingFinding(finding || null)
+    manualForm.setFieldsValue(finding || { severity: 'medium', dimension: 'security', status: 'open', line_number: 1, confidence: 1 })
+    setManualFindingOpen(true)
+  }
+  const saveManualFinding = async () => {
+    const values = await manualForm.validateFields()
+    if (editingFinding?.id) await scanAPI.updateFinding(editingFinding.id, values)
+    else if (scanTaskId) await scanAPI.createManualFinding(scanTaskId, values)
+    else { message.warning('Select a scan task first'); return }
+    message.success(editingFinding ? 'Finding updated' : 'Manual finding created')
+    setManualFindingOpen(false); setEditingFinding(null); manualForm.resetFields(); await loadFindings()
+  }
+  const downloadFixProposal = async (finding: any) => {
+    const proposal: any = await scanAPI.createFixProposal(finding.id)
+    const blob = new Blob([proposal.patch || ''], { type: 'text/x-diff' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = `aicr-fix-${String(finding.id).slice(0, 8)}.patch`
+    anchor.click()
+    URL.revokeObjectURL(url)
+    message.success('修复提案已生成；审核后可发布为 GitHub PR 或 GitLab MR')
+  }
+  const handleUpdateStatus = async (target: any, newStatus: string) => {
+    const id = target?.id
+    if (!id) return
+	const clusterId = target?.review_cluster_id
+	const clusterSize = Number(target?.review_cluster_size || 0)
+	if (clusterId && clusterSize > 1) {
+	  await new Promise<void>((resolve) => {
+		Modal.confirm({
+		  title: `处理同组 ${clusterSize} 个候选`,
+		  content: '这些候选具有相同根因、依赖或调用链。本次人工结论将应用到整组，并作为后续扫描的最高优先级复核知识。',
+		  okText: '确认整组处理',
+		  cancelText: '取消',
+		  onOk: async () => {
+			await scanAPI.updateReviewCluster(clusterId, newStatus)
+			message.success(`已处理同组 ${clusterSize} 个候选`)
+			setDetail(null)
+			await Promise.all([loadFindings(), loadReviewQueue()])
+			resolve()
+		  },
+		  onCancel: () => resolve(),
+		})
+	  })
+	  return
+	}
+    await scanAPI.updateFinding(id, { status: newStatus })
+    setFindings((items) => items.map((item) => (item.id === id ? { ...item, status: newStatus } : item)))
+    setDetail((item: any) => (item?.id === id ? { ...item, status: newStatus } : item))
+    loadFindings()
+    loadReviewQueue()
+  }
+
+  const handleDownloadSARIF = async () => {
+    if (!scanTaskId) {
+      message.info('Please select a scan task first')
+      return
+    }
+    const res: any = await scanAPI.downloadSARIF(scanTaskId)
+    const blob = res instanceof Blob ? res : new Blob([JSON.stringify(res, null, 2)], { type: 'application/sarif+json' })
+    downloadBlob(blob, `aicr-${scanTaskId.slice(0, 8)}.sarif`)
+  }
+
+  const handleCreateSuppression = (target: any) => {
+    const id = target?.id
+    if (!id) return
+    Modal.confirm({
+      title: 'Create suppression rule',
+      content: 'Future findings with the same project signature will be ignored until the rule is disabled.',
+      okText: 'Create',
+      cancelText: 'Cancel',
+      onOk: async () => {
+        await scanAPI.createSuppression({ finding_id: id, reason: 'manual suppression from review workbench' })
+        message.success('Suppression rule created')
+        setDetail((item: any) => (item?.id === id ? { ...item, status: 'ignored' } : item))
+        await Promise.all([loadFindings(), loadReviewQueue()])
+      },
+    })
+  }
+
+  const resetFilters = () => {
+    setSeverity('')
+    setStatus('')
+    setScanner('')
+    setCategory('')
+    setKeyword('')
+    setKeywordInput('')
+    setSearchParams({})
+    setPage(1)
+  }
+
+  const handleScanTaskChange = (value?: string) => {
+    const next = new URLSearchParams(searchParams)
+    if (value) {
+      next.set('scan_task_id', value)
+    } else {
+      next.delete('scan_task_id')
+    }
+    setSearchParams(next)
+    setPage(1)
+  }
+
+  const handlePageChange = (nextPage: number, nextPageSize: number) => {
+    if (nextPageSize !== pageSize) {
+      setPageSize(nextPageSize)
+      setPage(1)
+      return
+    }
+    setPage(nextPage)
+  }
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        icon={<BugOutlined />}
+        title={t('findings.title.main', '漏洞发现')}
+        description={t('findings.page.desc', '集中查看与处置全部漏洞发现')}
+        extra={(
+          <Space>
+            <Button icon={<DownloadOutlined />} disabled={!scanTaskId} onClick={handleDownloadSARIF}>
+              SARIF
+            </Button>
+            <Button type="primary" disabled={!scanTaskId} onClick={() => openManualFinding()}>New manual finding</Button>
+          </Space>
+        )}
+      />
+
+      <Card className="page-card">
+        <TableToolbar
+          left={(
+            <Space wrap>
+          <Select
+            placeholder={t('findings.filter.scanTask', '扫描任务')}
+            allowClear
+            showSearch
+            style={{ width: 260 }}
+            value={scanTaskId || undefined}
+            onChange={handleScanTaskChange}
+            optionFilterProp="label"
+            options={scanOptions.map((scan) => ({
+              value: scan.id,
+              label: `${scan.project?.name || scan.project_id || '-'} · ${scan.scan_type || '-'} · ${scan.id?.slice(0, 8)}`,
+            }))}
+          />
+          <Select
+            placeholder={t('findings.filter.severity', '严重程度')}
+            allowClear
+            style={{ width: 120 }}
+            value={severity || undefined}
+            onChange={(v) => { setSeverity(v || ''); setPage(1) }}
+            options={Object.entries(SEVERITY_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
+          />
+          <Select
+            placeholder={t('findings.filter.status', '状态')}
+            allowClear
+            style={{ width: 120 }}
+            value={status || undefined}
+            onChange={(v) => { setStatus(v || ''); setPage(1) }}
+            options={Object.entries(STATUS_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
+          />
+          <Select
+            placeholder={t('findings.filter.scanner', '扫描器')}
+            allowClear
+            style={{ width: 150 }}
+            value={scanner || undefined}
+            onChange={(v) => { setScanner(v || ''); setPage(1) }}
+            options={[
+              { value: 'ai_llm', label: 'AI LLM' },
+              { value: 'semgrep', label: 'Semgrep' },
+              { value: 'bandit', label: 'Bandit' },
+              { value: 'gitleaks', label: 'Gitleaks' },
+              { value: 'trufflehog', label: 'TruffleHog' },
+              { value: 'trivy', label: 'Trivy' },
+              { value: 'osv-scanner', label: 'OSV-Scanner' },
+              { value: 'npm-audit', label: 'npm audit' },
+              { value: 'pip-audit', label: 'pip-audit' },
+              { value: 'gosec', label: 'gosec' },
+            ]}
+          />
+          <Input
+            allowClear
+            placeholder={t('findings.filter.category', '类别')}
+            style={{ width: 140 }}
+            value={category}
+            onChange={(e) => { setCategory(e.target.value); setPage(1) }}
+          />
+          <Input.Search
+            allowClear
+            placeholder={t('findings.filter.keyword', '标题/文件/描述')}
+            style={{ width: 240 }}
+            value={keywordInput}
+            onChange={(e) => {
+              setKeywordInput(e.target.value)
+              if (!e.target.value) {
+                setKeyword('')
+                setPage(1)
+              }
+            }}
+            onSearch={(v) => { setKeyword(v.trim()); setPage(1) }}
+          />
+            </Space>
+          )}
+          right={(
+            <Space wrap>
+              <span className="table-sub-text">
+                {scanTaskId ? `${t('findings.filter.scanTask', '扫描任务')} ${scanTaskId.slice(0, 8)} · ` : ''}
+                {t('findings.filter.totalSummary', '当前筛选共 {{total}} 个漏洞；本页显示 {{count}} 个', { total, count: findings.length })}
+              </span>
+              <Button onClick={resetFilters}>{t('findings.btn.reset', '重置')}</Button>
+            </Space>
+          )}
+        />
+      </Card>
+
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
+        <main className="space-y-3">
+          {loading ? (
+            Array.from({ length: 5 }).map((_, index) => (
+              <div key={index} className="h-32 animate-pulse rounded-md border border-gray-200 bg-white" />
+            ))
+          ) : findings.length === 0 ? (
+            <div className="rounded-md border border-gray-200 bg-white py-12">
+              <Empty description={t('findings.empty.noFindings', '暂无漏洞发现')} />
+            </div>
+          ) : (
+            findings.map((finding) => {
+              const sev = severityMeta(finding.severity)
+              const stat = statusMeta(finding.status)
+              const verify = verificationMeta(finding.verification_status)
+              const evidence = evidenceGradeMeta(finding)
+              return (
+                <article
+                  key={finding.id}
+                  className="rounded-md border bg-white p-4 transition hover:border-blue-200 hover:shadow-sm"
+                  style={{ borderLeft: `4px solid ${sev.border}` }}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        <SeverityPill severity={finding.severity} label={sev.text} />
+                        <Badge status={stat.color as any} text={stat.text} />
+                        {normalizeVerificationStatus(finding.verification_status) && <Tag color={verify.color}>{verify.text}</Tag>}
+                        {evidenceGrade(finding) && <Tag color={evidence.color}>{evidence.text}</Tag>}
+                        {finding.confidence > 0 && <Tag color="green">{t('findings.tag.confidence', '置信度')} {formatConfidence(finding.confidence)}</Tag>}
+                      </div>
+                      <h3 className="m-0 text-base font-semibold leading-6 text-slate-950">{findingDisplayTitle(finding)}</h3>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                        <span>{finding.scan_task?.project?.name || '-'}</span>
+                        <Tag color="blue" className="m-0">{finding.scan_task?.scan_type || '-'}</Tag>
+                        <code>{finding.scan_task_id?.slice(0, 8) || '-'}</code>
+                      </div>
+                    </div>
+                    <Space>
+                      <Button size="small" icon={<EyeOutlined />} onClick={() => setDetail(finding)}>{t('findings.btn.detail', '详情')}</Button>
+                      <Select
+                        size="small"
+                        value={finding.status}
+                        style={{ width: 100 }}
+                        onChange={(v) => handleUpdateStatus(finding, v)}
+                        options={Object.entries(STATUS_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
+                      />
+                    </Space>
+                  </div>
+
+                  <p className="mb-3 mt-3 text-sm leading-6 text-slate-700">
+                    {truncateText(firstNonEmpty(finding.description, finding.data_flow, t('findings.empty.noDesc', '暂无漏洞描述')), 220)}
+                  </p>
+
+                  <div className="grid grid-cols-1 gap-2 text-sm md:grid-cols-[1.1fr_1fr]">
+                    <div className="min-w-0 rounded border border-gray-100 bg-gray-50 px-3 py-2">
+                      <div className="text-xs text-slate-500">{t('findings.tag.file', '文件')}</div>
+                      <Tooltip title={findingLocation(finding)}>
+                        <code className="block truncate text-slate-800">{findingLocation(finding)}</code>
+                      </Tooltip>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 rounded border border-gray-100 bg-gray-50 px-3 py-2">
+                      {findingScannerNames(finding).length > 0
+                        ? findingScannerNames(finding).map((name) => <Tag key={name} color={scannerColor(name)}>{scannerLabel(name)}</Tag>)
+                        : <Tag color={scannerColor(finding.scanner)}>{scannerLabel(finding.scanner)}</Tag>}
+                      {finding.category && <Tag>{finding.category}</Tag>}
+                      {finding.cwe && <Tag color="volcano">{finding.cwe}</Tag>}
+                      {finding.data_flow && <Tag color="cyan">{t('findings.tag.dataFlow', '数据流')}</Tag>}
+                      {finding.poc && <Tag color="purple">POC</Tag>}
+                      {!findingIsTrivy(finding) && findingRemediationView(finding).code && <Tag color="green">{t('findings.tag.fixCode', '修复代码')}</Tag>}
+                    </div>
+                  </div>
+                </article>
+              )
+            })
+          )}
+
+          <div className="flex justify-end rounded-md border border-gray-200 bg-white px-4 py-3">
+            <Pagination
+              current={page}
+              total={total}
+              pageSize={pageSize}
+              showSizeChanger
+              pageSizeOptions={[12, 24, 50, 100]}
+              showTotal={(t_val) => t('findings.pagination.total', '共 {{total}} 个正式漏洞', { total: t_val })}
+              onChange={handlePageChange}
+            />
+          </div>
+        </main>
+
+        <aside className="space-y-5 xl:sticky xl:top-20 xl:self-start">
+          <div className="rounded-md border border-gray-200 bg-white p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-slate-900">
+                <UnorderedListOutlined className="text-orange-500" />
+                复核队列
+              </div>
+              <Tag color={reviewQueueTotal > 0 ? 'orange' : 'default'} className="m-0 tabular-nums font-semibold">{reviewQueueTotal}</Tag>
+            </div>
+            {reviewQueueDeferredTotal > 0 && (
+              <div className="mb-3 text-xs leading-5 text-slate-500">
+                另有 {reviewQueueDeferredTotal} 条未确认候选不属于人工漏洞复核：
+                {[
+                  ['rerun_required', '补证重试'],
+                  ['coverage_required', '源码补扫'],
+                  ['review_capacity_required', '模型验证排队'],
+                  ['evidence_acquisition_required', '本地证据定位'],
+                ].filter(([key]) => reviewQueueDeferredReasons[key] > 0).map(([key, label]) => `${label} ${reviewQueueDeferredReasons[key]}`).join('、')}。
+              </div>
+            )}
+            {reviewQueueLoading ? (
+              <div className="max-h-[720px] space-y-2 overflow-y-auto pr-1">
+                {Array.from({ length: 3 }).map((_, index) => (
+                  <div key={index} className="h-16 animate-pulse rounded border border-gray-100 bg-gray-50" />
+                ))}
+              </div>
+            ) : reviewQueue.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('findings.empty.noReview', '暂无待复核项')} />
+            ) : (
+              <div className="space-y-2">
+                {reviewQueue.map((item) => {
+                  const sev = severityMeta(item.severity)
+                  const evidence = evidenceGradeMeta(item)
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="block w-full rounded border border-gray-100 bg-gray-50 px-3 py-2 text-left transition hover:border-orange-200 hover:bg-orange-50"
+                      onClick={() => setDetail(item)}
+                    >
+                      <div className="mb-1 truncate text-sm font-semibold text-slate-900">{findingDisplayTitle(item)}</div>
+                      <div className="mb-2 line-clamp-2 text-xs leading-5 text-slate-500">{item.review_reason || '建议人工复核'}</div>
+                      <div className="flex flex-wrap gap-1">
+                        <SeverityPill severity={item.severity} label={sev.text} />
+                        {evidenceGrade(item) && <Tag color={evidence.color} className="m-0">{evidence.text}</Tag>}
+						{Number(item.review_cluster_size || 0) > 1 && <Tag color="geekblue" className="m-0">同组 {item.review_cluster_size} 项</Tag>}
+                      </div>
+                    </button>
+                  )
+                })}
+                {reviewQueueTotal > 20 && (
+                  <Pagination size="small" current={reviewQueuePage} pageSize={20} total={reviewQueueTotal} onChange={setReviewQueuePage} showSizeChanger={false} />
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-md border border-gray-200 bg-white p-4">
+            <div className="mb-3 font-semibold text-slate-900">{t('findings.title.overview', '漏洞概览')}</div>
+            <div className="mb-3 text-xs text-slate-500">当前筛选：原始记录 {summaryStats?.raw_total ?? total} 条，归并后 {total} 组。其中许可证合规项 {summaryStats?.compliance_total ?? 0} 条，不代表代码漏洞。与扫描中心对比时请选择同一扫描且清除其他筛选。</div>
+            <div className="space-y-3">
+              {severityOrder.map((key) => {
+                const sev = severityMeta(key)
+                const count = pageStats.severityCounts[key] || 0
+                return (
+                  <div key={key}>
+                    <div className="mb-1 flex items-center justify-between text-sm">
+                      <SeverityPill severity={key} label={sev.text} />
+                      <strong className="tabular-nums">{count}</strong>
+                    </div>
+                    <Progress
+                      percent={(summaryStats?.raw_total ?? total) ? Math.round((count / (summaryStats?.raw_total ?? total)) * 100) : 0}
+                      showInfo={false}
+                      strokeColor={sev.border}
+                    />
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-gray-200 bg-white p-4">
+            <div className="mb-3 font-semibold text-slate-900">{t('findings.title.status', '处理状态')}</div>
+            <div className="space-y-2">
+              {Object.entries(STATUS_MAP).map(([key, meta]: any) => (
+                <div key={key} className="flex items-center justify-between rounded border border-gray-100 px-3 py-2 text-sm">
+                  <Badge status={meta.color as any} text={meta.text} />
+                  <strong className="tabular-nums">{pageStats.statusCounts[key] || 0}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <Modal title={editingFinding ? 'Edit finding' : 'New manual finding'} open={manualFindingOpen} onOk={saveManualFinding} onCancel={() => setManualFindingOpen(false)} width={720}>
+        <Form form={manualForm} layout="vertical">
+          <Form.Item name="title" label="Title" rules={[{ required: true }]}><Input /></Form.Item>
+          <Form.Item name="file_path" label="File path" rules={[{ required: true }]}><Input /></Form.Item>
+          <Space style={{ width: '100%' }}><Form.Item name="line_number" label="Line"><InputNumber min={1} /></Form.Item><Form.Item name="severity" label="Severity"><Select style={{width:130}} options={['critical','high','medium','low','info'].map(value=>({value,label:value}))} /></Form.Item><Form.Item name="dimension" label="Dimension"><Select style={{width:160}} options={['security','bug','performance','style','maintainability'].map(value=>({value,label:value}))} /></Form.Item><Form.Item name="status" label="Status"><Select style={{width:130}} options={['open','confirmed','fixed','false_positive','ignored'].map(value=>({value,label:value}))} /></Form.Item></Space>
+          <Form.Item name="category" label="Category"><Input /></Form.Item>
+          <Form.Item name="description" label="Description"><Input.TextArea rows={3} /></Form.Item>
+          <Form.Item name="suggestion" label="Suggestion"><Input.TextArea rows={2} /></Form.Item>
+          <Form.Item name="fix_code" label="Fix code"><Input.TextArea rows={5} /></Form.Item>
+          <Form.Item name="cwe" label="CWE"><Input /></Form.Item>
+        </Form>
+      </Modal>
+      <FindingDetailModal
+        finding={detail}
+        onClose={() => setDetail(null)}
+        onEdit={(finding) => {
+          setDetail(null)
+          openManualFinding(finding)
+        }}
+        onSuppress={handleCreateSuppression}
+        onStatusChange={handleUpdateStatus}
+        onCreateFixProposal={downloadFixProposal}
+      />
+    </div>
+  )
+}

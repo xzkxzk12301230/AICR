@@ -1,0 +1,215 @@
+rules:
+  - id: aicr-python-subprocess-shell-true
+    languages: [python]
+    severity: ERROR
+    message: "subprocess 使用 shell=True，可能执行攻击者可控的命令"
+    metadata:
+      cwe: ["CWE-78"]
+    patterns:
+      - pattern-either:
+          - pattern: subprocess.$FUNC(..., shell=True, ...)
+          - pattern: os.system(...)
+
+  - id: aicr-python-sql-string-format
+    languages: [python]
+    severity: WARNING
+    message: "SQL 语句通过字符串格式化构造，应改用参数化查询"
+    metadata:
+      cwe: ["CWE-89"]
+    patterns:
+      - pattern-either:
+          - pattern: $CUR.execute($SQL % ...)
+          - pattern: $CUR.execute($SQL.format(...))
+          - pattern: $CUR.execute(f"...")
+
+  - id: aicr-js-child-process-exec
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "child_process.exec 可能执行攻击者可控的命令"
+    metadata:
+      cwe: ["CWE-78"]
+    pattern-either:
+      - pattern: child_process.exec(...)
+      - pattern: require("child_process").exec(...)
+      - pattern: require("node:child_process").exec(...)
+
+  - id: aicr-js-sql-template-query
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "SQL 查询使用模板字符串或字符串拼接，应改用参数化查询"
+    metadata:
+      cwe: ["CWE-89"]
+    # Local syntactic sink discovery; avoid expensive constant expansion in
+    # large bundled functions. Cross-variable flow belongs to the verifier.
+    options:
+      constant_propagation: false
+    pattern-either:
+      - pattern: $DB.query(`...${$EXPR}...`, ...)
+      - pattern: $DB.query($A + $B, ...)
+
+  - id: aicr-java-runtime-exec
+    languages: [java]
+    severity: ERROR
+    message: "Runtime.exec 可能执行攻击者可控的命令"
+    metadata:
+      cwe: ["CWE-78"]
+    pattern: Runtime.getRuntime().exec(...)
+
+  - id: aicr-go-exec-command
+    languages: [go]
+    severity: WARNING
+    message: "exec.Command 不应接收攻击者可控的命令或参数"
+    metadata:
+      cwe: ["CWE-78"]
+    pattern: exec.Command(...)
+
+  - id: aicr-python-pickle-deserialization
+    languages: [python]
+    severity: ERROR
+    message: "反序列化不可信的 pickle 数据可能导致任意代码执行"
+    metadata:
+      cwe: ["CWE-502"]
+    pattern-either:
+      - pattern: pickle.loads(...)
+      - pattern: pickle.load(...)
+
+  - id: aicr-python-render-template-string
+    languages: [python]
+    severity: ERROR
+    message: "渲染动态模板字符串可能导致服务端模板注入"
+    metadata:
+      cwe: ["CWE-1336"]
+    pattern: render_template_string(...)
+
+  - id: aicr-python-unsafe-yaml-load
+    languages: [python]
+    severity: WARNING
+    message: "解析不可信的 YAML 数据时应使用 yaml.safe_load"
+    metadata:
+      cwe: ["CWE-502"]
+    pattern-either:
+      - pattern: yaml.load($DATA)
+      - pattern: yaml.load($DATA, Loader=yaml.Loader)
+
+  - id: aicr-js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "eval 会执行动态 JavaScript 代码"
+    metadata:
+      cwe: ["CWE-95"]
+    pattern: eval(...)
+
+  - id: aicr-js-innerhtml-assignment
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: "向 innerHTML 赋值前需要进行与上下文匹配的安全净化"
+    metadata:
+      cwe: ["CWE-79"]
+    options:
+      constant_propagation: false
+    pattern: $ELEMENT.innerHTML = $VALUE
+
+  - id: aicr-js-disable-tls-validation
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: "TLS 证书校验已被禁用"
+    metadata:
+      cwe: ["CWE-295"]
+    pattern: "{..., rejectUnauthorized: false, ...}"
+
+  - id: aicr-java-object-deserialization
+    languages: [java]
+    severity: ERROR
+    message: "ObjectInputStream 可能反序列化攻击者可控的对象"
+    metadata:
+      cwe: ["CWE-502"]
+    pattern: new ObjectInputStream(...)
+
+  - id: aicr-java-servlet-reflected-xss
+    languages: [java]
+    severity: ERROR
+    message: "Servlet 请求数据未经上下文安全编码直接写入 HTML 响应"
+    metadata:
+      cwe: ["CWE-79"]
+    mode: taint
+    pattern-sources:
+      - pattern-either:
+          - pattern: $REQ.getParameter(...)
+          - pattern: $REQ.getHeader(...)
+          - pattern: $REQ.getQueryString(...)
+    pattern-sanitizers:
+      - pattern-either:
+          - pattern: Encode.forHtml(...)
+          - pattern: Encode.forHtmlAttribute(...)
+          - pattern: $ENCODER.encodeForHTML(...)
+          - pattern: HtmlUtils.htmlEscape(...)
+          - pattern: StringEscapeUtils.escapeHtml4(...)
+          - pattern: Jsoup.clean(...)
+    pattern-sinks:
+      - patterns:
+          - pattern-either:
+              - pattern: $OUT.print($DATA)
+              - pattern: $OUT.println($DATA)
+              - pattern: $OUT.write($DATA)
+              - pattern: $OUT.printf($DATA, ...)
+              - pattern: $OUT.format($DATA, ...)
+          - pattern-not: System.out.print(...)
+          - pattern-not: System.out.println(...)
+          - pattern-not: System.err.print(...)
+          - pattern-not: System.err.println(...)
+          - pattern-inside: |
+              $RET $METHOD(..., HttpServletResponse $RESPONSE, ...) {
+                ...
+              }
+
+  - id: aicr-java-xxe-default-factory
+    languages: [java]
+    severity: WARNING
+    message: "解析不可信 XML 前必须显式配置 XML 解析器以防御 XXE"
+    metadata:
+      cwe: ["CWE-611"]
+    pattern: DocumentBuilderFactory.newInstance()
+
+  - id: aicr-go-insecure-tls
+    languages: [go]
+    severity: ERROR
+    message: "TLS 证书校验已被禁用"
+    metadata:
+      cwe: ["CWE-295"]
+    pattern: "tls.Config{..., InsecureSkipVerify: true, ...}"
+
+  - id: aicr-go-sql-format
+    languages: [go]
+    severity: ERROR
+    message: "格式化后的 SQL 被直接传给 Query/Exec，应改用占位符参数"
+    metadata:
+      cwe: ["CWE-89"]
+    pattern-either:
+      - pattern: $DB.Query(fmt.Sprintf(...))
+      - pattern: $DB.Exec(fmt.Sprintf(...))
+
+  - id: aicr-go-unsafe-template-html
+    languages: [go]
+    severity: WARNING
+    message: "template.HTML 会绕过上下文转义机制"
+    metadata:
+      cwe: ["CWE-79"]
+    pattern: template.HTML(...)
+
+  - id: aicr-php-eval
+    languages: [php]
+    severity: ERROR
+    message: "eval 会执行动态 PHP 代码"
+    metadata:
+      cwe: ["CWE-95"]
+    pattern: eval(...)
+
+  - id: aicr-ruby-shell-execution
+    languages: [ruby]
+    severity: WARNING
+    message: "执行 Shell 命令时必须严格校验并约束参数"
+    metadata:
+      cwe: ["CWE-78"]
+    pattern-either:
+      - pattern: system(...)
+      - pattern: Kernel.exec(...)

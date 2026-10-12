@@ -1,0 +1,95 @@
+package scan
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/aicr/platform/internal/models"
+)
+
+func automatedEvidenceGapLabel(f models.Finding) string {
+	if trace := recoveryTraceFromMetadata(f.FindingMetadata); trace != nil && trace.Blocked {
+		switch trace.StopReason {
+		case "request_budget_exhausted":
+			return "补证请求额度不足"
+		case "input_budget_exhausted", "no_new_evidence_after_compaction":
+			return "证据输入窗口不足"
+		case "no_new_evidence":
+			return "请求的本地证据尚未检索完整"
+		case "round_limit":
+			return "达到补证轮次上限，仍有未闭合证据"
+		case "queue_retry_exhausted":
+			return "本地调度排队重试已达上限（待执行的补证请求尚未发送）"
+		case "request_failed":
+			if len(trace.Steps) > 0 {
+				switch trace.Steps[len(trace.Steps)-1].RequestFailure {
+				case "queue_stalled":
+					return "本地调度排队无进展（补证请求尚未发送）"
+				case "provider_timeout":
+					return "补证模型调用超时（请求已发送）"
+				case "gateway_or_transport":
+					return "补证网关或网络请求失败"
+				}
+			}
+			return "补证模型请求失败"
+		case "invalid_output":
+			if len(trace.Steps) > 0 && trace.Steps[len(trace.Steps)-1].OutputTruncated {
+				return "补证输出截断且恢复未获得有效结论"
+			}
+			return "补证模型未返回有效结构化结论"
+		case "incomplete_verification_fields":
+			if len(trace.Steps) > 0 {
+				var fields []string
+				for _, err := range trace.Steps[len(trace.Steps)-1].ValidationErrors {
+					switch {
+					case strings.Contains(err, "role entry"):
+						fields = appendUniqueString(fields, "入口节点")
+					case strings.Contains(err, "role object"):
+						fields = appendUniqueString(fields, "对象或状态节点")
+					case strings.Contains(err, "role effect"):
+						fields = appendUniqueString(fields, "执行或提交节点")
+					case strings.Contains(err, "external_controllability:"):
+						fields = appendUniqueString(fields, "外部可控性")
+					case strings.Contains(err, "variable_connectivity:"):
+						fields = appendUniqueString(fields, "变量连通性")
+					case strings.Contains(err, "dangerous_call:"):
+						fields = appendUniqueString(fields, "危险调用")
+					case strings.Contains(err, "defense_effectiveness:"):
+						fields = appendUniqueString(fields, "防护有效性")
+					case strings.HasPrefix(err, "source:"):
+						fields = appendUniqueString(fields, "独立源码引用与证明/反证节点")
+					case strings.HasPrefix(err, "mapper_query:"):
+						fields = appendUniqueString(fields, "真实 SQL 执行与参数绑定")
+					}
+				}
+				if len(fields) > 0 {
+					return "模型未补齐验证字段（" + strings.Join(fields, "、") + "）"
+				}
+			}
+			return "补证模型仍缺少必要验证字段"
+		}
+	}
+	if strings.Contains(f.MissingEvidence, "independent_confirmation_evidence_incomplete") {
+		return "独立盲审的源码引用或漏洞类型必要证据未通过校验"
+	}
+	return "模型验证未完成或源码覆盖不足"
+}
+
+func automatedEvidenceGapSummary(findings []models.Finding) string {
+	counts := map[string]int{}
+	for _, f := range findings {
+		if normalizeAgentVerificationStatus(f.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(f) {
+			counts[automatedEvidenceGapLabel(f)]++
+		}
+	}
+	var keys, parts []string
+	for key := range counts {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%d", key, counts[key]))
+	}
+	return strings.Join(parts, "；")
+}

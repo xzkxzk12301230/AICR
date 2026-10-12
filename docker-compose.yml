@@ -1,0 +1,153 @@
+# ===========================================
+# AICR 平台 Docker Compose 部署配置
+# 使用：docker compose up -d
+# ===========================================
+
+version: '3.8'
+
+services:
+  # ---- Neo4j 图数据库 ----
+  neo4j:
+    image: neo4j:5
+    container_name: aicr-neo4j
+    restart: always
+    environment:
+      NEO4J_AUTH: ${NEO4J_USER:-neo4j}/${NEO4J_PASSWORD:-password}
+    volumes:
+      - neo4j_data:/data
+    ports:
+      - "7474:7474"
+      - "7687:7687"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aicr-net
+
+  # ---- PostgreSQL 数据库 ----
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: aicr-postgres
+    restart: always
+    environment:
+      POSTGRES_DB: ${DB_NAME:-aicr}
+      POSTGRES_USER: ${DB_USER:-aicr}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+      TZ: Asia/Shanghai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-aicr}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aicr-net
+
+  # ---- Redis 缓存 ----
+  redis:
+    image: redis:7-alpine
+    container_name: aicr-redis
+    restart: always
+    command: redis-server --appendonly yes --requirepass ${REDIS_PASSWORD:-aicr_redis_2026}
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD:-aicr_redis_2026}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - aicr-net
+
+  # ---- AICR 后端 ----
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: aicr-backend
+    restart: always
+    env_file: .env
+    environment:
+      DB_HOST: postgres
+      REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-aicr_redis_2026}
+      NEO4J_DSN: bolt://neo4j:7687
+      NEO4J_USER: ${NEO4J_USER:-neo4j}
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-password}
+      LICENSE_FILE: /app/license-data/license.lic
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-aicr/sandbox:latest}
+      SANDBOX_MEMORY: ${SANDBOX_MEMORY:-4G}
+      SANDBOX_CPU: ${SANDBOX_CPU:-2}
+      SANDBOX_CONCURRENCY: ${SANDBOX_CONCURRENCY:-2}
+      AICR_TRUFFLEHOG_TIMEOUT_SECONDS: ${AICR_TRUFFLEHOG_TIMEOUT_SECONDS:-600}
+      AICR_TRUFFLEHOG_SCAN_HISTORY: ${AICR_TRUFFLEHOG_SCAN_HISTORY:-false}
+      AICR_CODE_SAG_MAX_TIMEOUT_SECONDS: ${AICR_CODE_SAG_MAX_TIMEOUT_SECONDS:-900}
+      SANDBOX_TIMEOUT: ${SANDBOX_TIMEOUT:-120}
+      SANDBOX_ENABLED: ${SANDBOX_ENABLED:-false}
+      SANDBOX_BUILD_CONTEXT: /app/sandbox-build
+      SANDBOX_WORKSPACE_ROOT: /app/workspace
+      SANDBOX_HOST_WORKSPACE_ROOT: ${SANDBOX_HOST_WORKSPACE_ROOT:-${PWD}/workspace}
+      SANDBOX_TRIVY_CACHE_VOLUME: ${SANDBOX_TRIVY_CACHE_VOLUME:-aicr-trivy-cache}
+      SANDBOX_DB_UPDATE_HOURS: ${SANDBOX_DB_UPDATE_HOURS:-24}
+    volumes:
+      - ./logs:/app/logs
+      - ./uploads:/app/uploads
+      - ./reports:/app/reports
+      - vector_data:/app/data
+      - ./license-data:/app/license-data
+      - ./docker/sandbox:/app/sandbox-build:ro
+      - ${SANDBOX_HOST_WORKSPACE_ROOT:-./workspace}:/app/workspace
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "8080:8080"
+    # Wait for the HTTP server, not merely the backend container process. This
+    # prevents the frontend from proxying requests during database migrations.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O-", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      neo4j:
+        condition: service_healthy
+    networks:
+      - aicr-net
+
+  # ---- AICR 前端 ----
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: aicr-frontend
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - aicr-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  vector_data:
+  neo4j_data:
+  trivy_cache:
+    name: ${SANDBOX_TRIVY_CACHE_VOLUME:-aicr-trivy-cache}
+
+networks:
+  aicr-net:
+    driver: bridge

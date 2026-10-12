@@ -1,0 +1,65 @@
+# ===========================================
+# AICR .gitignore
+# ===========================================
+
+# ---- 密钥与 License（绝对不能提交！）----
+keys/
+*.pem
+*.key
+license_keys.json
+license_private_key*
+*.lic
+*.aicr
+
+# ---- 环境配置 ----
+.env
+.env.local
+.env.*.local
+
+# ---- Go 后端 ----
+backend/aicr-server
+backend/aicr-server.exe
+backend/logs/
+backend/uploads/
+backend/reports/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# ---- 前端 ----
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
+
+# ---- IDE ----
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ---- 操作系统 ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- 构建产物 ----
+release/
+*.zip
+*.tar.gz
+*.sha256
+
+# ---- 临时文件 ----
+*.tmp
+*.bak
+*.log
+workspace/
+renew-logs-export-*/

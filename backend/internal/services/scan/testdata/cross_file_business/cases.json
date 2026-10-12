@@ -1,0 +1,226 @@
+{
+  "version": "cross-file-business-v1",
+  "evaluation_only": true,
+  "cases": [
+    {
+      "id": "case01",
+      "dimension": "object_ownership",
+      "taxonomy": "object_authorization",
+      "cwe": "CWE-639",
+      "expectation": "report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case02",
+      "dimension": "object_ownership",
+      "taxonomy": "object_authorization",
+      "cwe": "CWE-639",
+      "expectation": "not_report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case03",
+      "dimension": "tenant_isolation",
+      "taxonomy": "object_authorization",
+      "cwe": "CWE-639",
+      "expectation": "report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case04",
+      "dimension": "tenant_isolation",
+      "taxonomy": "object_authorization",
+      "cwe": "CWE-639",
+      "expectation": "not_report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case05",
+      "dimension": "amount_integrity",
+      "taxonomy": "price_tampering",
+      "cwe": "CWE-840",
+      "expectation": "report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Catalog.java",
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case06",
+      "dimension": "amount_integrity",
+      "taxonomy": "price_tampering",
+      "cwe": "CWE-840",
+      "expectation": "not_report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Catalog.java",
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case07",
+      "dimension": "state_transition",
+      "taxonomy": "workflow",
+      "cwe": "CWE-841",
+      "expectation": "report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case08",
+      "dimension": "state_transition",
+      "taxonomy": "workflow",
+      "cwe": "CWE-841",
+      "expectation": "not_report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case09",
+      "dimension": "idempotency",
+      "taxonomy": "single_use",
+      "cwe": "CWE-841",
+      "expectation": "report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java",
+        "schema.sql"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case10",
+      "dimension": "idempotency",
+      "taxonomy": "single_use",
+      "cwe": "CWE-841",
+      "expectation": "not_report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java",
+        "schema.sql"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case11",
+      "dimension": "transaction_boundary",
+      "taxonomy": "race_condition",
+      "cwe": "CWE-362",
+      "expectation": "report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    },
+    {
+      "id": "case12",
+      "dimension": "transaction_boundary",
+      "taxonomy": "race_condition",
+      "cwe": "CWE-362",
+      "expectation": "not_report",
+      "seedless": true,
+      "entry": "Entry.java",
+      "effect": "Repository.java",
+      "effect_line": 5,
+      "files": [
+        "Entry.java",
+        "Repository.java",
+        "Service.java",
+        "Sessions.java"
+      ],
+      "scope": "Only the named business invariant is labeled; unrelated checks may remain unknown. Database operations use the same task-local connection; API is exercised by an authenticated user. Labels are evaluation-only and never passed to the model."
+    }
+  ]
+}

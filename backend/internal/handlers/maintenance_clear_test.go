@@ -1,0 +1,179 @@
+package handlers
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/aicr/platform/internal/services/scan"
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+)
+
+func maintenanceClearRouter(db *gorm.DB) *gin.Engine {
+	router := gin.New()
+	router.DELETE("/database/clear", (&Handler{DB: db}).DatabaseClear)
+	return router
+}
+
+func stubAnalysisClearBarrier(t *testing.T, acquire func(context.Context, *gorm.DB) (func(), error)) {
+	t.Helper()
+	previous := acquireAnalysisClearBarrier
+	acquireAnalysisClearBarrier = acquire
+	t.Cleanup(func() { acquireAnalysisClearBarrier = previous })
+}
+
+func expectAnalysisUnlinks(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(`UPDATE "finding_suppression_rules" SET "source_finding_id"=\$1 WHERE source_finding_id IS NOT NULL`).WithArgs(nil).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`UPDATE "projects" SET "last_scan_id"=\$1 WHERE last_scan_id IS NOT NULL`).WithArgs(nil).WillReturnResult(sqlmock.NewResult(0, 2))
+	mock.ExpectExec(`UPDATE "scan_schedules" SET "last_task_id"=\$1 WHERE last_task_id IS NOT NULL`).WithArgs(nil).WillReturnResult(sqlmock.NewResult(0, 2))
+}
+
+func expectAnalysisDeletes(mock sqlmock.Sqlmock) {
+	for _, table := range []string{"finding_chain_edges", "finding_chain_nodes", "fix_proposals", "finding_review_knowledge", "agent_events", "agent_checkpoints", "benchmark_runs", "findings", "instant_analyses", "scan_tasks"} {
+		mock.ExpectExec(`DELETE FROM "` + table + `" WHERE 1 = 1`).WillReturnResult(sqlmock.NewResult(0, 3))
+	}
+	mock.ExpectExec(`DELETE FROM "notifications" WHERE source_type = \$1`).WithArgs("scan_task").WillReturnResult(sqlmock.NewResult(0, 3))
+}
+
+func TestDatabaseClearAnalysisDrainsBeforeAtomicFKSafeDeletion(t *testing.T) {
+	db, mock := securityDB(t)
+	acquired, released := false, false
+	stubAnalysisClearBarrier(t, func(ctx context.Context, received *gorm.DB) (func(), error) {
+		if received != db {
+			t.Fatal("barrier received another database")
+		}
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > analysisClearDrainTimeout || time.Until(deadline) < analysisClearDrainTimeout-time.Second {
+			t.Fatal("drain is not independently bounded")
+		}
+		acquired = true
+		return func() {
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("dispatch resumed before commit: %v", err)
+			}
+			released = true
+		}, nil
+	})
+	mock.ExpectBegin()
+	expectAnalysisUnlinks(mock)
+	expectAnalysisDeletes(mock)
+	mock.ExpectCommit()
+	w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR","scope":"analysis"}`)
+	if w.Code != http.StatusOK || !acquired || !released || !strings.Contains(w.Body.String(), "清理完成") {
+		t.Fatalf("clear failed or leaked barrier: status=%d body=%s acquired=%t released=%t", w.Code, w.Body.String(), acquired, released)
+	}
+}
+
+func TestDatabaseClearFailureRollsBackEveryDeletionAndReleasesBarrier(t *testing.T) {
+	db, mock := securityDB(t)
+	released := false
+	stubAnalysisClearBarrier(t, func(context.Context, *gorm.DB) (func(), error) {
+		return func() {
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("barrier released before rollback: %v", err)
+			}
+			released = true
+		}, nil
+	})
+	mock.ExpectBegin()
+	expectAnalysisUnlinks(mock)
+	mock.ExpectExec(`DELETE FROM "finding_chain_edges" WHERE 1 = 1`).WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`DELETE FROM "finding_chain_nodes" WHERE 1 = 1`).WillReturnError(errors.New("foreign key error with private database details"))
+	mock.ExpectRollback()
+	w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR"}`)
+	if w.Code != http.StatusInternalServerError || !released || !strings.Contains(w.Body.String(), "回滚") || strings.Contains(w.Body.String(), "private database") {
+		t.Fatalf("partial deletion reported as success or leaked DB detail: %d %s release=%t", w.Code, w.Body.String(), released)
+	}
+}
+
+func TestDatabaseClearBarrierFailureNeverStartsDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"busy", scan.ErrAnalysisMaintenanceBusy, http.StatusConflict, "analysis_clear_busy"},
+		{"drain-timeout", scan.ErrAnalysisDrainTimeout, http.StatusConflict, "analysis_clear_timeout"},
+		{"deadline", context.DeadlineExceeded, http.StatusConflict, "analysis_clear_timeout"},
+		{"cancelled", context.Canceled, http.StatusRequestTimeout, "analysis_clear_cancelled"},
+		{"database-error", errors.New("private database issue"), http.StatusInternalServerError, "analysis_clear_prepare_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := securityDB(t)
+			stubAnalysisClearBarrier(t, func(context.Context, *gorm.DB) (func(), error) { return nil, tc.err })
+			w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR","scope":"analysis"}`)
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.code) || strings.Contains(w.Body.String(), "private database") {
+				t.Fatalf("unsafe barrier failure response: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestDatabaseClearValidatesConfirmationAndScopeBeforePausing(t *testing.T) {
+	stubAnalysisClearBarrier(t, func(context.Context, *gorm.DB) (func(), error) {
+		t.Fatal("invalid request paused scans")
+		return nil, nil
+	})
+	for _, body := range []string{`{"confirm":"WRONG","scope":"analysis"}`, `{"confirm":"CLEAR","scope":"users"}`, `invalid-json`} {
+		db, _ := securityDB(t)
+		w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", body)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid destructive request accepted: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestDatabaseClearRulesUsesTransactionWithoutCancellingScans(t *testing.T) {
+	db, mock := securityDB(t)
+	stubAnalysisClearBarrier(t, func(context.Context, *gorm.DB) (func(), error) {
+		t.Fatal("rule clearing cancelled scans")
+		return nil, nil
+	})
+	mock.ExpectBegin()
+	for _, table := range []string{"audit_rules", "audit_rule_sets", "prompt_templates"} {
+		mock.ExpectExec(`UPDATE "`+table+`" SET "deleted_at"=\$1 WHERE is_builtin = \$2`).WithArgs(sqlmock.AnyArg(), false).WillReturnResult(sqlmock.NewResult(0, 1))
+	}
+	mock.ExpectCommit()
+	w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR","scope":"rules"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("custom rule transaction failed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDatabaseClearRulesFailureDoesNotClaimSuccess(t *testing.T) {
+	db, mock := securityDB(t)
+	stubAnalysisClearBarrier(t, func(context.Context, *gorm.DB) (func(), error) {
+		t.Fatal("rule clearing paused scans")
+		return nil, nil
+	})
+	mock.ExpectBegin()
+	mock.ExpectExec(`UPDATE "audit_rules"`).WillReturnError(errors.New("write failed"))
+	mock.ExpectRollback()
+	w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR","scope":"rules"}`)
+	if w.Code != http.StatusInternalServerError || !strings.Contains(w.Body.String(), "回滚") {
+		t.Fatalf("rule deletion failure was swallowed: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestDatabaseImportCannotWriteAnalysisWhileClearBarrierIsHeld(t *testing.T) {
+	db, mock := securityDB(t)
+	mock.ExpectExec(`UPDATE "scan_tasks"`).WillReturnResult(sqlmock.NewResult(0, 0))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	release, err := scan.AcquireAnalysisClearBarrier(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	router := gin.New()
+	router.POST("/database/import", (&Handler{DB: db}).DatabaseImport)
+	w := securityRequest(router, http.MethodPost, "/database/import", `{"data":{}}`)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "analysis_maintenance_in_progress") {
+		t.Fatalf("import bypassed maintenance and started a write transaction: %d %s", w.Code, w.Body.String())
+	}
+}

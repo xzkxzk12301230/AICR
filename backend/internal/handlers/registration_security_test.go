@@ -1,0 +1,184 @@
+package handlers
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/aicr/platform/internal/config"
+	"github.com/aicr/platform/internal/middleware"
+	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/auth"
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+)
+
+func securityDB(t *testing.T) (*gorm.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	sqlDB, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{SkipDefaultTransaction: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := mock.ExpectationsWereMet(); err != nil {
+			t.Error(err)
+		}
+		sqlDB.Close()
+	})
+	return db, mock
+}
+func securityRequest(r http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	return w
+}
+
+func TestRegistrationPersistsInactiveMemberWithoutTokens(t *testing.T) {
+	db, mock := securityDB(t)
+	mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectExec(`INSERT INTO "users"`).WillReturnResult(sqlmock.NewResult(1, 1))
+	persisted := false
+	db.Callback().Create().After("gorm:create").Register("capture-registration", func(tx *gorm.DB) {
+		u, ok := tx.Statement.Dest.(*models.User)
+		if !ok {
+			return
+		}
+		if u.IsActive || u.Role != models.RoleMember {
+			t.Error("registration escalated/activated user")
+		}
+		sql := tx.Statement.SQL.String()
+		start, end := strings.Index(sql, "("), strings.Index(sql, ")")
+		for i, col := range strings.Split(sql[start+1:end], ",") {
+			if col == `"is_active"` {
+				persisted = tx.Statement.Vars[i] == false
+			}
+		}
+	})
+	r := gin.New()
+	r.POST("/register", (&Handler{DB: db}).Register)
+	w := securityRequest(r, "POST", "/register", `{"email":"new@test.local","username":"newuser","full_name":"New User","password":"Password123!","role":"super_admin","is_active":true}`)
+	if w.Code != 201 || !persisted || !strings.Contains(w.Body.String(), "pending_approval") || strings.Contains(w.Body.String(), "access_token") || strings.Contains(w.Body.String(), "refresh_token") {
+		t.Fatalf("registration contract: %d %s persisted=%v", w.Code, w.Body.String(), persisted)
+	}
+}
+
+func TestInactiveLoginAndRefreshAreRejected(t *testing.T) {
+	old := config.Config
+	config.Config = &config.AppConfig{AuthLocalEnabled: true, JWTSecret: "test-only-jwt-key", JWTExpireHours: 1, RefreshExpireHours: 1}
+	defer func() { config.Config = old }()
+	for _, route := range []string{"login", "refresh"} {
+		t.Run(route, func(t *testing.T) {
+			db, mock := securityDB(t)
+			if route == "login" {
+				expectLoginReservation(mock, 1)
+				expectLoginReservation(mock, 1)
+			}
+			mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id", "is_active", "role"}).AddRow("user", false, "member"))
+			if route == "login" {
+				expectLoginReservation(mock, 1)
+			}
+			r := gin.New()
+			h := &Handler{DB: db}
+			body := `{"email":"new@test.local","password":"Password123!"}`
+			if route == "login" {
+				r.POST("/test", h.Login)
+			} else {
+				r.POST("/test", h.RefreshToken)
+				token, err := auth.GenerateRefreshToken("user", "new@test.local", "member")
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = `{"refresh_token":"` + token + `"}`
+			}
+			w := securityRequest(r, "POST", "/test", body)
+			if w.Code != 401 && w.Code != 403 {
+				t.Fatal("inactive session issued", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestMemberActivationAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, adminDept, targetDept, targetRole string
+		allowed                                       bool
+	}{
+		{"member", "member", "a", "a", "member", false},
+		{"auditor", "auditor", "a", "a", "member", false},
+		{"super", "super_admin", "a", "b", "member", true},
+		{"own-department", "dept_admin", "a", "a", "member", true},
+		{"other-department", "dept_admin", "a", "b", "member", false},
+		{"privileged-target", "dept_admin", "a", "a", "super_admin", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := securityDB(t)
+			mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id", "department_id", "role", "is_active"}).AddRow("target", tc.targetDept, tc.targetRole, false))
+			if tc.role == models.RoleDeptAdmin {
+				mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id", "department_id", "role", "is_active"}).AddRow("admin", tc.adminDept, tc.role, true))
+			}
+			if tc.allowed {
+				mock.ExpectExec(`UPDATE "users"`).WillReturnResult(sqlmock.NewResult(0, 1))
+				mock.ExpectExec(`INSERT INTO "audit_logs"`).WillReturnResult(sqlmock.NewResult(1, 1))
+			}
+			r := gin.New()
+			r.Use(func(c *gin.Context) { c.Set("user_id", "admin"); c.Set("user_role", tc.role); c.Next() })
+			r.PUT("/members/:id/status", (&Handler{DB: db}).UpdateMemberStatus)
+			w := securityRequest(r, "PUT", "/members/target/status", `{"is_active":true}`)
+			if tc.allowed && w.Code != 200 || !tc.allowed && w.Code != 403 {
+				t.Fatalf("unexpected authority result %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestJWTUsesCurrentAccountStateAndRole(t *testing.T) {
+	old := config.Config
+	config.Config = &config.AppConfig{JWTSecret: "test-only-jwt-key", JWTExpireHours: 1}
+	defer func() { config.Config = old }()
+	token, err := auth.GenerateToken("user", "user@test.local", "super_admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []bool{false, true} {
+		db, mock := securityDB(t)
+		mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id", "role", "is_active"}).AddRow("user", "member", active))
+		r := gin.New()
+		r.Use(middleware.JWTAuth(db))
+		r.GET("/protected", func(c *gin.Context) { c.String(200, middleware.GetUserRole(c)) })
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", "/protected", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		r.ServeHTTP(w, req)
+		if !active && w.Code != 401 || active && (w.Code != 200 || w.Body.String() != "member") {
+			t.Fatal("stale JWT status/role trusted", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestProjectCreationRejectsSSRFBeforeDatabaseWrite(t *testing.T) {
+	r := gin.New()
+	r.POST("/projects", (&Handler{}).CreateProject)
+	for _, raw := range []string{"file:///etc/passwd", "http://127.0.0.1:8080/", "http://169.254.169.254/latest/meta-data/"} {
+		w := securityRequest(r, "POST", "/projects", `{"name":"probe","repo_type":"github","repo_url":"`+raw+`"}`)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "repo_url_blocked") {
+			t.Fatal("SSRF reached project storage", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestPrivateBranchAPIPreservesApprovedOrigin(t *testing.T) {
+	endpoint, err := hostedRepoBranchesEndpoint("gitea", "http://git.corp:3000/team/repo.git")
+	if err != nil || endpoint != "http://git.corp:3000/api/v1/repos/team/repo/branches?limit=100" {
+		t.Fatal("private Git port/scheme lost", endpoint, err)
+	}
+}

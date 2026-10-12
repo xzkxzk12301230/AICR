@@ -1,0 +1,135 @@
+AICR License Agreement
+
+Copyright (c) 2026 AICR. All rights reserved.
+
+This software and its associated documentation files (the "Software") are
+proprietary and confidential. The Software is protected by copyright laws
+and international treaty provisions.
+
+IMPORTANT: This Software requires a valid license key issued by AICR.
+Unauthorized use, copying, modification, merger, publication, distribution,
+sublicensing, and/or selling of the Software without a valid license is
+strictly prohibited.
+
+================================================================================
+LICENSE GRANT
+================================================================================
+
+Subject to the terms and conditions of this Agreement, AICR grants the
+Licensee a non-exclusive, non-transferable, revocable license to:
+
+1. Install and operate the Software on the licensed number of servers/nodes
+   as specified in the issued license key.
+
+2. Use the Software for internal security auditing purposes within the
+   Licensee's organization.
+
+3. Access the Software's API for integration with CI/CD pipelines and
+   automated workflows, subject to the rate limits and usage caps defined
+   in the license tier.
+
+================================================================================
+LICENSE TIERS
+================================================================================
+
+- Community Edition: Single user, limited scans/month, no CI/CD API access.
+- Professional Edition: Up to 10 users, unlimited scans, CI/CD API access.
+- Enterprise Edition: Unlimited users, multi-department, priority support,
+  on-premise deployment, custom audit rules.
+- Ultimate Edition: All Enterprise features plus custom LLM integration,
+  white-label branding, SLA guarantee.
+
+================================================================================
+RESTRICTIONS
+================================================================================
+
+The Licensee shall NOT:
+
+1. Reverse engineer, decompile, disassemble, or otherwise attempt to derive
+   the source code of the Software, except to the extent applicable law
+   expressly prohibits such restriction.
+
+2. Modify, adapt, translate, or create derivative works based on the Software.
+
+3. Remove or alter any copyright, trademark, or other proprietary rights
+   notices from the Software.
+
+4. Sub-license, rent, lease, lend, or otherwise transfer the Software or
+   the license key to any third party.
+
+5. Circumvent, disable, or tamper with the Software's license verification
+   mechanism, encryption, or any technological protection measures.
+
+6. Use the Software to provide a competing service or product to third parties.
+
+7. Distribute, publish, or make the Software's source code available in any
+   form to any third party.
+
+================================================================================
+LICENSE VERIFICATION
+================================================================================
+
+The Software incorporates a license verification system that:
+
+1. Validates the license key against hardware fingerprints and expiration dates.
+
+2. Periodically checks license validity during operation.
+
+3. May disable functionality upon license expiration or violation.
+
+Tampering with or circumventing the license verification system constitutes
+a material breach of this Agreement and may result in immediate termination
+of the license and legal action.
+
+================================================================================
+INTELLECTUAL PROPERTY
+================================================================================
+
+The Software and all intellectual property rights therein are and shall
+remain the exclusive property of AICR. This Agreement does not convey any
+ownership rights in the Software to the Licensee.
+
+================================================================================
+DISCLAIMER OF WARRANTY
+================================================================================
+
+THE SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+================================================================================
+LIMITATION OF LIABILITY
+================================================================================
+
+IN NO EVENT SHALL AICR BE LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL,
+CONSEQUENTIAL, OR PUNITIVE DAMAGES, INCLUDING BUT NOT LIMITED TO LOSS OF
+PROFITS, DATA, OR BUSINESS INTERRUPTION, ARISING OUT OF OR IN CONNECTION
+WITH THE SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+================================================================================
+TERMINATION
+================================================================================
+
+This Agreement is effective until the license expiration date or until
+terminated. AICR may terminate this Agreement immediately upon any breach
+of its terms. Upon termination, the Licensee must cease all use of the
+Software and destroy all copies in their possession.
+
+================================================================================
+GOVERNING LAW
+================================================================================
+
+This Agreement shall be governed by and construed in accordance with the
+laws of the People's Republic of China, without regard to its conflict of
+law provisions.
+
+================================================================================
+
+For license inquiries, contact: license@aicr.security
+For commercial licensing: sales@aicr.security
+
+AICR - AI Code Review & Audit Platform

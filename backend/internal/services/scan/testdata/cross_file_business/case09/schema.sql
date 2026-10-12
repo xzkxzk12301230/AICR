@@ -1,0 +1,2 @@
+CREATE TABLE receipts (event_id BIGINT PRIMARY KEY);
+CREATE TABLE balances (id BIGINT PRIMARY KEY, credit BIGINT NOT NULL);
