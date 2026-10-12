@@ -196,6 +196,9 @@ func NewAdapterWithRuntimeConfig(runtime RuntimeConfig) LLMAdapter {
 		adapter = withDeterministicSeed(adapter, 0)
 	}
 	adapter = withRuntimeConcurrencyLimit(adapter, runtime)
+	// Offline evaluation only: AICR_LLM_REPLAY_MODE records or replays exact
+	// responses so a labeled-corpus regression run is reproducible.
+	adapter = withLLMReplayFromEnv(adapter, runtime)
 	// Do not cache final LLM decisions here. The scan coordinator may enable
 	// exact, bounded reuse for the non-final Scanner discovery stage in
 	// production mode only. Analyzer/Confirmer and stability scans always remain

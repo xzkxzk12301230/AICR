@@ -111,6 +111,7 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		authed.GET("/projects/:id/benchmarks", h.ListProjectBenchmarks)
 		authed.POST("/projects/:id/benchmarks", canWrite, projectWrite, h.CreateProjectBenchmark)
 		authed.POST("/projects/:id/benchmarks/from-finding", canWrite, projectWrite, h.CreateProjectBenchmarkFromFinding)
+		authed.POST("/projects/:id/benchmarks/import", canWrite, projectWrite, h.ImportProjectBenchmarks)
 		authed.POST("/projects/:id/benchmarks/evaluate", canWrite, projectWrite, h.EvaluateProjectBenchmark)
 		authed.GET("/projects/:id/benchmarks/history", h.ListProjectBenchmarkHistory)
 		authed.GET("/projects/:id/benchmarks/compare", h.CompareProjectBenchmarks)

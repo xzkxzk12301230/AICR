@@ -106,23 +106,29 @@ func benchmarkEvaluationCases(task *models.ScanTask, cases []models.BenchmarkCas
 			}
 		}
 	}
-	for _, f := range findings {
-		var positive, negative []string
-		for i, c := range unique {
-			if !applicable[i] || scanBenchmarkCaseMatched(c, []models.Finding{f}) == nil {
-				continue
-			}
-			switch expectations[i] {
-			case "report":
-				positive = append(positive, identities[i])
-			case "not_report":
-				negative = append(negative, identities[i])
+	// One finding matched by both a positive and a negative label is an
+	// annotation conflict. Index by basename instead of cases x findings.
+	index := newBenchmarkFindingIndex(findings)
+	positive := map[int][]string{}
+	negative := map[int][]string{}
+	for i, c := range unique {
+		if !applicable[i] || (expectations[i] != "report" && expectations[i] != "not_report") {
+			continue
+		}
+		for _, position := range index.matchPositions(c) {
+			if expectations[i] == "report" {
+				positive[position] = append(positive[position], identities[i])
+			} else {
+				negative[position] = append(negative[position], identities[i])
 			}
 		}
-		if len(positive) > 0 && len(negative) > 0 {
-			for _, key := range append(positive, negative...) {
-				conflicts[key] = true
-			}
+	}
+	for position, keys := range positive {
+		if len(negative[position]) == 0 {
+			continue
+		}
+		for _, key := range append(keys, negative[position]...) {
+			conflicts[key] = true
 		}
 	}
 	return unique, conflicts, duplicates

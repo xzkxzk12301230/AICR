@@ -89,6 +89,8 @@ func evaluateBenchmarkCases(task *models.ScanTask, cases []models.BenchmarkCase,
 	inapplicableCases := 0
 	unlabeledCases, annotationConflicts := 0, 0
 	byTaxonomy := map[string]map[string]interface{}{}
+	candidateIndex := newBenchmarkFindingIndex(candidateFindings)
+	confirmedIndex := newBenchmarkFindingIndex(confirmedFindings)
 	for _, item := range cases {
 		if !benchmarkCaseAppliesToSnapshot(task, item) {
 			inapplicableCases++
@@ -111,22 +113,18 @@ func evaluateBenchmarkCases(task *models.ScanTask, cases []models.BenchmarkCase,
 			caseSummaries = append(caseSummaries, map[string]interface{}{"id": item.ID, "title": item.Title, "file_path": item.FilePath, "outcome": outcome})
 			continue
 		}
-		candidateMatch := scanBenchmarkCaseMatched(item, candidateFindings)
-		confirmedMatch := scanBenchmarkCaseMatched(item, confirmedFindings)
+		candidateMatch := candidateIndex.first(item)
+		confirmedMatch := confirmedIndex.first(item)
 		if candidateMatch != nil {
 			coveredFindingIDs[candidateMatch.ID] = true
 		}
 		// Match all duplicate detector reports for the same case, not only the
 		// first one, so they don't inflate the novel-finding counter.
-		for i := range candidateFindings {
-			if scanBenchmarkCaseMatched(item, candidateFindings[i:i+1]) != nil {
-				coveredFindingIDs[candidateFindings[i].ID] = true
-			}
+		for _, matched := range candidateIndex.matches(item) {
+			coveredFindingIDs[matched.ID] = true
 		}
-		for i := range confirmedFindings {
-			if scanBenchmarkCaseMatched(item, confirmedFindings[i:i+1]) != nil {
-				coveredConfirmedFindingIDs[confirmedFindings[i].ID] = true
-			}
+		for _, matched := range confirmedIndex.matches(item) {
+			coveredConfirmedFindingIDs[matched.ID] = true
 		}
 		outcome := "missed"
 		switch expectation {
@@ -272,6 +270,7 @@ func evaluateBenchmarkCases(task *models.ScanTask, cases []models.BenchmarkCase,
 		"annotation_conflicts":           annotationConflicts,
 	}
 	addBenchmarkQualityMetrics(task, cases, findings, metrics)
+	metrics["funnel"] = benchmarkFunnelAttribution(task, cases, conflictingCases, findings)
 	raw, _ := json.Marshal(metrics)
 	run := models.BenchmarkRun{
 		ProjectID:             task.ProjectID,

@@ -210,6 +210,7 @@ export const projectAPI = {
   listBenchmarks: (id: string) => api.get(`/projects/${id}/benchmarks`),
   createBenchmark: (id: string, data: any) => api.post(`/projects/${id}/benchmarks`, data),
   createBenchmarkFromFinding: (id: string, data: any) => api.post(`/projects/${id}/benchmarks/from-finding`, data),
+  importBenchmarks: (id: string, data: FormData) => api.post(`/projects/${id}/benchmarks/import`, data, { headers: { 'Content-Type': 'multipart/form-data' } }),
   deleteBenchmark: (id: string, caseId: string) => api.delete(`/projects/${id}/benchmarks/${caseId}`),
   evaluateBenchmark: (id: string, params?: any) => api.post(`/projects/${id}/benchmarks/evaluate`, null, { params }),
   benchmarkHistory: (id: string, params?: any) => api.get(`/projects/${id}/benchmarks/history`, { params }),

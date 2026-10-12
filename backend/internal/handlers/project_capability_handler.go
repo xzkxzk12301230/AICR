@@ -496,6 +496,81 @@ func (h *Handler) CreateProjectBenchmark(c *gin.Context) {
 	c.JSON(http.StatusCreated, item)
 }
 
+const maxBenchmarkImportBytes = 16 << 20
+
+// ImportProjectBenchmarks bulk-imports an evaluation corpus: OWASP Benchmark
+// expectedresults CSV, vulnerable/fixed commit pairs, or audit-report labels.
+func (h *Handler) ImportProjectBenchmarks(c *gin.Context) {
+	project, ok := h.loadProjectForAccess(c)
+	if !ok {
+		return
+	}
+	var req struct {
+		Format         string `json:"format" form:"format"`
+		Content        string `json:"content" form:"content"`
+		SourceRevision string `json:"source_revision" form:"source_revision"`
+		PathPrefix     string `json:"path_prefix" form:"path_prefix"`
+	}
+	var data []byte
+	if strings.HasPrefix(c.ContentType(), "multipart/") {
+		if err := c.ShouldBind(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+			return
+		}
+		file, err := c.FormFile("file")
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "file_required"})
+			return
+		}
+		if file.Size > maxBenchmarkImportBytes {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "file_too_large"})
+			return
+		}
+		reader, err := file.Open()
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "file_unreadable"})
+			return
+		}
+		defer reader.Close()
+		data, err = io.ReadAll(io.LimitReader(reader, maxBenchmarkImportBytes+1))
+		if err != nil || len(data) > maxBenchmarkImportBytes {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "file_unreadable"})
+			return
+		}
+	} else {
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBenchmarkImportBytes)
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+			return
+		}
+		data = []byte(req.Content)
+	}
+	result, err := scan.ParseBenchmarkImport(req.Format, data, scan.BenchmarkImportOptions{
+		ProjectID: project.ID, SourceRevision: strings.TrimSpace(req.SourceRevision), PathPrefix: strings.TrimSpace(req.PathPrefix),
+	})
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_benchmark_import", "message": err.Error()})
+		return
+	}
+	var existing []models.BenchmarkCase
+	if err := h.DB.Where("project_id = ? AND is_active = ?", project.ID, true).Find(&existing).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "query_error"})
+		return
+	}
+	fresh, skipped := scan.FilterNewBenchmarkCases(existing, result.Cases)
+	if len(fresh) > 0 {
+		if err := h.DB.CreateInBatches(&fresh, 200).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "create_error"})
+			return
+		}
+	}
+	warnings := result.Warnings
+	if len(warnings) > 50 {
+		warnings = append(warnings[:50], fmt.Sprintf("另有 %d 条警告未展示", len(result.Warnings)-50))
+	}
+	c.JSON(http.StatusCreated, gin.H{"format": result.Format, "parsed": result.Parsed, "created": len(fresh), "skipped_duplicates": skipped, "warnings": warnings})
+}
+
 func (h *Handler) CreateProjectBenchmarkFromFinding(c *gin.Context) {
 	project, ok := h.loadProjectForAccess(c)
 	if !ok {

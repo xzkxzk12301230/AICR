@@ -17,6 +17,24 @@ const outcomeNames: Record<string, string> = {
   review_matched: '未定性样本命中', source_revision_unverified: '源码版本不适用', unlabeled_sample: '缺少明确标签', annotation_conflict: '标签冲突',
 }
 
+const funnelStageNames: Record<string, string> = {
+  confirmed: '确定性确认', human_confirmed: '人工确认', likely: '模型确认（较可信）', pending_review: '待复核未闭合',
+  external_evidence_gap: '外部证据缺口', budget_deferred: '预算延期未验证', suppressed: '被抑制规则忽略',
+  confirmer_rejected: '独立复核驳回', cache_rejected: '判定缓存驳回', analyzer_rejected: '分析阶段驳回',
+  human_rejected: '人工驳回', not_generated: '未产生候选',
+}
+const funnelStageOrder = ['confirmed', 'human_confirmed', 'likely', 'pending_review', 'external_evidence_gap', 'budget_deferred', 'suppressed', 'confirmer_rejected', 'cache_rejected', 'analyzer_rejected', 'human_rejected', 'not_generated']
+
+function FunnelStages({ stages, negative }: { stages: Record<string, number>; negative?: boolean }) {
+  const entries = funnelStageOrder.filter((key) => Number(stages?.[key] || 0) > 0)
+  if (!entries.length) return <span>—</span>
+  return <Space wrap size={[4, 4]}>{entries.map((key) => {
+    const reported = ['confirmed', 'human_confirmed', 'likely'].includes(key)
+    const color = negative ? (reported ? 'red' : key.includes('rejected') || key === 'not_generated' ? 'green' : 'default') : (reported ? 'green' : key === 'not_generated' || key.includes('rejected') ? 'red' : 'gold')
+    return <Tag key={key} color={color}>{funnelStageNames[key] || key}：{stages[key]}</Tag>
+  })}</Space>
+}
+
 export default function BenchmarkQuality({ runs, projectId, scanId, onRunChange }: { runs: any[]; projectId?: string; scanId?: string; onRunChange?: (id: string | undefined) => void }) {
   const [selected, setSelected] = useState<string>()
   const [baselineId, setBaselineId] = useState<string>()
@@ -84,6 +102,12 @@ export default function BenchmarkQuality({ runs, projectId, scanId, onRunChange 
         <Descriptions.Item label="安全对照进入候选 / 总数">{count(seedless.candidate_false_positives)} / {count(seedless.safe_controls)}</Descriptions.Item>
         <Descriptions.Item label="安全对照被正式误报">{count(seedless.confirmed_false_positives)}</Descriptions.Item>
         <Descriptions.Item label="评估范围">仅已标注跨文件样本，不代表全项目召回率</Descriptions.Item>
+      </Descriptions>}
+      {metrics.funnel && Number(metrics.funnel.positive_cases || 0) + Number(metrics.funnel.negative_cases || 0) > 0 && <Descriptions title="分阶段漏斗归因（含已驳回候选）" bordered size="small" column={1}>
+        <Descriptions.Item label="正例最终停留阶段"><FunnelStages stages={metrics.funnel.positive_stages || {}} /></Descriptions.Item>
+        <Descriptions.Item label="负例到达阶段"><FunnelStages negative stages={metrics.funnel.negative_stages || {}} /></Descriptions.Item>
+        <Descriptions.Item label="候选生成召回 / 验证误杀率 / 待复核率">{ratio(metrics.funnel.generation_recall, typeof metrics.funnel.generation_recall === 'number')} / {ratio(metrics.funnel.verification_loss_rate, typeof metrics.funnel.verification_loss_rate === 'number')} / {ratio(metrics.funnel.pending_rate, typeof metrics.funnel.pending_rate === 'number')}</Descriptions.Item>
+        <Descriptions.Item label="各候选来源命中正例（独有）">{Object.entries(metrics.funnel.generator_hits || {}).sort((a: any, b: any) => b[1] - a[1]).map(([name, hits]: [string, any]) => `${name} ${hits}（${metrics.funnel.generator_unique_hits?.[name] || 0}）`).join('；') || '—'}</Descriptions.Item>
       </Descriptions>}
       {estimated && <p className="text-xs text-slate-500">≈ 表示包含估算 Token，估算与供应商返回值均保留来源，缺少计量不会显示为 0。</p>}
     </>}

@@ -105,7 +105,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	reqBody := map[string]interface{}{
 		"model":       a.model,
 		"messages":    messages,
-		"temperature": a.params.Temperature,
+		"temperature": requestTemperature(ctx, a.params.Temperature),
 		"max_tokens":  requestCompletionTokens(ctx, a.params.MaxTokens),
 		"top_p":       a.params.TopP,
 	}
@@ -233,7 +233,7 @@ func (a *OpenAIAdapter) ChatStream(ctx context.Context, messages []Message, onCh
 		"model":       a.model,
 		"messages":    messages,
 		"stream":      true,
-		"temperature": a.params.Temperature,
+		"temperature": requestTemperature(ctx, a.params.Temperature),
 		"max_tokens":  a.params.MaxTokens,
 		"top_p":       a.params.TopP,
 	}
@@ -395,8 +395,8 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		"system":     systemPrompt,
 		"messages":   chatMessages,
 	}
-	if a.params.Temperature != 0 {
-		reqBody["temperature"] = a.params.Temperature
+	if temperature := requestTemperature(ctx, a.params.Temperature); temperature != 0 {
+		reqBody["temperature"] = temperature
 	}
 	if a.params.TopP > 0 && a.params.TopP < 1 {
 		reqBody["top_p"] = a.params.TopP
@@ -1146,7 +1146,7 @@ func (a *GeminiAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	}
 
 	generationConfig := map[string]interface{}{
-		"temperature":     a.params.Temperature,
+		"temperature":     requestTemperature(ctx, a.params.Temperature),
 		"maxOutputTokens": a.params.MaxTokens,
 	}
 	if a.params.TopP > 0 {
@@ -1352,7 +1352,7 @@ func (a *BaiduAdapter) Chat(ctx context.Context, messages []Message) (string, er
 
 	reqBody := map[string]interface{}{
 		"messages":          baiduMessages,
-		"temperature":       a.params.Temperature,
+		"temperature":       requestTemperature(ctx, a.params.Temperature),
 		"top_p":             a.params.TopP,
 		"max_output_tokens": a.params.MaxTokens,
 	}
@@ -1452,7 +1452,7 @@ func (a *MinimaxAdapter) Chat(ctx context.Context, messages []Message) (string, 
 	reqBody := map[string]interface{}{
 		"model":       model,
 		"messages":    chatMessages,
-		"temperature": a.params.Temperature,
+		"temperature": requestTemperature(ctx, a.params.Temperature),
 		"max_tokens":  a.params.MaxTokens,
 		"top_p":       a.params.TopP,
 	}

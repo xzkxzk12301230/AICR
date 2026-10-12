@@ -652,6 +652,9 @@ type Finding struct {
 	EvidenceJSON         string     `gorm:"type:jsonb;default:'{}'" json:"evidence_json"`
 	EvidenceGrade        string     `gorm:"size:10;index" json:"evidence_grade"`
 	MissingEvidence      string     `gorm:"type:jsonb;default:'[]'" json:"missing_evidence"`
+	// ConfidenceTier separates deterministic proof from model-only agreement:
+	// confirmed, likely, needs_review, rejected, informational.
+	ConfidenceTier string `gorm:"size:20;index" json:"confidence_tier"`
 
 	ScanTask *ScanTask `gorm:"foreignKey:ScanTaskID" json:"scan_task,omitempty"`
 }

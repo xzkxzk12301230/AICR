@@ -1240,6 +1240,11 @@ func (h *Handler) UpdateFindingStatus(c *gin.Context) {
 }
 
 func (h *Handler) recordFindingReviewKnowledge(c *gin.Context, finding models.Finding, verdict string) error {
+	// Every analyst verdict also becomes an evaluation label. A missing source
+	// snapshot is not an error for the triage request itself.
+	if err := scan.RecordTriageBenchmarkLabel(h.DB, finding, verdict); err != nil {
+		log.Printf("[Review] triage benchmark label for finding %s not recorded: %v", finding.ID, err)
+	}
 	switch verdict {
 	case "false_positive", "confirmed", "ignored":
 	default:
