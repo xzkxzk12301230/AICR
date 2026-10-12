@@ -1,0 +1,502 @@
+# AICR built-in security model library (models-as-data).
+#
+# One library is shared by candidate generation (sinks), the deterministic
+# chain checker (sources / sanitizers / sinks) and the project defense profile
+# (defenses / auto_escape). Projects extend it with .aicr/security-models.yaml
+# in the scanned repository, and with analyst-approved entries learned from
+# triage feedback. Entries are evidence for review, never automatic verdicts.
+#
+# Patterns are RE2 regular expressions matched per source line (case
+# sensitive unless prefixed with (?i)). languages: java, kotlin, go, python,
+# javascript, php, csharp, ruby, xml, template (empty = any).
+version: 1
+
+sources:
+  - id: servlet-request
+    languages: [java, kotlin]
+    kind: http_parameter
+    pattern: '\b(request|req|httpRequest|servletRequest)\.(getParameter|getParameterValues|getParameterMap|getHeader|getHeaders|getQueryString|getCookies|getInputStream|getReader|getPathInfo|getRequestURI)\s*\('
+  - id: spring-binding
+    languages: [java, kotlin]
+    kind: http_parameter
+    pattern: '@(RequestParam|PathVariable|RequestBody|RequestHeader|CookieValue|ModelAttribute|MatrixVariable|RequestPart)\b'
+  - id: jaxrs-binding
+    languages: [java, kotlin]
+    kind: http_parameter
+    pattern: '@(QueryParam|PathParam|FormParam|HeaderParam|CookieParam|BeanParam)\b'
+  - id: express-request
+    languages: [javascript]
+    kind: http_parameter
+    pattern: '\breq\.(query|params|body|headers|cookies|files|file|path|url|originalUrl)\b'
+  - id: koa-context
+    languages: [javascript]
+    kind: http_parameter
+    pattern: '\bctx\.(query|params|request\.body|request\.query|headers|cookies\.get)\b'
+  - id: browser-location
+    languages: [javascript]
+    kind: client_input
+    pattern: '\b(location\.(search|hash|href)|document\.(URL|referrer|cookie)|window\.name|URLSearchParams)\b'
+  - id: flask-request
+    languages: [python]
+    kind: http_parameter
+    pattern: '\brequest\.(args|form|values|json|get_json|data|files|headers|cookies|view_args)\b'
+  - id: django-request
+    languages: [python]
+    kind: http_parameter
+    pattern: '\brequest\.(GET|POST|COOKIES|META|FILES|body|data|query_params)\b'
+  - id: php-superglobal
+    languages: [php]
+    kind: http_parameter
+    pattern: '\$_(GET|POST|REQUEST|COOKIE|FILES|SERVER)\b'
+  - id: laravel-request
+    languages: [php]
+    kind: http_parameter
+    pattern: '(\$request->(input|get|query|post|all|only|except|cookie|header|file|route)\s*\(|\brequest\s*\(\s*[''"])'
+  - id: go-http-request
+    languages: [go]
+    kind: http_parameter
+    pattern: '\b\w+\.(URL\.Query\(\)|FormValue|PostFormValue|Header\.Get|Cookie|URL\.Path|Body)\b'
+  - id: gin-context
+    languages: [go]
+    kind: http_parameter
+    pattern: '\b(c|ctx)\.(Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader|Cookie|Bind|ShouldBind|ShouldBindJSON|BindJSON|FormFile)\s*\('
+  - id: aspnet-binding
+    languages: [csharp]
+    kind: http_parameter
+    pattern: '(\[(FromQuery|FromBody|FromForm|FromRoute|FromHeader)\]|Request\.(Query|Form|Headers|Cookies)\b)'
+  - id: process-environment
+    kind: environment
+    pattern: '\b(System\.getenv|os\.Getenv|os\.environ|process\.env|getenv)\b'
+
+sinks:
+  - id: jdbc-statement
+    languages: [java, kotlin]
+    category: sql_injection
+    pattern: '\b\w*(statement|stmt|Statement)\.(executeQuery|executeUpdate|execute|addBatch)\s*\('
+  - id: spring-jdbc-template
+    languages: [java, kotlin]
+    category: sql_injection
+    pattern: '\b\w*[jJ]dbcTemplate\.(query|queryForList|queryForObject|queryForMap|queryForRowSet|update|batchUpdate|execute)\s*\('
+  - id: jpa-native-query
+    languages: [java, kotlin]
+    category: sql_injection
+    pattern: '\b(createNativeQuery|createQuery|createSQLQuery)\s*\('
+  - id: mybatis-dollar
+    languages: [xml, java]
+    category: sql_injection
+    pattern: '\$\{[^}]+\}'
+    files: ['*Mapper.xml', '*mapper.xml', '*Dao.xml', '*Mapper.java']
+  - id: mybatis-plus-raw
+    languages: [java]
+    category: sql_injection
+    pattern: '\.(apply|last|exists|notExists|having|inSql|notInSql)\s*\(\s*[^"''\)]*\+'
+  - id: sequelize-raw
+    languages: [javascript]
+    category: sql_injection
+    pattern: '\b(sequelize|db)\.query\s*\(\s*(`[^`]*\$\{|[^,)]*\+)'
+  - id: knex-raw
+    languages: [javascript]
+    category: sql_injection
+    pattern: '\.(raw|whereRaw|orderByRaw|havingRaw|joinRaw)\s*\(\s*(`[^`]*\$\{|[^,)]*\+)'
+  - id: node-sql-driver
+    languages: [javascript]
+    category: sql_injection
+    pattern: '\b(connection|conn|pool|client|db)\.(query|execute)\s*\(\s*(`[^`]*\$\{|[^,)]*\+)'
+  - id: mongo-where
+    languages: [javascript]
+    category: nosql_injection
+    pattern: '(\$where\s*:|\.\$where\s*\(|\.mapReduce\s*\()'
+  - id: python-dbapi-format
+    languages: [python]
+    category: sql_injection
+    pattern: '\.(execute|executemany|raw|extra)\s*\(\s*(f[''"]|[''"][^''"]*[''"]\s*(%|\.format\s*\(|\+))'
+  - id: laravel-raw
+    languages: [php]
+    category: sql_injection
+    pattern: '(DB::(select|statement|unprepared|raw)|->(whereRaw|orWhereRaw|havingRaw|orderByRaw|selectRaw|groupByRaw))\s*\(\s*("[^"]*\$|[^,)]*\.\s*\$)'
+  - id: php-mysqli
+    languages: [php]
+    category: sql_injection
+    pattern: '\b(mysqli_query|mysql_query|pg_query|sqlite_query)\s*\(|->query\s*\(\s*("[^"]*\$|[^,)]*\.\s*\$)'
+  - id: go-sql-sprintf
+    languages: [go]
+    category: sql_injection
+    pattern: '\.(Query|QueryRow|Exec|QueryContext|QueryRowContext|ExecContext|Raw|Where|Order|Group|Having|Select|Joins)\s*\(\s*(ctx,\s*)?(fmt\.Sprintf|"[^"]*"\s*\+)'
+  - id: java-runtime-exec
+    languages: [java, kotlin]
+    category: command_injection
+    pattern: '(Runtime\.getRuntime\(\)\.exec|new\s+ProcessBuilder)\s*\('
+  - id: node-child-process
+    languages: [javascript]
+    category: command_injection
+    pattern: '\b(child_process\.|cp\.)?(exec|execSync|spawn|spawnSync|execFile|execFileSync)\s*\(\s*(`[^`]*\$\{|[^,)]*\+|[a-zA-Z_][\w.]*\s*[,)])'
+  - id: python-subprocess
+    languages: [python]
+    category: command_injection
+    pattern: '\b(os\.(system|popen)|subprocess\.(call|run|Popen|check_output|check_call)|commands\.getoutput)\s*\('
+  - id: php-exec
+    languages: [php]
+    category: command_injection
+    pattern: '\b(shell_exec|exec|system|passthru|popen|proc_open|pcntl_exec)\s*\(|`[^`]*\$'
+  - id: go-exec
+    languages: [go]
+    category: command_injection
+    pattern: '\bexec\.Command(Context)?\s*\(\s*("(sh|bash|cmd|/bin/sh|/bin/bash)"|[a-zA-Z_])'
+  - id: java-script-engine
+    languages: [java]
+    category: code_injection
+    pattern: '\b(ScriptEngine\w*\.eval|SpelExpressionParser|parseExpression|Ognl\.getValue|MVEL\.eval|GroovyShell\w*\.evaluate)\s*\('
+  - id: js-eval
+    languages: [javascript]
+    category: code_injection
+    pattern: '\b(eval|new\s+Function|vm\.runInNewContext|vm\.runInThisContext|setTimeout\s*\(\s*[''"`])\s*\('
+  - id: python-eval
+    languages: [python]
+    category: code_injection
+    pattern: '\b(eval|exec|compile)\s*\('
+  - id: java-url-fetch
+    languages: [java, kotlin]
+    category: ssrf
+    pattern: '(new\s+URL\s*\([^)]*\)\.open(Connection|Stream)|\b\w*[rR]estTemplate\.(getForObject|getForEntity|postForObject|postForEntity|exchange|execute)|\bHttpClient\w*\.(execute|send)|\bWebClient\b.*\.uri\s*\(|new\s+HttpGet\s*\(|new\s+HttpPost\s*\(|OkHttpClient)'
+  - id: node-http-fetch
+    languages: [javascript]
+    category: ssrf
+    pattern: '\b(axios(\.(get|post|put|request|head))?|fetch|got|needle|superagent\.(get|post)|request(\.(get|post))?|http\.(get|request)|https\.(get|request))\s*\(\s*(`[^`]*\$\{|[a-zA-Z_][\w.\[\]]*\s*[,)])'
+  - id: python-requests
+    languages: [python]
+    category: ssrf
+    pattern: '\b(requests\.(get|post|put|head|request)|urllib\.request\.urlopen|urlopen|httpx\.(get|post)|aiohttp\.ClientSession\(\)\.get)\s*\('
+  - id: php-curl
+    languages: [php]
+    category: ssrf
+    pattern: '\b(curl_setopt\s*\([^,]+,\s*CURLOPT_URL|file_get_contents\s*\(\s*\$|Http::(get|post)\s*\(\s*\$|fopen\s*\(\s*\$)'
+  - id: go-http-client
+    languages: [go]
+    category: ssrf
+    pattern: '\bhttp\.(Get|Post|Head|NewRequest|NewRequestWithContext)\s*\(\s*([a-zA-Z_]|"[A-Z]+",\s*[a-zA-Z_])'
+  - id: java-file-io
+    languages: [java, kotlin]
+    category: path_traversal
+    pattern: '(new\s+(File|FileInputStream|FileOutputStream|FileReader|FileWriter|RandomAccessFile)\s*\(|\bFiles\.(readAllBytes|readAllLines|newInputStream|newOutputStream|write|copy|delete|lines)\s*\(|\bPaths?\.(get|of)\s*\()'
+  - id: node-fs
+    languages: [javascript]
+    category: path_traversal
+    pattern: '\bfs(\.promises)?\.(readFile|readFileSync|writeFile|writeFileSync|createReadStream|createWriteStream|unlink|unlinkSync|readdir|stat|access|appendFile)\s*\(|\bres\.(sendFile|download)\s*\('
+  - id: python-open
+    languages: [python]
+    category: path_traversal
+    pattern: '(\bopen\s*\(|\bsend_file\s*\(|\bsend_from_directory\s*\(|\bos\.(remove|unlink|rename)\s*\(|\bshutil\.(copy|move|rmtree)\s*\()'
+  - id: php-file
+    languages: [php]
+    category: path_traversal
+    pattern: '\b(include|require|include_once|require_once)\s*\(?\s*\$|\b(file_get_contents|fopen|readfile|unlink|file_put_contents|move_uploaded_file)\s*\(\s*\$'
+  - id: go-file
+    languages: [go]
+    category: path_traversal
+    pattern: '\b(os\.(Open|OpenFile|ReadFile|WriteFile|Create|Remove|RemoveAll)|ioutil\.(ReadFile|WriteFile)|http\.ServeFile|c\.File)\s*\('
+  - id: java-deserialize
+    languages: [java, kotlin]
+    category: deserialization
+    pattern: '(new\s+ObjectInputStream\s*\(|\.readObject\s*\(\s*\)|XMLDecoder|XStream\w*\.fromXML|JSON\.parseObject\s*\([^)]*Feature\.SupportAutoType|enableDefaultTyping|activateDefaultTyping|new\s+Yaml\s*\(\s*\)\.load)'
+  - id: python-deserialize
+    languages: [python]
+    category: deserialization
+    pattern: '\b(pickle\.loads?|cPickle\.loads?|yaml\.load|yaml\.unsafe_load|jsonpickle\.decode|marshal\.loads|shelve\.open)\s*\('
+  - id: php-unserialize
+    languages: [php]
+    category: deserialization
+    pattern: '\bunserialize\s*\(\s*\$'
+  - id: node-deserialize
+    languages: [javascript]
+    category: deserialization
+    pattern: '\b(serialize\.unserialize|node-serialize|funcster|js-yaml\.load\s*\()'
+  - id: java-xml-parser
+    languages: [java, kotlin]
+    category: xxe
+    pattern: '\b(DocumentBuilderFactory|SAXParserFactory|XMLInputFactory|SAXReader|SAXBuilder|TransformerFactory|SchemaFactory|XMLReaderFactory)\.(newInstance|createXMLReader)\s*\(|new\s+(SAXReader|SAXBuilder)\s*\('
+  - id: python-xml-parser
+    languages: [python]
+    category: xxe
+    pattern: '\b(etree\.(parse|fromstring|XMLParser)|xml\.dom\.minidom\.parse|xml\.sax\.parse)\s*\('
+  - id: java-redirect
+    languages: [java, kotlin]
+    category: open_redirect
+    pattern: '(\.sendRedirect\s*\(|"redirect:"\s*\+|new\s+RedirectView\s*\()'
+  - id: node-redirect
+    languages: [javascript]
+    category: open_redirect
+    pattern: '\b(res\.redirect|ctx\.redirect|window\.location(\.href)?\s*=|location\.(assign|replace))\s*\(?'
+  - id: python-redirect
+    languages: [python]
+    category: open_redirect
+    pattern: '\b(redirect|HttpResponseRedirect)\s*\(\s*request\.'
+  - id: java-ldap
+    languages: [java, kotlin]
+    category: ldap_injection
+    pattern: '\b\w*(DirContext|ldapTemplate|LdapTemplate)\w*\.(search|lookup)\s*\('
+  - id: java-xpath
+    languages: [java, kotlin]
+    category: xpath_injection
+    pattern: '\bxpath\w*\.(evaluate|compile)\s*\('
+  - id: java-ssti
+    languages: [java, kotlin]
+    category: template_injection
+    pattern: '\b(Velocity\.evaluate|velocityEngine\.evaluate|new\s+Template\s*\(|freemarker\.template\.Template\s*\()'
+  - id: python-ssti
+    languages: [python]
+    category: template_injection
+    pattern: '\b(render_template_string|Template\s*\(\s*request\.|jinja2\.Template\s*\()'
+  - id: dom-html
+    languages: [javascript]
+    category: xss
+    pattern: '(\.innerHTML\s*[+]?=|\.outerHTML\s*=|\binsertAdjacentHTML\s*\(|\bdocument\.write(ln)?\s*\(|dangerouslySetInnerHTML|\bv-html\s*=|\$\([^)]*\)\.(html|append|prepend|after|before)\s*\()'
+  - id: server-html-response
+    languages: [java, kotlin]
+    category: xss
+    pattern: '\b(response|resp)\.getWriter\(\)\.(print|println|write|append|format)\s*\('
+  - id: node-html-response
+    languages: [javascript]
+    category: xss
+    pattern: '\bres\.(send|write|end)\s*\(\s*(`[^`]*<[^`]*\$\{|[''"][^''"]*<[^''"]*[''"]\s*\+)'
+  - id: python-markup
+    languages: [python]
+    category: xss
+    pattern: '\b(Markup\s*\(|mark_safe\s*\(|HttpResponse\s*\(\s*(f[''"]|[^)]*\+))'
+  - id: php-echo
+    languages: [php]
+    category: xss
+    pattern: '\b(echo|print)\s+[^;]*\$_(GET|POST|REQUEST|COOKIE)'
+  - id: go-template-html
+    languages: [go]
+    category: xss
+    pattern: '\btemplate\.HTML\s*\(|\bw\.Write\s*\(\s*\[\]byte\s*\(\s*(fmt\.Sprintf|"[^"]*<)'
+  - id: java-log-injection
+    languages: [java, kotlin]
+    category: log_injection
+    pattern: '\b(log|logger|LOG|LOGGER)\.(info|warn|error|debug)\s*\([^)]*\+\s*\w*(request|param|input|user)'
+  - id: java-header-injection
+    languages: [java, kotlin]
+    category: response_splitting
+    pattern: '\b(response|resp)\.(setHeader|addHeader|addCookie)\s*\('
+
+sanitizers:
+  - id: numeric-coercion-java
+    languages: [java, kotlin]
+    categories: [sql_injection, command_injection, path_traversal, xss, ssrf, ldap_injection, xpath_injection, log_injection, response_splitting, open_redirect]
+    pattern: '\b(Integer\.(parseInt|valueOf)|Long\.(parseLong|valueOf)|Double\.parseDouble|Short\.parseShort|UUID\.fromString|Boolean\.parseBoolean)\s*\('
+  - id: numeric-coercion-js
+    languages: [javascript]
+    categories: [sql_injection, command_injection, path_traversal, xss, nosql_injection]
+    pattern: '\b(parseInt|parseFloat|Number|Math\.(floor|round|trunc)|validator\.toInt)\s*\('
+  - id: numeric-coercion-python
+    languages: [python]
+    categories: [sql_injection, command_injection, path_traversal, xss]
+    pattern: '\b(int|float|uuid\.UUID)\s*\('
+  - id: numeric-coercion-php
+    languages: [php]
+    categories: [sql_injection, command_injection, path_traversal, xss]
+    pattern: '(\bintval\s*\(|\(int\)|\bfloatval\s*\(|\babsint\s*\()'
+  - id: numeric-coercion-go
+    languages: [go]
+    categories: [sql_injection, command_injection, path_traversal, xss]
+    pattern: '\bstrconv\.(Atoi|ParseInt|ParseUint|ParseFloat|ParseBool)\s*\(|\buuid\.Parse\s*\('
+  - id: html-encoders
+    categories: [xss]
+    pattern: '\b(HtmlUtils\.htmlEscape|StringEscapeUtils\.escapeHtml[34]?|Encode\.forHtml\w*|ESAPI\.encoder\(\)\.encodeForHTML\w*|Jsoup\.clean|DOMPurify\.sanitize|sanitizeHtml|escapeHtml|escape_html|he\.(encode|escape)|xss\s*\(|filterXSS|html\.EscapeString|template\.HTMLEscapeString|htmlspecialchars|htmlentities|strip_tags|bleach\.clean|markupsafe\.escape|html\.escape|cgi\.escape|HttpUtility\.HtmlEncode|ERB::Util\.h)\s*\('
+  - id: sql-escapers
+    categories: [sql_injection]
+    pattern: '\b(ESAPI\.encoder\(\)\.encodeForSQL|mysqli_real_escape_string|pg_escape_string|PDO::quote|->quote|SqlString\.escape|mysql\.escape|connection\.escape|pool\.escape|sqlstring\.escape)\s*\('
+  - id: path-normalizers
+    categories: [path_traversal]
+    pattern: '\b(FilenameUtils\.getName|FilenameUtils\.normalize|filepath\.Base|path\.basename|os\.path\.basename|basename|secure_filename|sanitize_filename|sanitizeFilename)\s*\('
+  - id: command-escapers
+    categories: [command_injection]
+    pattern: '\b(shlex\.quote|pipes\.quote|escapeshellarg|escapeshellcmd|shellescape|shell-quote)\b'
+  - id: ldap-encoders
+    categories: [ldap_injection]
+    pattern: '\b(LdapEncoder\.filterEncode|LdapNameBuilder|Encode\.forLdap|ESAPI\.encoder\(\)\.encodeForLDAP|escape_filter_chars|ldap_escape)\s*\('
+  - id: xpath-encoders
+    categories: [xpath_injection]
+    pattern: '\b(ESAPI\.encoder\(\)\.encodeForXPath|XPathVariableResolver)\b'
+  - id: ssrf-address-checks
+    categories: [ssrf]
+    pattern: '\b(isSiteLocalAddress|isLoopbackAddress|isAnyLocalAddress|isLinkLocalAddress|is_private|is_loopback|is_reserved|ip\.IsPrivate|ip\.IsLoopback|ssrf-req-filter|request-filtering-agent)\b'
+  - id: redirect-validators
+    categories: [open_redirect]
+    pattern: '\b(url_has_allowed_host_and_scheme|is_safe_url|isSafeRedirect|isRelativeUrl|UrlUtils\.isValidRedirectUrl)\s*\('
+  - id: log-neutralizers
+    categories: [log_injection, response_splitting]
+    pattern: '(replaceAll\s*\(\s*"\[\\r\\n\]|replace\s*\(\s*/\[\\r\\n\]/|Encode\.forJava|StringEscapeUtils\.escapeJava)'
+  - id: deserialization-filters
+    categories: [deserialization]
+    pattern: '\b(ValidatingObjectInputStream|ObjectInputFilter|setObjectInputFilter|SafeLoader|safe_load|yaml\.safe_load|resolveClass)\b'
+  - id: xxe-hardening
+    categories: [xxe]
+    pattern: '(disallow-doctype-decl|FEATURE_SECURE_PROCESSING|external-general-entities"\s*,\s*false|setExpandEntityReferences\s*\(\s*false|IS_SUPPORTING_EXTERNAL_ENTITIES\s*,\s*false|ACCESS_EXTERNAL_DTD|defusedxml|resolve_entities\s*=\s*False)'
+
+defenses:
+  - id: spring-security
+    languages: [java, kotlin]
+    categories: [authorization, authentication]
+    scope: global
+    effect: Spring Security 过滤器链（需核对具体路由的 permitAll/authenticated 规则）
+    pattern: '@EnableWebSecurity|SecurityFilterChain|WebSecurityConfigurerAdapter|@EnableMethodSecurity|@EnableGlobalMethodSecurity'
+  - id: spring-method-security
+    languages: [java, kotlin]
+    categories: [authorization]
+    scope: method
+    effect: 方法级权限注解
+    pattern: '@(PreAuthorize|PostAuthorize|Secured|RolesAllowed)\b'
+  - id: shiro
+    languages: [java]
+    categories: [authorization, authentication]
+    scope: global
+    effect: Apache Shiro 过滤器/权限注解
+    pattern: 'ShiroFilterFactoryBean|@RequiresPermissions|@RequiresRoles|@RequiresAuthentication'
+  - id: sa-token
+    languages: [java]
+    categories: [authorization, authentication]
+    scope: global
+    effect: Sa-Token 拦截器/权限注解
+    pattern: 'SaInterceptor|SaServletFilter|@SaCheckPermission|@SaCheckRole|@SaCheckLogin|StpUtil\.check(Login|Permission|Role)'
+  - id: servlet-xss-filter
+    languages: [java]
+    categories: [xss]
+    scope: global
+    effect: 全局请求包装/XSS 过滤器（需核对覆盖路径与转义方式，JSON 体常不经过 getParameter）
+    pattern: 'class\s+\w*Xss\w*(Filter|Wrapper)\b|XssHttpServletRequestWrapper|extends\s+HttpServletRequestWrapper'
+  - id: mybatis-plus-tenant
+    languages: [java]
+    categories: [object_authorization]
+    scope: global
+    effect: MyBatis-Plus 多租户插件自动追加租户条件（需核对忽略表与忽略方法）
+    pattern: 'TenantLineInnerInterceptor|TenantLineHandler|TenantSqlParser'
+  - id: spring-csrf
+    languages: [java, kotlin]
+    categories: [csrf]
+    scope: global
+    effect: Spring Security CSRF 防护（默认开启）
+    pattern: 'csrfTokenRepository|CookieCsrfTokenRepository|CsrfFilter'
+    disabled_pattern: 'csrf\(\)\s*\.disable\(\)|csrf\s*\(\s*AbstractHttpConfigurer::disable|csrf\s*\(\s*csrf\s*->\s*csrf\.disable'
+  - id: laravel-auth-middleware
+    languages: [php]
+    categories: [authorization, authentication]
+    scope: route
+    effect: Laravel 路由认证/授权中间件与 Gate/Policy
+    pattern: 'middleware\s*\(\s*\[?\s*[''"](auth|can:|verified|sanctum)|Gate::(define|authorize|allows)|->authorize\s*\(|Policy\b'
+  - id: laravel-csrf
+    languages: [php]
+    categories: [csrf]
+    scope: global
+    effect: Laravel VerifyCsrfToken 中间件
+    pattern: 'VerifyCsrfToken|ValidateCsrfToken'
+  - id: django-auth
+    languages: [python]
+    categories: [authorization, authentication]
+    scope: view
+    effect: Django 登录/权限装饰器与 Mixin
+    pattern: '@login_required|@permission_required|LoginRequiredMixin|PermissionRequiredMixin|IsAuthenticated|permission_classes'
+  - id: django-csrf
+    languages: [python]
+    categories: [csrf]
+    scope: global
+    effect: Django CsrfViewMiddleware
+    pattern: 'CsrfViewMiddleware'
+    disabled_pattern: '@csrf_exempt'
+  - id: express-auth
+    languages: [javascript]
+    categories: [authorization, authentication]
+    scope: route
+    effect: Express/Koa 认证中间件
+    pattern: '(app|router)\.use\s*\(\s*[^)]*(passport\.authenticate|authenticate|requireAuth|isAuthenticated|expressjwt|jwtMiddleware|verifyToken|auth\w*Middleware)'
+  - id: helmet
+    languages: [javascript]
+    categories: [xss, security_configuration]
+    scope: global
+    effect: helmet 安全响应头（CSP 等，不替代输出编码）
+    pattern: '\bhelmet\s*\('
+  - id: express-csrf
+    languages: [javascript]
+    categories: [csrf]
+    scope: global
+    effect: csurf/csrf-csrf 中间件
+    pattern: '\b(csurf|doubleCsrf|csrfProtection|lusca\.csrf)\b'
+  - id: go-auth-middleware
+    languages: [go]
+    categories: [authorization, authentication]
+    scope: route
+    effect: Go 路由认证中间件
+    pattern: '\.(Use|Group)\s*\([^)]*(Auth|JWT|Jwt|RequireLogin|Authenticate)\w*'
+  - id: aspnet-authorize
+    languages: [csharp]
+    categories: [authorization, authentication]
+    scope: method
+    effect: ASP.NET [Authorize] 特性
+    pattern: '\[Authorize(\(|\])'
+
+auto_escape:
+  - id: thymeleaf
+    engine: Thymeleaf
+    files: ['*.html']
+    detect: 'th:[a-z]+='
+    safe: 'th:text\s*='
+    unsafe: 'th:utext\s*=|\[\(\$\{'
+  - id: jsp
+    engine: JSP/JSTL
+    files: ['*.jsp', '*.jspx', '*.tag']
+    safe: '<c:out\b|fn:escapeXml\s*\('
+    unsafe: '<%=|(^|[^\\])\$\{[^}]*\}'
+  - id: freemarker-html
+    engine: FreeMarker
+    files: ['*.ftlh', '*.ftl']
+    detect: 'output_format\s*=\s*"HTML"|\.ftlh'
+    safe: '\$\{[^}]*\}'
+    unsafe: '\?no_esc|<#noautoesc>'
+  - id: jinja2
+    engine: Jinja2
+    files: ['*.html', '*.jinja', '*.jinja2', '*.j2']
+    detect: '\{%\s*(block|extends|for|if)\b'
+    safe: '\{\{[^}]*\}\}'
+    unsafe: '\|\s*safe\b|\{%\s*autoescape\s+false|Markup\s*\('
+  - id: django-template
+    engine: Django Template
+    files: ['*.html']
+    detect: '\{%\s*(load|block|extends|url|csrf_token)\b'
+    safe: '\{\{[^}]*\}\}'
+    unsafe: '\|\s*safe\b|\{%\s*autoescape\s+off|mark_safe\s*\('
+  - id: blade
+    engine: Laravel Blade
+    files: ['*.blade.php']
+    safe: '\{\{[^}]*\}\}'
+    unsafe: '\{!!.*!!\}'
+  - id: twig
+    engine: Twig
+    files: ['*.twig']
+    safe: '\{\{[^}]*\}\}'
+    unsafe: '\|\s*raw\b|\{%\s*autoescape\s+false'
+  - id: react-jsx
+    engine: React JSX
+    files: ['*.jsx', '*.tsx']
+    safe: '\{[^}]*\}'
+    unsafe: 'dangerouslySetInnerHTML'
+  - id: vue
+    engine: Vue
+    files: ['*.vue']
+    safe: '\{\{[^}]*\}\}|:[a-z-]+='
+    unsafe: '\bv-html\s*='
+  - id: angular
+    engine: Angular
+    files: ['*.component.html']
+    safe: '\{\{[^}]*\}\}'
+    unsafe: 'bypassSecurityTrust\w*'
+  - id: go-html-template
+    engine: Go html/template
+    files: ['*.tmpl', '*.gohtml', '*.html']
+    detect: '\{\{\s*(define|template|range|if|end)\b'
+    safe: '\{\{[^}]*\}\}'
+    unsafe: 'template\.HTML\s*\(|\|\s*safeHTML'
+  - id: erb
+    engine: Rails ERB
+    files: ['*.html.erb', '*.erb']
+    safe: '<%=[^=]'
+    unsafe: '<%==|\.html_safe\b|\braw\s*\('

@@ -901,6 +901,33 @@ func (k *FindingReviewKnowledge) normalizeText() {
 	}
 }
 
+// ProjectSecurityModel is a project-scoped entry of the security model library
+// (source, sink, sanitizer, global defense, auto-escaping context, or a path
+// classification). Entries learned from triage stay pending until an analyst
+// approves them; only approved entries influence a scan.
+type ProjectSecurityModel struct {
+	Base
+	ProjectID       string     `gorm:"type:uuid;index;not null" json:"project_id"`
+	Kind            string     `gorm:"size:20;index;not null" json:"kind"`
+	EntryJSON       string     `gorm:"type:jsonb;default:'{}'" json:"entry_json"`
+	Status          string     `gorm:"size:20;index;default:pending" json:"status"`
+	Origin          string     `gorm:"size:40;index;default:manual" json:"origin"`
+	SourceFindingID string     `gorm:"type:uuid;index" json:"source_finding_id"`
+	Reason          string     `gorm:"type:text" json:"reason"`
+	CreatedBy       string     `gorm:"type:uuid;index" json:"created_by"`
+	ReviewedBy      string     `gorm:"type:uuid;index" json:"reviewed_by"`
+	ReviewedAt      *time.Time `json:"reviewed_at"`
+
+	Project *Project `gorm:"foreignKey:ProjectID" json:"project,omitempty"`
+}
+
+func (ProjectSecurityModel) TableName() string { return "project_security_models" }
+
+func (m *ProjectSecurityModel) BeforeSave(tx *gorm.DB) error {
+	m.EntryJSON = normalizePostgresJSON(m.EntryJSON, true)
+	return nil
+}
+
 // AuditRule 审计规则
 // FindingSuppressionRule stores time-bound suppression decisions for recurring findings.
 type FindingSuppressionRule struct {
@@ -1149,6 +1176,7 @@ func AllModels() []interface{} {
 		&FindingChainEdge{},
 		&FindingReviewKnowledge{},
 		&FindingSuppressionRule{},
+		&ProjectSecurityModel{},
 		&AuditRuleSet{},
 		&AuditRuleSetVersion{},
 		&AuditRule{},
