@@ -169,8 +169,12 @@ func remediationContractContains(after, before []string) bool {
 
 // Envelope bytes are copied verbatim from the host source. Only a single root
 // callable with no surrounding module declarations is eligible for body-only
-// generation. Nested functions remain part of its complete body.
+// generation. Nested functions remain part of its complete body. Sources the
+// JavaScript contract cannot parse use the declaration envelope instead.
 func remediationFunctionEnvelope(path, source string) (prefix, body, suffix string, ok bool) {
+	if remediationGenericSource(path, source) {
+		return remediationGenericEnvelope(path, source)
+	}
 	if !remediationStructuredLanguage(path) {
 		return "", "", "", false
 	}
