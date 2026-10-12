@@ -167,7 +167,7 @@ func categoryConfirmationInstruction(f FindingInput) string {
 	case "business_state":
 		return `BUSINESS-STATE CONFIRMATION CONTRACT: provide entry, object/state_check and effect/commit nodes. State the concrete invariant and invalid transition/amount/object binding, not only a missing keyword. Trace trusted server recomputation, validation and the final write/commit on this exact path. User-supplied display totals or prices recomputed before persistence are not price manipulation; intentional authorized transitions are not workflow bypasses. Check transaction/locking/idempotency only when relevant to this claim; explain the actual counterexample and why protections fail. An unknown business requirement is not proof of a violation.`
 	default:
-		return "SOURCE CONFIRMATION CONTRACT: supply exact source-bound nodes for your decision. For intrinsic claims supply the actual unsafe operation/configuration as sink/effect; do not invent attacker input. Traditional taint confirmation requires source and sink. The reason must explain the relevant counterevidence, not merely repeat four positive flags."
+		return "SOURCE CONFIRMATION CONTRACT: supply exact source-bound nodes for your decision. For intrinsic claims supply the actual unsafe operation/configuration as sink/effect; do not invent attacker input. Traditional taint confirmation requires source and sink. The reason must explain the relevant counterevidence, not merely repeat four positive flags. For hard-coded credential claims decide whether the quoted value is a real secret: reject placeholders, sample/test/default-template values, public keys or certificates, hashes and non-secret identifiers; confirm only a value that grants access in a deployed component."
 	}
 }
 

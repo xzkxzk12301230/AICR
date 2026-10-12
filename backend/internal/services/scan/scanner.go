@@ -2431,6 +2431,13 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			}
 		}
 	}
+	// Tool triage: unverified secrets go to model review, unreachable/dev-only
+	// dependency advisories become component risks, Trivy lines are folded.
+	var toolTriageCounts map[string]int
+	seedFindings, toolTriageCounts = triageDeterministicToolFindings(rootPath, files, seedFindings, toolTriageOptions{RouteSecretsToModel: true})
+	if len(toolTriageCounts) > 0 {
+		recordAgentCheckpoint(db, task.ID, "tool_triage", "Deterministic Tool Triage", "verification", len(seedFindings), map[string]interface{}{"version": toolTriageVersion, "counts": toolTriageCounts})
+	}
 	// Review all candidates. The pipeline already has bounded per-request
 	// batches and provider/task concurrency. A top-N selection left the tail
 	// permanently unverified; it was never actually scheduled for another pass.
@@ -3366,7 +3373,8 @@ func bypassesLLMChainVerification(finding models.Finding) bool {
 	case "license":
 		return isTrivyFinding(finding)
 	case "secret":
-		return findingHasStableSecretToolEvidence(finding)
+		// Unverified hits are routed to the model by tool triage.
+		return findingHasStableSecretToolEvidence(finding) && !findingHasTag(finding, secretModelTriageTag)
 	}
 
 	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
@@ -5677,6 +5685,13 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		return nil, errScanCancelled
 	}
 	findings = filterFindingsBySelectedDimensions(task, findings)
+	// Deterministic part of tool triage for paths where the AI stage did not
+	// run (or failed); idempotent when it already ran.
+	var triageFiles []string
+	if findingsNeedDependencyReachability(findings) {
+		triageFiles, _ = collectFiles(codePath, "", task.Config)
+	}
+	findings, _ = triageDeterministicToolFindings(codePath, triageFiles, findings, toolTriageOptions{})
 	candidates := prepareCandidateFindings(db, task, codePath, findings)
 	if len(candidates) == 0 || activeScanCancelled(task) {
 		if activeScanCancelled(task) {
@@ -6420,6 +6435,7 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 			finding.ScanTaskID = task.ID
 			finding.ProjectID = task.ProjectID
 		}
+		finding.ConfidenceTier = computeFindingConfidenceTier(finding)
 		prepared = append(prepared, finding)
 	}
 	if invalidAICandidates > 0 {
@@ -9021,8 +9037,10 @@ func updateScanStats(db *gorm.DB, task *models.ScanTask, findings []models.Findi
 	})
 }
 
+// Informational component risks (unreachable or dev-only dependencies) stay
+// visible but are not counted as vulnerabilities.
 func findingIsReportable(finding models.Finding) bool {
-	return FindingIsFormal(finding)
+	return FindingIsFormal(finding) && FindingConfidenceTier(finding) != ConfidenceTierInformational
 }
 
 // FindingIsFormal is the single authoritative boundary between a persisted

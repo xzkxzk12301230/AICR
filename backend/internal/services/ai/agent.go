@@ -3551,9 +3551,19 @@ func isDeterministicTrivyLicenseFinding(finding FindingInput) bool {
 	return textContainsAnyAgent(text, "许可证", "license") && strings.TrimSpace(finding.ToolRuleID) != ""
 }
 
+// SecretModelTriageTag marks dedicated-scanner secrets whose value is
+// line-proven but not live-verified; the model decides whether it is a real
+// credential instead of the hit bypassing verification.
+const SecretModelTriageTag = "secret_llm_triage"
+
 func isDeterministicSecretFinding(finding FindingInput) bool {
 	if requiresMandatorySourceReview(finding) {
 		return false
+	}
+	for _, tag := range finding.Tags {
+		if tag == SecretModelTriageTag {
+			return false
+		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(finding.ToolFindingType), "secret") {
 		return false
@@ -3577,6 +3587,9 @@ func isNonProductionFinding(finding FindingInput) bool {
 	}
 	return isNonProductionPath(finding.FilePath)
 }
+
+// IsNonProductionPath reports test, mock and fixture paths.
+func IsNonProductionPath(pathValue string) bool { return isNonProductionPath(pathValue) }
 
 func isNonProductionPath(pathValue string) bool {
 	normalized := "/" + strings.Trim(filepath.ToSlash(strings.ToLower(pathValue)), "/") + "/"
