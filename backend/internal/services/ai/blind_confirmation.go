@@ -36,7 +36,9 @@ func blindConfirmationInput(input AgentInput, f FindingInput) AgentInput {
 	// Learned AuditInfo, recon/logic hypotheses, retrieved narratives and risk
 	// scores are not independent source evidence. Keep user configuration, not
 	// findings from other stages. Concrete guards arrive in repository evidence.
-	for _, key := range []string{"prompt.confirmer", "output_language", "custom_rules"} {
+	// Deterministic, source-located defense facts are not another stage's
+	// verdict; they help the judge find the strongest applicable protection.
+	for _, key := range []string{"prompt.confirmer", "output_language", "custom_rules", "defense_profile_json"} {
 		result.Context[key] = input.Context[key]
 	}
 	result.Findings = []FindingInput{blindConfirmationFinding(f)}

@@ -2438,6 +2438,17 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	if len(toolTriageCounts) > 0 {
 		recordAgentCheckpoint(db, task.ID, "tool_triage", "Deterministic Tool Triage", "verification", len(seedFindings), map[string]interface{}{"version": toolTriageVersion, "counts": toolTriageCounts})
 	}
+	// Project defense profile: located global defenses, template escaping and
+	// raw interpolation facts shared by every verification stage.
+	_, finishDefense := startPreparationProgress(db, task, "defense_profile", "项目级防御画像", -1)
+	securityModels := loadSecurityModelLibrary(db, task.ProjectID, rootPath)
+	defenseProfile := buildDefenseProfile(rootPath, files, securityModels)
+	var defenseTriageCounts map[string]int
+	seedFindings, defenseTriageCounts = applyDefenseProfileTriage(rootPath, files, seedFindings, securityModels)
+	finishDefense()
+	recordAgentCheckpoint(db, task.ID, "defense_profile", "Project Defense Profile", "verification", len(defenseProfile.Facts), map[string]interface{}{
+		"policy": defenseProfile.Version, "facts": defenseProfile.Facts, "triage": defenseTriageCounts, "security_models": securityModels.Fingerprint(), "model_errors": securityModels.Errors,
+	})
 	// Review all candidates. The pipeline already has bounded per-request
 	// batches and provider/task concurrency. A top-N selection left the tail
 	// permanently unverified; it was never actually scheduled for another pass.
@@ -2540,6 +2551,11 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 	promptBudget := ai.PromptBudgetForRuntime(runtime)
 	agentContext = ai.BudgetAgentContext(agentContext, promptBudget.MaxInput*35/100)
+	// Rendered per finding/batch by category, so it is kept outside the
+	// shared context budget; the Analyzer reserves room for it.
+	if profileJSON := defenseProfileJSON(defenseProfile); profileJSON != "" {
+		agentContext["defense_profile_json"] = profileJSON
+	}
 	agentContext["agent_source_scope_complete"] = strconv.FormatBool(sourceScopeComplete)
 	sourceScopePercent := percentage(sourceFilesSelected, sourceFilesTotal)
 	if chunkPercent := percentage(sourceChunksSelected, sourceChunksTotal); chunkPercent < sourceScopePercent {
@@ -3460,7 +3476,7 @@ func aiAgentFindingPriority(finding models.Finding) int {
 	if finding.Confidence > 0 {
 		score += int(finding.Confidence * 100)
 	}
-	return score
+	return score + defenseAssessmentPriorityDelta(finding)
 }
 
 func prioritizeAIAgentSourceFiles(rootPath string, files []string, findings []models.Finding, limit int) []string {
@@ -3979,7 +3995,7 @@ func modelFindingsToAgentInputs(findings []models.Finding) []ai.FindingInput {
 			VulnerabilityType:  finding.VulnerabilityType,
 			Title:              finding.Title,
 			Description:        finding.Description,
-			DataFlow:           appendTextBlock(finding.DataFlow, relatedCandidatePromptContext(finding.FindingMetadata)),
+			DataFlow:           appendTextBlock(appendTextBlock(finding.DataFlow, relatedCandidatePromptContext(finding.FindingMetadata)), defenseAssessmentPromptContext(finding.FindingMetadata)),
 			Source:             finding.Source,
 			Sink:               finding.Sink,
 			SourceVariable:     finding.SourceVariable,

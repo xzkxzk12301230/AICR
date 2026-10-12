@@ -2504,6 +2504,7 @@ Return a JSON array.`, string(findingsJSON))
 		prompt += "\n" + intrinsicVerificationInstruction()
 	}
 	prompt = appendAgentAuditInfo(prompt, input)
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
 
 	messages := []Message{
 		{Role: "system", Content: "你是 AICR 安全审计系统的分析 Agent，负责验证和深度分析漏洞。"},
@@ -2847,6 +2848,7 @@ Finding:
 	}
 	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(input)
 	prompt = appendAgentAuditInfo(prompt, input)
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
 	messages := []Message{
 		{Role: "system", Content: "You are AICR's strict security verification Agent. Return exactly one concise JSON object."},
 		{Role: "user", Content: verificationPromptForFinding(prompt, finding)},
@@ -3382,6 +3384,8 @@ func analyzerFindingBatches(llm LLMAdapter, input AgentInput) [][]FindingInput {
 	for _, key := range []string{"audit_info", "framework_profile", "recon_plan", "knowledge_context", "rag_context", "change_risk_profile", "logic_context"} {
 		baseTokens += EstimateTextTokens(input.Context[key])
 	}
+	// Category-filtered defense facts are appended per batch; reserve room.
+	baseTokens += min(EstimateTextTokens(input.Context["defense_profile_json"]), 2400)
 	available := budget.MaxInput - baseTokens
 	if available < 512 {
 		available = 512
@@ -4281,6 +4285,7 @@ Finding:
 			"change_risk_profile": "",
 		})
 		prompt = appendAgentAuditInfo(prompt, promptInput)
+		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{finding}))
 
 		messages := []Message{
 			{Role: "system", Content: "You are AICR's independent security confirmation Agent. Return JSON only."},
