@@ -6594,6 +6594,9 @@ func normalizeVerificationStatus(status string) string {
 
 // extractJSON 从文本中提取 JSON
 func extractJSON(s string) string {
+	if object, ok := recoverBracelessJSONObject(s); ok {
+		return object
+	}
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "\ufeff")
 	if strings.HasPrefix(s, "```") {

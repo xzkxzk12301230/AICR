@@ -350,6 +350,9 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				result.Complete = false
 				result.Missing = appendUniqueString(result.Missing, "outside_scan_selection:"+path)
 				result.Feedback = appendUniqueString(result.Feedback, "所请求路径未在扫描清单中找到（可能不存在或被排除，不能据此判断安全）："+path+"。请使用真实声明或模块配置补证，不要继续猜测文件名。")
+				if nearby := r.nearestSelectedPaths(path, request.Symbol, 8); len(nearby) > 0 {
+					result.Feedback = appendUniqueString(result.Feedback, "扫描清单中与 "+path+" 最接近的真实文件："+strings.Join(nearby, "、")+"。仅用于重新选择检索目标；它们不是缺失文件的替代证明，也不证明调用关系或防护有效。")
+				}
 				if selectedTemplateFile(path) {
 					inventory := r.selectedTemplateInventory(ctx, f, request)
 					if len(inventory) == 0 {

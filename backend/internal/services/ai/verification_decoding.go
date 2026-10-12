@@ -49,7 +49,39 @@ func extractFencedJSONBlocks(raw string) []string {
 	return blocks
 }
 
+// Some JSON-mode gateways return the members of the requested object without
+// its enclosing braces ("key": value, ...). Every array member then looked like
+// an independent root and the whole answer was discarded. Restore the braces
+// only when the complete reply (optionally one json fence) then forms exactly
+// one valid object; partial text, prose or several values are never wrapped.
+func recoverBracelessJSONObject(raw string) (string, bool) {
+	text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff"))
+	if lines := strings.Split(text, "\n"); len(lines) >= 3 && strings.HasPrefix(lines[0], "```") && strings.TrimSpace(lines[len(lines)-1]) == "```" {
+		if tag := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(lines[0], "```"))); tag == "" || tag == "json" || tag == "jsonc" {
+			text = strings.TrimSpace(strings.Join(lines[1:len(lines)-1], "\n"))
+		}
+	}
+	if !strings.HasPrefix(text, `"`) {
+		return "", false
+	}
+	for _, candidate := range []string{"{" + text + "}", "{" + text} {
+		normalized := sanitizeJSONTrailingCommas(candidate)
+		if !json.Valid([]byte(normalized)) {
+			continue
+		}
+		if value, ok := decodeVerificationJSONValue(normalized); ok {
+			if _, isObject := value.(map[string]interface{}); isObject {
+				return normalized, true
+			}
+		}
+	}
+	return "", false
+}
+
 func verificationJSONCandidates(raw string) []string {
+	if object, ok := recoverBracelessJSONObject(raw); ok {
+		return []string{object}
+	}
 	var result []string
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '{' && raw[i] != '[' {
@@ -82,6 +114,49 @@ func verificationJSONCandidates(raw string) []string {
 
 var verificationWrapperKeys = []string{"decision", "finding", "decisions", "findings", "verification", "result", "analysis", "output", "data", "response"}
 
+// Serialization names for the same verification statuses. A value is accepted
+// only when it normalizes to an explicit status; free text is never mined.
+var verificationExplicitStatusKeys = []string{"verificationstatus", "verificationresult", "验证状态", "verdict"}
+var verificationGenericStatusKeys = []string{"status", "classification", "conclusion", "result", "decision", "结论", "判定", "判定结果", "验证结论", "验证结果", "审计结论"}
+
+func verificationKeyIn(key string, keys []string) bool {
+	for _, k := range keys {
+		if key == k {
+			return true
+		}
+	}
+	return false
+}
+
+// Some templates serialize prose fields as lists of statements. Keep every
+// item verbatim instead of discarding the whole decision for a field type.
+func verificationTextValue(value interface{}) (string, bool) {
+	switch v := value.(type) {
+	case string:
+		return v, true
+	case []interface{}:
+		parts := make([]string, 0, len(v))
+		for _, item := range v {
+			if text, ok := item.(string); ok {
+				if strings.TrimSpace(text) != "" {
+					parts = append(parts, strings.TrimSpace(text))
+				}
+				continue
+			}
+			data, err := json.Marshal(item)
+			if err != nil {
+				return "", false
+			}
+			parts = append(parts, string(data))
+		}
+		return strings.Join(parts, "\n"), true
+	case map[string]interface{}:
+		data, err := json.Marshal(v)
+		return string(data), err == nil
+	}
+	return "", false
+}
+
 // Distinguish unrelated JSON metadata from an invalid verdict. An invalid
 // competing verdict must not disappear merely because another root parses.
 func verificationContainsDecision(value interface{}, depth int) bool {
@@ -102,10 +177,10 @@ func verificationContainsDecision(value interface{}, depth int) bool {
 	}
 	for key, v := range object {
 		k := decisionKey(key)
-		switch k {
-		case "verificationstatus", "verificationresult", "verdict", "vulnerable", "isvulnerable", "validvulnerability":
+		if verificationKeyIn(k, verificationExplicitStatusKeys) || k == "vulnerable" || k == "isvulnerable" || k == "validvulnerability" {
 			return true
-		case "status", "classification", "conclusion", "result":
+		}
+		if verificationKeyIn(k, verificationGenericStatusKeys) {
 			if s, ok := v.(string); ok {
 				switch normalizeVerificationStatus(s) {
 				case "confirmed", "rejected", "needs_review":
@@ -219,7 +294,8 @@ func decodeVerificationDecision(value interface{}, depth int) (findingVerificati
 		m[k] = v
 	}
 	status := ""
-	for _, key := range []string{"verificationstatus", "verificationresult", "verdict", "status", "classification", "conclusion", "result", "vulnerable", "isvulnerable", "validvulnerability"} {
+	statusKeys := append(append(append([]string(nil), verificationExplicitStatusKeys...), verificationGenericStatusKeys...), "vulnerable", "isvulnerable", "validvulnerability")
+	for _, key := range statusKeys {
 		var candidate string
 		if s, ok := m[key].(string); ok {
 			candidate = normalizeVerificationStatus(s)
@@ -296,15 +372,43 @@ func decodeVerificationDecision(value interface{}, depth int) (findingVerificati
 	if _, exists := canonical["finding_id"]; !exists {
 		canonical["finding_id"] = m["candidateid"]
 	}
+	if id, ok := canonical["finding_id"].(json.Number); ok {
+		canonical["finding_id"] = id.String()
+	}
 	if _, exists := canonical["verification_reason"]; !exists {
-		for _, key := range []string{"reason", "rationale", "explanation", "analysis", "aiexplanation", "description"} {
-			if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+		for _, key := range []string{"reason", "rationale", "explanation", "analysis", "aiexplanation", "description", "理由", "原因", "依据", "判定依据", "判定理由"} {
+			if s, ok := verificationTextValue(m[key]); ok && strings.TrimSpace(s) != "" {
 				canonical["verification_reason"] = s
 				break
 			}
 		}
 	}
+	for _, key := range []string{"verification_reason", "data_flow", "suggestion", "fix_code", "poc"} {
+		if v, exists := canonical[key]; exists {
+			if _, isString := v.(string); !isString {
+				text, ok := verificationTextValue(v)
+				if !ok {
+					return findingVerificationDecision{}, false
+				}
+				canonical[key] = text
+			}
+		}
+	}
 	for _, key := range []string{"external_controllability", "variable_connectivity", "dangerous_call", "defense_effectiveness"} {
+		if flag, ok := canonical[key].(bool); ok {
+			// A boolean answers the facet itself. false never establishes
+			// whether a defense is absent or merely bypassable.
+			switch {
+			case key == "defense_effectiveness" && flag:
+				canonical[key] = "effective"
+			case key == "defense_effectiveness":
+				canonical[key] = "unknown"
+			case flag:
+				canonical[key] = "proven"
+			default:
+				canonical[key] = "disproven"
+			}
+		}
 		if facet, ok := canonical[key].(map[string]interface{}); ok {
 			var selected string
 			for k, v := range facet {
@@ -352,6 +456,8 @@ func decodeVerificationDecision(value interface{}, depth int) (findingVerificati
 		} else {
 			delete(canonical, "confidence")
 		}
+	} else if _, numeric := canonical["confidence"].(json.Number); !numeric {
+		delete(canonical, "confidence") // optional score; never invalidates a verdict
 	}
 	for _, key := range []string{"chain_nodes", "evidence_requests"} {
 		if s, ok := canonical[key].(string); ok {
@@ -425,6 +531,9 @@ func verificationResponseShape(raw string) string {
 	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &value) != nil {
 		if strings.TrimSpace(raw) == "" {
 			return "empty"
+		}
+		if object, ok := recoverBracelessJSONObject(raw); ok {
+			return "braceless_object:" + verificationResponseShape(object)
 		}
 		if normalized := sanitizeJSONTrailingCommas(raw); normalized != raw && json.Valid([]byte(normalized)) {
 			return "trailing_comma:" + verificationResponseShape(normalized)

@@ -262,13 +262,33 @@ func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string
 
 // Accept a single fenced object or singleton wrapper, not one arbitrarily
 // selected job from multiple answers. Wrong-job results must be re-evaluated.
+// Explanatory prose may quote small JSON-like snippets ([1, 2] or {"role":
+// "admin"}); those are not answers. Any other root that names a job, carries
+// checks or is itself a decision still makes the response ambiguous.
 func decodeBusinessChainDecision(raw, jobID string) (businessChainDecision, bool) {
-	roots := verificationJSONCandidates(raw)
-	if len(roots) != 1 {
+	targetJob := strings.TrimSpace(jobID)
+	var selected *businessChainDecision
+	for _, root := range verificationJSONCandidates(raw) {
+		if d, ok := decodeBusinessChainRoot(root, targetJob); ok {
+			if selected != nil {
+				return businessChainDecision{}, false
+			}
+			selected = &d
+			continue
+		}
+		value, valid := decodeVerificationJSONValue(root)
+		if !valid || businessChainRootCompetes(value, 0) {
+			return businessChainDecision{}, false
+		}
+	}
+	if selected == nil {
 		return businessChainDecision{}, false
 	}
-	targetJob := strings.TrimSpace(jobID)
-	value := json.RawMessage(roots[0])
+	return *selected, true
+}
+
+func decodeBusinessChainRoot(root, targetJob string) (businessChainDecision, bool) {
+	value := json.RawMessage(root)
 	for depth := 0; depth < 4; depth++ {
 		decoded, valid := decodeVerificationJSONValue(string(value))
 		if !valid {
@@ -322,6 +342,33 @@ func decodeBusinessChainDecision(raw, jobID string) (businessChainDecision, bool
 		value, _ = json.Marshal(next)
 	}
 	return businessChainDecision{}, false
+}
+
+// A root competes with the selected answer when it identifies a job, carries
+// check results, or wraps such an object. Plain data snippets do not.
+func businessChainRootCompetes(value interface{}, depth int) bool {
+	if depth > 4 {
+		return false
+	}
+	switch v := value.(type) {
+	case []interface{}:
+		for _, item := range v {
+			if businessChainRootCompetes(item, depth+1) {
+				return true
+			}
+		}
+	case map[string]interface{}:
+		for key, item := range v {
+			switch decisionKey(key) {
+			case "jobid", "job", "checks", "auditchecks", "chainchecks", "dimensions", "dimension":
+				return true
+			}
+			if businessChainRootCompetes(item, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func normalizeBusinessChainDimension(dim string) string {
