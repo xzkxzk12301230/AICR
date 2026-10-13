@@ -71,3 +71,7 @@ frontend/yarn.lock
 # Windows 下重定向输出误生成的文件
 frontend/%err%
 frontend/%out%
+
+# ---- Python ----
+__pycache__/
+*.pyc
