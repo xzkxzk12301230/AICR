@@ -6813,7 +6813,7 @@ func scannerBatchPathText(batch []string) string {
 		if index := strings.IndexByte(firstLine, '\n'); index >= 0 {
 			firstLine = firstLine[:index]
 		}
-		filePath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(firstLine), "File:"))
+		filePath := scannerInputPrimaryPath(firstLine)
 		if filePath == "" || seen[filePath] {
 			continue
 		}
@@ -6823,6 +6823,26 @@ func scannerBatchPathText(batch []string) string {
 	return strings.Join(paths, "\n")
 }
 
+// scannerInputPrimaryPath returns the file a Scanner input is about: the
+// "File:" header of a chunk, or the handler file of an entry slice.
+func scannerInputPrimaryPath(firstLine string) string {
+	firstLine = strings.TrimSpace(firstLine)
+	if strings.HasPrefix(firstLine, "Entry slice:") {
+		if index := strings.LastIndex(firstLine, "handler at "); index >= 0 {
+			location := strings.TrimSpace(firstLine[index+len("handler at "):])
+			if colon := strings.LastIndex(location, ":"); colon > 0 {
+				location = location[:colon]
+			}
+			return location
+		}
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(firstLine, "File:"))
+}
+
+// ScannerInputFingerprint identifies a Scanner input in batch checkpoints.
+func ScannerInputFingerprint(value string) string { return scannerInputFingerprint(value) }
+
 func scannerBatchPathList(batch []string) []string {
 	paths := make([]string, 0, len(batch))
 	seen := make(map[string]bool, len(batch))
@@ -6831,7 +6851,7 @@ func scannerBatchPathList(batch []string) []string {
 		if index := strings.IndexByte(firstLine, '\n'); index >= 0 {
 			firstLine = firstLine[:index]
 		}
-		filePath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(firstLine), "File:"))
+		filePath := scannerInputPrimaryPath(firstLine)
 		if filePath == "" || seen[filePath] {
 			continue
 		}

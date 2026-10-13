@@ -2465,6 +2465,18 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	// even though those chunks could have been processed by later batches.
 	inputSchedulingWindow := maxAIAgentFileInputs()
 	agentSourceFiles := prioritizeAIAgentSourceFiles(rootPath, files, selectedFindings, 0)
+	// Entry slices: one Scanner input per externally reachable entry point
+	// with its call closure; entry-reachable files are read first under the
+	// aggregate source budget.
+	var entrySlices []string
+	var entryReport entrySliceReport
+	if scanEntrySlicesEnabled(task) {
+		_, finishEntries := startPreparationProgress(db, task, "entry_slices", "入口切片与调用闭包", -1)
+		var reachableFiles map[string]bool
+		entrySlices, reachableFiles, entryReport = buildEntrySlices(rootPath, files, semanticIndex, defenseProfile)
+		agentSourceFiles = prioritizeReachableSourceFiles(rootPath, agentSourceFiles, reachableFiles)
+		finishEntries()
+	}
 	_, finishInputs := startPreparationProgress(db, task, "model_input", "模型输入分片准备", -1)
 	uncappedAgentFiles, inputBuildReport := buildAgentFileInputsWithReport(rootPath, agentSourceFiles, agentCodeChunkTokenLimit(runtime), semanticIndex)
 	finishInputs()
@@ -2597,6 +2609,15 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		}
 		recordScanNotice(db, task, notice)
 	}
+	if len(entrySlices) > 0 {
+		agentFiles = append(append([]string(nil), entrySlices...), agentFiles...)
+	}
+	if entryReport.Entries > 0 {
+		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
+		if entryReport.SkippedBudget > 0 || entryReport.Unresolved > 0 {
+			recordScanNotice(db, task, fmt.Sprintf("入口切片：共 %d 个入口，已打包 %d 个；超出切片预算 %d 个、处理函数未解析 %d 个（这些入口仍通过文件分片审计）。", entryReport.Entries, entryReport.Sliced, entryReport.SkippedBudget, entryReport.Unresolved))
+		}
+	}
 	trackedAdapter := ai.NewFatalLLMTrackingAdapter(adapter)
 	stageAdapter := func(model string) *ai.FatalLLMTrackingAdapter {
 		model = strings.TrimSpace(model)
@@ -2722,6 +2743,12 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		}
 	})
 	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
+	if err == nil {
+		recordEntryCoverage(db, task, entryReport)
+		if continuation := scheduleCoverageContinuation(db, task, sourceCoverage.UncoveredFiles, sourceCoverage.UncoveredReasons); continuation.Files > 0 {
+			recordAgentCheckpoint(db, task.ID, "coverage_continuation", "Coverage Continuation", "analysis", continuation.Files, map[string]interface{}{"decision": continuation})
+		}
+	}
 	responseReuse := responseReuseObserver.Snapshot()
 	log.Printf("[Scan %s] Scanner exact-response reuse enabled=%t cache_hits=%d coalesced_waiters=%d truncated_reuses=%d",
 		task.ID, responseReuseEnabled, responseReuse.CacheHits, responseReuse.CoalescedWaiters, responseReuse.TruncatedReuses)

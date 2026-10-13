@@ -69,3 +69,12 @@ func TestRequestTemperatureOverride(t *testing.T) {
 		t.Fatal("override must be clamped")
 	}
 }
+
+func TestScannerInputPrimaryPathUnderstandsEntrySlices(t *testing.T) {
+	if got := scannerInputPrimaryPath("Entry slice: [http/express] /a — handler at web/routes.js:3"); got != "web/routes.js" {
+		t.Fatalf("got %q", got)
+	}
+	if got := scannerInputPrimaryPath("File: src/a.java (part 1, lines 1-20)"); got != "src/a.java (part 1, lines 1-20)" {
+		t.Fatalf("file chunks keep their header: %q", got)
+	}
+}
