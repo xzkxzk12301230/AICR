@@ -1,0 +1,762 @@
+package scan
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/ai"
+	"gorm.io/gorm"
+)
+
+type findingEvidenceDecision struct {
+	Action        string
+	Reason        string
+	Missing       []string
+	ConfidenceCap float64
+}
+
+type findingEvidencePolicy struct {
+	// AutoRejectUnproven is enabled only after Scanner, Analyzer and Confirmer
+	// all report complete, non-partial execution. CandidateScopedCoverage below
+	// ensures a repository-level source gap protects only affected candidates.
+	AutoRejectUnproven bool
+	// CandidateScopedCoverage is set when the Scanner publishes an exact list
+	// of uncovered source paths. A partial repository scan then blocks automatic
+	// rejection only for findings which actually touch those paths.
+	CandidateScopedCoverage bool
+	SourceScopeComplete     bool
+	UncoveredSourceFiles    map[string]bool
+	// ReviewBlockers are structured task-level reasons why unresolved local
+	// candidates cannot be auto-rejected (for example a truncated Analyzer
+	// stage). They are copied onto affected findings so the review queue never
+	// falls back to a generic "AI needs review" label.
+	ReviewBlockers []string
+}
+
+func (policy findingEvidencePolicy) autoRejectUnprovenForFinding(finding models.Finding) bool {
+	if !policy.AutoRejectUnproven {
+		return false
+	}
+	if containsAnyString(parseFindingStringList(finding.MissingEvidence), "analyzer_budget_deferred") {
+		return false
+	}
+	if findingHasAutomatedVerificationFailure(finding) {
+		return false
+	}
+	if !policy.CandidateScopedCoverage || policy.SourceScopeComplete {
+		return true
+	}
+	paths := findingLocalEvidencePaths(finding)
+	if len(paths) == 0 {
+		return false
+	}
+	for uncovered := range policy.UncoveredSourceFiles {
+		for _, candidatePath := range paths {
+			if coveragePathsOverlap(candidatePath, uncovered) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func findingHasAutomatedVerificationFailure(finding models.Finding) bool {
+	if trace := recoveryTraceFromMetadata(finding.FindingMetadata); trace != nil && trace.Blocked {
+		return true
+	}
+	for _, value := range parseFindingStringList(finding.MissingEvidence) {
+		normalized := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(value)))
+		if strings.HasPrefix(normalized, "evidence_closure_incomplete") {
+			return true
+		}
+		for _, marker := range []string{
+			"automated_verification_incomplete", "analyzer_output_missing", "analyzer_request_failed",
+			"independent_confirmation_evidence_incomplete",
+			"confirmer_request_failed", "confirmer_invalid_output", "confirmer_parallel_failed",
+			"confirmer_output_missing", "confirmer_budget_deferred",
+		} {
+			if normalized == marker || strings.HasPrefix(normalized, marker+"_") {
+				return true
+			}
+		}
+	}
+	// Backward compatibility for findings saved before structured failure keys
+	// were attached. Operational failures must wait for a stage rerun; they must
+	// neither be auto-rejected nor become human vulnerability-verification work.
+	reason := strings.ToLower(strings.Join([]string{finding.VerificationReason, finding.Description}, "\n"))
+	return textContainsAny(reason,
+		"analyzer llm 请求失败", "analyzer 批次执行失败", "analyzer 未返回该候选项",
+		"确认 agent 请求失败", "confirmer 并行执行失败", "confirmer 未返回判定结果",
+		"确认 agent 的判定输出无效")
+}
+
+func findingLocalEvidencePaths(finding models.Finding) []string {
+	paths := make([]string, 0, 8)
+	if value := strings.TrimSpace(finding.FilePath); value != "" {
+		paths = append(paths, value)
+	}
+	for _, node := range modelChainNodesToAgent(finding.ChainNodes) {
+		if value := strings.TrimSpace(node.FilePath); value != "" {
+			paths = append(paths, value)
+		}
+	}
+	return compactStringList(paths)
+}
+
+func coveragePathsOverlap(left, right string) bool {
+	normalize := func(value string) string {
+		value = strings.ToLower(strings.TrimSpace(filepath.ToSlash(filepath.Clean(value))))
+		value = strings.TrimPrefix(value, "./")
+		return strings.Trim(value, "/")
+	}
+	left, right = normalize(left), normalize(right)
+	if left == "" || right == "" {
+		return false
+	}
+	return left == right || strings.HasSuffix(left, "/"+right) || strings.HasSuffix(right, "/"+left)
+}
+
+func applyFindingEvidenceContract(findings []models.Finding) []models.Finding {
+	return applyFindingEvidenceContractWithPolicy(findings, findingEvidencePolicy{})
+}
+
+func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy findingEvidencePolicy) []models.Finding {
+	if len(findings) == 0 {
+		return findings
+	}
+	for i := range findings {
+		// Reporter merging and checkpoint restoration happen after the normal
+		// candidate normalization pass. Rebuild exact, source-backed chain nodes
+		// at the final evidence boundary so a later truncated JSON node cannot
+		// overturn an Analyzer/Confirmer verdict.
+		findings[i].ChainNodes = ensureFindingChainNodes(findings[i])
+		findings[i].DataFlowPath = findings[i].ChainNodes
+		candidatePolicy := policy
+		candidatePolicy.AutoRejectUnproven = policy.autoRejectUnprovenForFinding(findings[i])
+		decision := evaluateFindingEvidenceContractWithPolicy(findings[i], candidatePolicy)
+		candidateStillUnresolved := normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "needs_review" ||
+			normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "unverified" || strings.TrimSpace(findings[i].VerificationStatus) == ""
+		if policy.AutoRejectUnproven && !candidatePolicy.AutoRejectUnproven &&
+			(decision.Action == "review" || decision.Action == "pass" && candidateStillUnresolved) {
+			decision.Action = "review"
+			if containsAnyString(parseFindingStringList(findings[i].MissingEvidence), "analyzer_budget_deferred") {
+				decision.Reason = appendTextBlock(decision.Reason, "候选尚未进入本次 AI 验证批次；需继续自动验证，不能交由人工代替模型复核。")
+				decision.Missing = appendUniqueString(decision.Missing, "analyzer_budget_deferred")
+			} else if findingHasAutomatedVerificationFailure(findings[i]) {
+				decision.Reason = appendTextBlock(decision.Reason, "自动验证尚未闭合："+automatedEvidenceGapLabel(findings[i])+"。该状态不是漏洞确认或误报结论。")
+				decision.Missing = appendUniqueString(decision.Missing, "automated_verification_incomplete")
+			} else {
+				decision.Reason = appendTextBlock(decision.Reason, "候选证据涉及未覆盖源码范围，仅保留该候选等待复核，不影响其他已覆盖候选自动收敛。")
+				decision.Missing = append(decision.Missing, "candidate-scoped uncovered source")
+			}
+		}
+		if !policy.AutoRejectUnproven && len(policy.ReviewBlockers) > 0 && candidateStillUnresolved {
+			decision.Action = "review"
+			decision.Reason = appendTextBlock(decision.Reason, "自动验证阶段未完整完成，仅保留受影响候选等待复核。")
+			decision.Missing = append(decision.Missing, policy.ReviewBlockers...)
+		}
+		findings[i] = ApplyFindingEvidenceDecisionMetadata(
+			findings[i],
+			firstNonEmpty(decision.Action, "pass"),
+			decision.Reason,
+			decision.Missing,
+		)
+		if decision.Action == "" || decision.Action == "pass" {
+			continue
+		}
+		if decision.Action == "false_positive" {
+			findings[i].Status = "false_positive"
+			findings[i].VerificationStatus = "rejected"
+			findings[i].FixCode = ""
+		} else if decision.Action == "review" {
+			// Missing or weak evidence may downgrade an unverified/confirmed
+			// candidate to manual review, but it must never resurrect a finding
+			// that an earlier verifier already rejected. Dynamic sandbox notes can
+			// vary between timeout and inconclusive outcomes; allowing "review" to
+			// overwrite "rejected" caused one reportable finding to oscillate.
+			status := strings.ToLower(strings.TrimSpace(findings[i].Status))
+			if normalizeAgentVerificationStatus(findings[i].VerificationStatus) != "rejected" &&
+				status != "false_positive" && status != "ignored" {
+				findings[i].VerificationStatus = "needs_review"
+				findings[i].Status = "open"
+			}
+			missing := parseFindingStringList(findings[i].MissingEvidence)
+			for _, value := range decision.Missing {
+				if strings.TrimSpace(value) != "" {
+					missing = appendUniqueFindingString(missing, value)
+				}
+			}
+			findings[i].MissingEvidence = marshalFindingList(missing)
+		}
+		if decision.ConfidenceCap > 0 && findings[i].Confidence > decision.ConfidenceCap {
+			findings[i].Confidence = decision.ConfidenceCap
+		}
+		note := findingEvidenceContractNote(decision)
+		findings[i].Description = appendTextBlock(findings[i].Description, note)
+		findings[i].VerificationReason = appendTextBlock(findings[i].VerificationReason, note)
+	}
+	return findings
+}
+
+func evaluateFindingEvidenceContract(finding models.Finding) findingEvidenceDecision {
+	return evaluateFindingEvidenceContractWithPolicy(finding, findingEvidencePolicy{})
+}
+
+func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy findingEvidencePolicy) findingEvidenceDecision {
+	if finding.VerificationMethod == "independent_blind_review" && normalizeAgentVerificationStatus(finding.VerificationStatus) == "needs_review" {
+		return findingEvidenceDecision{Action: "review", Reason: "独立盲审尚未闭合；不能用旧结论、覆盖率或缺少证据替代本轮验证", Missing: parseFindingStringList(finding.MissingEvidence), ConfidenceCap: 0.6}
+	}
+	if strings.Contains(finding.MissingEvidence, "independent_confirmation_evidence_incomplete") &&
+		normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" {
+		return findingEvidenceDecision{Action: "review", Reason: "独立盲审的源码证明或反证尚未通过校验，不能凭覆盖率或上一轮结论确认/驳回", Missing: []string{"independent_confirmation_evidence_incomplete"}, ConfidenceCap: 0.6}
+	}
+	key, _ := findingTaxonomy(finding)
+	text := findingEvidenceText(finding)
+	hasFile := strings.TrimSpace(finding.FilePath) != ""
+	hasLine := finding.LineNumber > 0
+	hasSnippet := strings.TrimSpace(finding.CodeSnippet) != "" || strings.TrimSpace(finding.FunctionCode) != ""
+	hasTool := findingHasToolEvidence(finding)
+	findingType := ToolFindingTypeFromEvidence(finding.EvidenceJSON)
+	if isTrivyFinding(finding) && strings.TrimSpace(ToolRuleIDFromEvidence(finding.EvidenceJSON)) != "" && hasFile &&
+		(findingType == "license" || findingType == "misconfiguration") {
+		// These deterministic tool records are compliance/configuration facts,
+		// not taint-flow hypotheses. Do not run a stale CWE/category through the
+		// source-to-sink contract and turn the item into a false positive.
+		return findingEvidenceDecision{Action: "pass"}
+	}
+	if isChangeRiskTestPath(finding.FilePath) && !isExternalToolScanner(finding.Scanner) &&
+		ToolFindingTypeFromEvidence(finding.EvidenceJSON) == "" {
+		return findingEvidenceDecision{
+			Action:        "false_positive",
+			Reason:        "候选仅位于测试源码或测试夹具中，不属于可部署生产代码的漏洞",
+			ConfidenceCap: 0.35,
+		}
+	}
+	if isAIGeneratedFinding(finding) && (findingHasNegativeIdentity(finding) || findingHasExplicitNegativeVerdict(finding)) {
+		return findingEvidenceDecision{
+			Action:        "false_positive",
+			Reason:        "AI 验证理由明确否定该漏洞，不能同时按已确认漏洞落库",
+			ConfidenceCap: 0.35,
+		}
+	}
+	if !findingHasSpecificIssueIdentity(finding) && (isAIGeneratedFinding(finding) || !hasTool) {
+		return findingEvidenceDecision{
+			Action:        "false_positive",
+			Reason:        "候选结果没有识别出具体漏洞类型，也没有提供可解释的 CWE",
+			Missing:       []string{"具体漏洞类型"},
+			ConfidenceCap: 0.35,
+		}
+	}
+	if isAIGeneratedFinding(finding) && !findingHasCanonicalAITaxonomy(key, finding) {
+		return findingEvidenceDecision{
+			Action:        "false_positive",
+			Reason:        "AI 候选只给出了场景句或自定义标签，无法映射到可解释的标准漏洞类型",
+			Missing:       []string{"标准漏洞名称或可解释的 CWE"},
+			ConfidenceCap: 0.35,
+		}
+	}
+	storageClaim, storageWrite := findingStorageWriteEvidenceState(finding)
+	if normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" && storageClaim && !storageWrite {
+		return findingEvidenceDecision{Action: "review", Reason: "字段声明或列映射不是明文存储证明，需要实际写入语句与转换路径的源码证据", Missing: []string{"persistence_mapping:actual_write_and_transform"}, ConfidenceCap: 0.6}
+	}
+	if containsAnyString(parseFindingStringList(finding.MissingEvidence), "analyzer_budget_deferred") &&
+		normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" &&
+		normalizeAgentVerificationStatus(finding.VerificationStatus) != "confirmed" {
+		return findingEvidenceDecision{
+			Action: "review", Reason: "候选尚未进入 AI 深度验证批次，不能以缺少模型证据为由判误报",
+			Missing: []string{"analyzer_budget_deferred"}, ConfidenceCap: 0.6,
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(finding.Scanner), "sink_discovery") &&
+		(normalizeAgentVerificationStatus(finding.VerificationStatus) != "confirmed" || !findingHasFlowEvidence(finding)) {
+		if normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" && findingHasAutomatedVerificationFailure(finding) {
+			return findingEvidenceDecision{Action: "review", Reason: "自动补证未完成，不能把未知传播链作为误报反证", Missing: []string{"automated_verification_incomplete"}, ConfidenceCap: 0.6}
+		}
+		if normalizeAgentVerificationStatus(finding.VerificationStatus) == "needs_review" &&
+			strings.Contains(finding.VerificationReason, "Conflicting verification evidence") {
+			return findingEvidenceDecision{Action: "review", Reason: "同一候选存在确认与驳回冲突，必须重新核对具体函数和防护证据，不能将结论冲突当作误报证据", Missing: []string{"冲突证据裁决"}, ConfidenceCap: 0.6}
+		}
+		return findingEvidenceDecision{
+			Action:        "false_positive",
+			Reason:        "sink discovery candidate was not proven by a source-backed confirmed flow",
+			Missing:       []string{"source-backed confirmed flow"},
+			ConfidenceCap: 0.35,
+		}
+	}
+
+	if key == "class:secret_exposure" {
+		if dedicatedSecretScanner(finding.Scanner) && ToolFindingTypeFromEvidence(finding.EvidenceJSON) == "secret" &&
+			!findingHasStableSecretToolEvidence(finding) {
+			return findingEvidenceDecision{
+				Action: "false_positive", Reason: "敏感信息工具未证明凭据值位于报告行，或命中内容仅为不含凭据的连接地址",
+				Missing: []string{"报告行上的真实敏感值"}, ConfidenceCap: 0.35,
+			}
+		}
+		if findingSecretLooksPlaceholder(finding) {
+			return findingEvidenceDecision{
+				Action:        "false_positive",
+				Reason:        "secret-like evidence is a sample, placeholder, or intentionally fake value",
+				ConfidenceCap: 0.35,
+			}
+		}
+		if !hasSnippet && !hasTool {
+			return findingEvidenceDecision{
+				Action:        "review",
+				Reason:        "secret finding lacks extracted secret context or a dedicated secret-scanning source",
+				Missing:       []string{"secret context"},
+				ConfidenceCap: 0.55,
+			}
+		}
+		if !hasTool && !storageWrite && !findingSecretHasConcreteExposureEvidence(finding) {
+			return findingEvidenceDecision{
+				Action:        "false_positive",
+				Reason:        "仅发现运行时敏感键名读取，未发现硬编码凭据或将敏感值输出到外部的泄露点",
+				Missing:       []string{"硬编码敏感值或明确的敏感信息泄露点"},
+				ConfidenceCap: 0.35,
+			}
+		}
+		return findingEvidenceDecision{Action: "pass"}
+	}
+
+	if findingLooksDependencyIssue(finding, text) {
+		hasAdvisory := strings.TrimSpace(finding.CVE) != "" || strings.Contains(text, "cve-") || strings.Contains(text, "ghsa-") || strings.Contains(text, "osv-")
+		hasManifest := findingHasDependencyManifestEvidence(finding, text)
+		hasStableDependencyTool := findingHasStableDependencyToolEvidence(finding)
+		if hasStableDependencyTool && hasAdvisory && hasManifest {
+			return findingEvidenceDecision{Action: "pass"}
+		}
+		missing := []string{}
+		if !hasAdvisory {
+			missing = append(missing, "advisory ID")
+		}
+		if !hasStableDependencyTool {
+			missing = append(missing, "stable dependency scanner evidence")
+		}
+		if !hasManifest {
+			missing = append(missing, "manifest or lockfile evidence")
+		}
+		action := "review"
+		confidenceCap := 0.55
+		if policy.AutoRejectUnproven || !hasAdvisory && !hasStableDependencyTool {
+			action = "false_positive"
+			confidenceCap = 0.35
+		}
+		return findingEvidenceDecision{
+			Action:        action,
+			Reason:        "dependency issue lacks stable advisory/tool and manifest evidence",
+			Missing:       missing,
+			ConfidenceCap: confidenceCap,
+		}
+	}
+
+	if findingRequiresLogicEvidence(key, finding) {
+		if hasFile && hasLine && hasSnippet && findingHasIsolatedLogicProof(finding) {
+			return findingEvidenceDecision{Action: "pass", Reason: "源码绑定的隔离业务对照测试已观察到不变量被破坏"}
+		}
+		missing := make([]string, 0, 5)
+		if !hasFile {
+			missing = append(missing, "file")
+		}
+		if !hasLine {
+			missing = append(missing, "line")
+		}
+		if !hasSnippet {
+			missing = append(missing, "code snippet")
+		}
+		if !findingHasVerifiedLogicChain(finding, key) {
+			missing = append(missing, "business entry/object-or-state/sensitive-effect chain")
+		}
+		if !findingLogicCounterexamplesInspected(finding) {
+			missing = append(missing, "global control and counterexample inspection")
+		}
+		if len(missing) > 0 {
+			action := "review"
+			reason := "logic vulnerability lacks a complete invariant and counterexample evidence contract"
+			confidenceCap := 0.68
+			if policy.AutoRejectUnproven && !findingHasExternalEvidenceGap(finding) &&
+				!strings.Contains(finding.MissingEvidence, "local_security_invariant_unresolved") &&
+				containsAnyString(missing, "file", "line", "code snippet", "business entry/object-or-state/sensitive-effect chain") {
+				action = "false_positive"
+				reason = "完整自动审查后仍未证明业务入口、受保护对象/状态与敏感操作构成可利用逻辑链"
+				confidenceCap = 0.35
+			}
+			return findingEvidenceDecision{
+				Action:        action,
+				Reason:        reason,
+				Missing:       missing,
+				ConfidenceCap: confidenceCap,
+			}
+		}
+		return findingEvidenceDecision{Action: "pass"}
+	}
+
+	if findingRequiresTaintEvidence(key) {
+		if normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" && findingHasAutomatedVerificationFailure(finding) {
+			return findingEvidenceDecision{Action: "review", Reason: "自动补证未完成，不能因当前片段缺少跨文件危险点而判为误报", Missing: []string{"automated_verification_incomplete"}, ConfidenceCap: 0.6}
+		}
+		missing := make([]string, 0, 3)
+		taintState := findingTaintEvidenceStateFor(finding, key)
+		if !hasFile {
+			missing = append(missing, "file")
+		}
+		if !hasLine {
+			missing = append(missing, "line")
+		}
+		if !hasSnippet {
+			missing = append(missing, "code snippet")
+		}
+		if !taintState.HasSource || !taintState.HasSink || !taintState.Connected {
+			missing = append(missing, "verified source-to-sink flow")
+		}
+		if len(missing) > 0 {
+			action := "review"
+			reason := "code-level vulnerability lacks enough reproducible evidence"
+			confidenceCap := 0.55
+			scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
+			if hasSnippet && !findingHasCategorySinkEvidence(finding, key) {
+				action = "false_positive"
+				reason = "reported vulnerability has no category-appropriate sink in the supplied source"
+				confidenceCap = 0.35
+			} else if strings.HasPrefix(scanner, "rule:") {
+				// A regex hit is only a discovery hint. If Analyzer/Confirmer and
+				// Code-SAG could not establish the complete source-to-sink flow, it
+				// must not remain as a vulnerability-like review item. Dedicated
+				// Semgrep/Bandit/gosec results keep their explicit LLM-review path.
+				action = "false_positive"
+				reason = "regex candidate did not establish a reproducible external-input-to-sensitive-sink flow"
+				confidenceCap = 0.35
+			} else if policy.AutoRejectUnproven && !findingHasExternalEvidenceGap(finding) {
+				action = "false_positive"
+				reason = "完整自动审查后仍未证明外部输入传播到对应危险函数"
+				confidenceCap = 0.35
+			}
+			return findingEvidenceDecision{
+				Action:        action,
+				Reason:        reason,
+				Missing:       missing,
+				ConfidenceCap: confidenceCap,
+			}
+		}
+		if taintState.Defended {
+			return findingEvidenceDecision{
+				Action:        "false_positive",
+				Reason:        "已验证的安全防护在同一传播路径上、危险函数执行前阻断或中和了外部输入：" + taintState.DefenseReason,
+				ConfidenceCap: 0.35,
+			}
+		}
+		// Sandbox context notes are an early heuristic. Once Analyzer/Confirmer
+		// has confirmed a complete, connected source-to-sink flow, a stale
+		// "context insufficient" sentence appended to Description must not
+		// downgrade the finding back to manual review.
+		if normalizeAgentVerificationStatus(finding.VerificationStatus) != "confirmed" && findingContextMarkedWeak(text) {
+			return findingEvidenceDecision{
+				Action:        "review",
+				Reason:        "sandbox/context check found incomplete exploit evidence",
+				Missing:       []string{"context support"},
+				ConfidenceCap: 0.60,
+			}
+		}
+		return findingEvidenceDecision{Action: "pass"}
+	}
+
+	if !hasFile && !hasSnippet && !hasTool {
+		action := "review"
+		reason := "generic finding lacks file, code, or scanner evidence"
+		confidenceCap := 0.55
+		if policy.AutoRejectUnproven && !findingHasExternalEvidenceGap(finding) {
+			action = "false_positive"
+			reason = "完整自动审查后仍未提供文件位置、源码或扫描器证据"
+			confidenceCap = 0.35
+		}
+		return findingEvidenceDecision{
+			Action:        action,
+			Reason:        reason,
+			Missing:       []string{"file", "code or scanner evidence"},
+			ConfidenceCap: confidenceCap,
+		}
+	}
+	verification := normalizeAgentVerificationStatus(finding.VerificationStatus)
+	if policy.AutoRejectUnproven && (verification == "" || verification == "unverified" || verification == "needs_review") &&
+		!findingHasExternalEvidenceGap(finding) {
+		return findingEvidenceDecision{
+			Action:        "false_positive",
+			Reason:        "完整自动审查后 Analyzer/Confirmer 仍未建立可落库的本地漏洞证据",
+			Missing:       []string{"可验证的本地漏洞证据"},
+			ConfidenceCap: 0.35,
+		}
+	}
+	return findingEvidenceDecision{Action: "pass"}
+}
+
+func containsAnyString(values []string, expected ...string) bool {
+	for _, value := range values {
+		for _, candidate := range expected {
+			if strings.EqualFold(strings.TrimSpace(value), strings.TrimSpace(candidate)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func findingHasExternalEvidenceGap(finding models.Finding) bool {
+	allowed := []string{"cross_repository", "external_service", "reflection_target", "runtime_configuration"}
+	for _, raw := range parseFindingStringList(finding.MissingEvidence) {
+		gap := strings.ToLower(strings.TrimSpace(raw))
+		gap = strings.NewReplacer("-", "_", " ", "_").Replace(gap)
+		for _, category := range allowed {
+			if gap == category || strings.HasPrefix(gap, category+"_") || strings.HasPrefix(gap, category+":") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func agentAutomatedEvidenceReviewComplete(db *gorm.DB, task *models.ScanTask) bool {
+	return agentAutomatedEvidenceReviewPolicy(db, task).AutoRejectUnproven
+}
+
+func agentAutomatedEvidenceReviewPolicy(db *gorm.DB, task *models.ScanTask) findingEvidencePolicy {
+	policy := findingEvidencePolicy{}
+	if db == nil || task == nil || task.ScanType != "agent" || strings.TrimSpace(task.ID) == "" {
+		return policy
+	}
+	for _, agentID := range []string{"scanner", "analyzer", "reporter"} {
+		event, found, err := latestAgentLifecycleEvent(db, task.ID, agentID)
+		if err != nil {
+			policy.ReviewBlockers = append(policy.ReviewBlockers, agentID+"_stage_status_error")
+			return policy
+		}
+		allowsPartialCandidateIsolation := agentID == "scanner" || agentID == "analyzer"
+		lifecycleComplete := agentLifecycleAllowsAutomatedEvidenceReview(event, found, false)
+		if allowsPartialCandidateIsolation {
+			lifecycleComplete = agentLifecycleCompletedEvenIfPartial(event, found, false)
+		}
+		if !lifecycleComplete {
+			policy.ReviewBlockers = append(policy.ReviewBlockers, agentLifecycleReviewBlocker(agentID, event, found))
+			return policy
+		}
+		var metadata map[string]interface{}
+		_ = json.Unmarshal([]byte(event.MetadataJSON), &metadata)
+		if agentID == "scanner" {
+			// Scanner request failures reduce discovery recall and keep the task in
+			// warning state, but they do not invalidate Analyzer/Confirmer evidence
+			// for every already-discovered candidate. Physical source-scope gaps are
+			// still protected candidate by candidate below.
+			if _, present := metadata["source_scope_complete"]; present {
+				policy.CandidateScopedCoverage = true
+				policy.SourceScopeComplete = metadataBool(metadata, "source_scope_complete")
+				policy.UncoveredSourceFiles = metadataStringSet(metadata, "source_uncovered_files")
+				if !policy.SourceScopeComplete && len(policy.UncoveredSourceFiles) == 0 {
+					// Old or malformed metadata cannot safely identify which candidates
+					// were affected, so retain the previous conservative behavior.
+					policy.ReviewBlockers = append(policy.ReviewBlockers, "scanner_source_scope_unknown")
+					return policy
+				}
+			}
+		}
+	}
+	// Confirmer is intentionally skipped when Analyzer produced no high-risk
+	// finding with concrete evidence. If it was invoked, however, it must also
+	// have completed without a partial/truncated result.
+	confirmer, found, err := latestAgentLifecycleEvent(db, task.ID, "confirmer")
+	if err != nil {
+		policy.ReviewBlockers = append(policy.ReviewBlockers, "confirmer_stage_status_error")
+		return policy
+	}
+	if !agentLifecycleCompletedEvenIfPartial(confirmer, found, true) {
+		policy.ReviewBlockers = append(policy.ReviewBlockers, agentLifecycleReviewBlocker("confirmer", confirmer, found))
+		return policy
+	}
+	policy.AutoRejectUnproven = true
+	return policy
+}
+
+func agentLifecycleCompletedEvenIfPartial(event models.AgentEvent, found, optional bool) bool {
+	if !found {
+		return optional
+	}
+	return strings.EqualFold(strings.TrimSpace(event.EventType), "agent_complete") &&
+		strings.EqualFold(strings.TrimSpace(event.Status), "completed")
+}
+
+func agentLifecycleReviewBlocker(agentID string, event models.AgentEvent, found bool) string {
+	agentID = strings.ToLower(strings.TrimSpace(agentID))
+	if agentID == "" {
+		agentID = "agent"
+	}
+	if !found {
+		return agentID + "_stage_missing"
+	}
+	var metadata map[string]interface{}
+	_ = json.Unmarshal([]byte(event.MetadataJSON), &metadata)
+	if metadataBool(metadata, "partial") {
+		return agentID + "_stage_partial_or_truncated"
+	}
+	if strings.EqualFold(strings.TrimSpace(event.EventType), "agent_error") || strings.EqualFold(strings.TrimSpace(event.Status), "failed") {
+		return agentID + "_stage_failed"
+	}
+	return agentID + "_stage_incomplete"
+}
+
+func metadataStringSet(metadata map[string]interface{}, key string) map[string]bool {
+	result := make(map[string]bool)
+	if metadata == nil {
+		return result
+	}
+	raw, exists := metadata[key]
+	if !exists {
+		return result
+	}
+	var values []string
+	switch typed := raw.(type) {
+	case []string:
+		values = append(values, typed...)
+	case []interface{}:
+		for _, item := range typed {
+			values = append(values, fmt.Sprint(item))
+		}
+	case string:
+		if json.Unmarshal([]byte(strings.TrimSpace(typed)), &values) != nil {
+			values = strings.Fields(strings.Trim(strings.TrimSpace(typed), "[]"))
+		}
+	}
+	for _, value := range values {
+		if normalized := normalizedAIAgentPath(value); normalized != "" {
+			result[normalized] = true
+		}
+	}
+	return result
+}
+
+func latestAgentLifecycleEvent(db *gorm.DB, taskID, agentID string) (models.AgentEvent, bool, error) {
+	var event models.AgentEvent
+	err := agentLifecycleEventQuery(db, taskID, agentID).First(&event).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return models.AgentEvent{}, false, nil
+	}
+	if err != nil {
+		return models.AgentEvent{}, false, err
+	}
+	return event, true, nil
+}
+
+func agentLifecycleEventQuery(db *gorm.DB, taskID, agentID string) *gorm.DB {
+	return db.Where(
+		"task_id = ? AND agent_id = ? AND event_type IN ?",
+		taskID,
+		agentID,
+		[]string{"agent_start", "agent_complete", "agent_error"},
+	).Order("sequence DESC")
+}
+
+func agentLifecycleAllowsAutomatedEvidenceReview(event models.AgentEvent, found, optional bool) bool {
+	if !found {
+		return optional
+	}
+	if event.EventType != "agent_complete" || !strings.EqualFold(strings.TrimSpace(event.Status), "completed") {
+		return false
+	}
+	var metadata map[string]interface{}
+	if json.Unmarshal([]byte(event.MetadataJSON), &metadata) != nil {
+		return false
+	}
+	return !metadataBool(metadata, "partial")
+}
+
+func metadataBool(metadata map[string]interface{}, key string) bool {
+	value, exists := metadata[key]
+	if !exists {
+		return false
+	}
+	switch typed := value.(type) {
+	case bool:
+		return typed
+	case string:
+		parsed, _ := strconv.ParseBool(strings.TrimSpace(typed))
+		return parsed
+	default:
+		return false
+	}
+}
+
+func metadataBoolPresentAndFalse(metadata map[string]interface{}, key string) bool {
+	if _, exists := metadata[key]; !exists {
+		return false
+	}
+	return !metadataBool(metadata, key)
+}
+
+func findingHasCanonicalAITaxonomy(key string, finding models.Finding) bool {
+	if strings.HasPrefix(key, "class:") {
+		return true
+	}
+	return strings.HasPrefix(key, "cwe:") && ai.LocalizedCWEIdentity(finding.CWE, "zh-CN") != ""
+}
+
+// canonicalizeAIFindingIdentity is deliberately used both during candidate
+// normalization and immediately before persistence. The second call protects
+// resumed/imported checkpoints from bypassing the normal candidate pipeline.
+func canonicalizeAIFindingIdentity(finding models.Finding) (models.Finding, bool) {
+	key, label := findingTaxonomy(finding)
+	if !findingHasCanonicalAITaxonomy(key, finding) {
+		return finding, false
+	}
+	// AI findings are persisted with a Chinese weakness name regardless of the
+	// model response language. This is a storage contract, not a UI fallback:
+	// English or opaque identities must never leak into new finding rows.
+	identity := localizedTaxonomyLabel(key, label, "zh-CN")
+	if strings.TrimSpace(identity) == "" || !containsHan(identity) {
+		return finding, false
+	}
+	// Keep a concrete Chinese weakness name supplied by the analyzer (for
+	// example “PBKDF2 迭代次数过低” or “Session Cookie 缺少 HttpOnly”), while
+	// still storing the broad canonical taxonomy in Category. This avoids
+	// presenting every cryptographic issue merely as “弱加密/密码学风险”.
+	specificIdentity := ""
+	for _, candidate := range []string{finding.VulnerabilityType, finding.Title} {
+		candidate = strings.TrimSpace(candidate)
+		if containsHan(candidate) && ai.IsSpecificFindingIdentity(candidate) && !ai.IsGenericFindingIdentity(candidate) &&
+			compactFindingIdentity(candidate) != compactFindingIdentity(identity) {
+			specificIdentity = candidate
+			break
+		}
+	}
+	finding.Title = firstNonEmpty(specificIdentity, identity)
+	finding.Category = identity
+	finding.VulnerabilityType = firstNonEmpty(specificIdentity, identity)
+	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
+	if scanner == "candidate" || strings.HasPrefix(scanner, "aicr") {
+		finding.Scanner = "ai_llm"
+	}
+	return finding, true
+}
+
+func compactFindingIdentity(value string) string {
+	return strings.ToLower(regexp.MustCompile(`[^\p{L}\p{N}]+`).ReplaceAllString(strings.TrimSpace(value), ""))
+}
+
+func findingEvidenceText(finding models.Finding) string {
+	return strings.ToLower(strings.Join([]string{
+		finding.Title,
+		finding.Category,
+		finding.Scanner,
+		finding.Description,
+		finding.DataFlow,
+		finding.CodeSnippet,
+		finding.FunctionCode,
+		finding.POC,
+		finding.Suggestion,
+		finding.CWE,
+		finding.CVE,
+		ToolRuleIDFromEvidence(finding.EvidenceJSON),
+		finding.FilePath,
+	}, " "))
+}

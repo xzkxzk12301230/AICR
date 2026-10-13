@@ -1,0 +1,673 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+func prioritizeConfirmationFindings(findings []FindingInput) []FindingInput {
+	type indexedFinding struct {
+		finding FindingInput
+		index   int
+		score   int
+	}
+	reviewable := make([]indexedFinding, 0, len(findings))
+	passthrough := make([]FindingInput, 0, len(findings))
+	for index, finding := range findings {
+		if needsIndependentConfirmation(finding) {
+			reviewable = append(reviewable, indexedFinding{finding: finding, index: index, score: confirmationPriorityScore(finding)})
+		} else {
+			passthrough = append(passthrough, finding)
+		}
+	}
+	sort.SliceStable(reviewable, func(i, j int) bool {
+		if reviewable[i].score != reviewable[j].score {
+			return reviewable[i].score > reviewable[j].score
+		}
+		return reviewable[i].index < reviewable[j].index
+	})
+	selected := make(map[int]bool)
+	ordered := make([]FindingInput, 0, len(findings))
+	// Complete independent review of proposed confirmations before spending
+	// slots on speculative candidates, even when those have richer hypotheses.
+	for index, item := range reviewable {
+		if normalizeVerificationStatus(item.finding.VerificationStatus) == "confirmed" {
+			selected[index] = true
+			ordered = append(ordered, item.finding)
+		}
+	}
+	seenCategories := make(map[string]bool)
+	for index, item := range reviewable {
+		if selected[index] {
+			continue
+		}
+		category := confirmationCategoryKey(item.finding)
+		if seenCategories[category] {
+			continue
+		}
+		seenCategories[category] = true
+		selected[index] = true
+		ordered = append(ordered, item.finding)
+	}
+	seenClusters := make(map[string]bool)
+	for index, item := range reviewable {
+		cluster := confirmationClusterKey(item.finding)
+		if selected[index] {
+			seenClusters[cluster] = true
+			continue
+		}
+		if seenClusters[cluster] {
+			continue
+		}
+		seenClusters[cluster] = true
+		selected[index] = true
+		ordered = append(ordered, item.finding)
+	}
+	for index, item := range reviewable {
+		if !selected[index] {
+			ordered = append(ordered, item.finding)
+		}
+	}
+	return append(ordered, passthrough...)
+}
+
+func confirmationReviewLimit(findings []FindingInput) int {
+	reviewable := 0
+	for _, finding := range findings {
+		if !needsIndependentConfirmation(finding) {
+			continue
+		}
+		reviewable++
+	}
+	// Admission already applies the user-configured scan budget. Do not impose
+	// a second hidden 128-item cutoff after Analyzer has processed a candidate.
+	// Worker/provider concurrency and per-candidate recovery budgets still bound
+	// resource usage; cancellation preserves incomplete work explicitly.
+	return reviewable
+}
+
+func confirmationPriorityScore(finding FindingInput) int {
+	score := 0
+	if confirmationBenchmarkCandidate(finding) {
+		score += 100000
+	}
+	if findingUsesLogicEvidence(finding) {
+		score += 50000
+	}
+	switch strings.ToLower(strings.TrimSpace(finding.Severity)) {
+	case "critical":
+		score += 5000
+	case "high":
+		score += 4000
+	case "medium":
+		score += 3000
+	case "low":
+		score += 2000
+	}
+	if normalizeVerificationStatus(finding.VerificationStatus) == "confirmed" {
+		score += 1000
+	}
+	score += min(len(finding.ChainNodes), 12) * 20
+	if strings.TrimSpace(finding.DataFlow) != "" {
+		score += 50
+	}
+	return score
+}
+
+func confirmationBenchmarkCandidate(finding FindingInput) bool {
+	text := strings.ToLower(strings.Join(append([]string{finding.Scanner, finding.VerificationMethod}, finding.Tags...), " "))
+	return strings.Contains(text, "benchmark") || strings.Contains(text, "baseline") || strings.Contains(text, "基准")
+}
+
+func confirmationCategoryKey(finding FindingInput) string {
+	text := strings.ToLower(strings.Join([]string{finding.Title, finding.Category, finding.VulnerabilityType, finding.CWE, strings.Join(finding.Tags, " ")}, " "))
+	checks := []struct {
+		key    string
+		values []string
+	}{
+		{"payment_workflow", []string{"payment", "paysuccess", "支付", "金额", "price_tampering"}},
+		{"account_recovery", []string{"password", "authcode", "verificationcode", "验证码", "改密", "账号恢复"}},
+		{"object_authorization", []string{"cwe-639", "idor", "bola", "对象级授权", "越权"}},
+		{"function_authorization", []string{"cwe-862", "cwe-863", "功能级授权", "权限校验", "role"}},
+		{"unrestricted_upload", []string{"cwe-434", "upload", "上传"}},
+		{"workflow", []string{"cwe-841", "workflow", "状态迁移", "业务流程"}},
+		{"race_replay", []string{"cwe-367", "cwe-837", "toctou", "race", "竞态", "幂等", "重放"}},
+		{"sql_injection", []string{"cwe-89", "sql injection", "sql 注入"}},
+		{"xss", []string{"cwe-79", "xss", "跨站"}},
+	}
+	for _, check := range checks {
+		for _, value := range check.values {
+			if strings.Contains(text, value) {
+				return check.key
+			}
+		}
+	}
+	return firstNonEmpty(strings.ToLower(strings.TrimSpace(finding.CWE)), strings.ToLower(strings.TrimSpace(finding.Category)), "other")
+}
+
+func confirmationClusterKey(finding FindingInput) string {
+	resource := strings.ToLower(strings.TrimSpace(firstNonEmpty(finding.FunctionName, finding.ClassName, filepath.Base(finding.FilePath))))
+	resource = strings.NewReplacer("controller", "", "serviceimpl", "", "service", "", "repository", "", "mapper", "", "handler", "", "_", "", "-", "").Replace(resource)
+	if resource == "" {
+		resource = strings.ToLower(filepath.ToSlash(finding.FilePath))
+	}
+	return confirmationCategoryKey(finding) + "|" + resource
+}
+
+// ConfirmerAgent independently reviews high-risk findings before reporting.
+type ConfirmerAgent struct {
+	llm        LLMAdapter
+	highImpact HighImpactReviewConfig
+}
+
+type confirmerParallelResult struct {
+	output *AgentOutput
+	err    error
+}
+
+const maxIndependentConfirmationFindings = 12
+
+func (a *ConfirmerAgent) Type() AgentType { return AgentConfirmer }
+
+func (a *ConfirmerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOutput, error) {
+	input = prepareRepositoryFindingEvidence(ctx, input)
+	input = indexConfirmationSources(input)
+	requestMetadata := llmRequestMetadata(ctx)
+	requestMetadata.Stage = string(AgentConfirmer)
+	requestMetadata.InputCount = len(input.Findings)
+	ctx = WithLLMRequestMetadata(ctx, requestMetadata)
+	if len(input.Findings) == 0 {
+		return &AgentOutput{NextAgent: AgentReporter, Summary: "无发现需要确认"}, nil
+	}
+	if input.WorkerLimit > 1 && len(input.Findings) > 1 {
+		return a.executeParallel(ctx, input)
+	}
+
+	input.Findings = prioritizeConfirmationFindings(input.Findings)
+	reviewLimit := confirmationReviewLimit(input.Findings)
+	confirmed := make([]FindingInput, 0, len(input.Findings))
+	reviewed := 0
+	deferred := 0
+	failedReviews := 0
+	repairedReviews := 0
+	recoveredTruncations := 0
+	tighteningCounts := map[string]int{}
+	failureCategories := map[string]int{}
+	var failureDetails []string
+	for _, finding := range input.Findings {
+		finding.VerificationStatus = normalizeVerificationStatus(finding.VerificationStatus)
+		finding.ExternalControllability = normalizeVerificationFacet(finding.ExternalControllability, false)
+		finding.VariableConnectivity = normalizeVerificationFacet(finding.VariableConnectivity, false)
+		finding.DangerousCall = normalizeVerificationFacet(finding.DangerousCall, false)
+		finding.DefenseEffectiveness = normalizeVerificationFacet(finding.DefenseEffectiveness, true)
+		if strings.EqualFold(strings.TrimSpace(finding.VerificationMethod), "exact_verdict_cache") {
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		if isNonProductionFinding(finding) {
+			finding.VerificationStatus = "rejected"
+			finding.Status = "false_positive"
+			finding.VerificationReason = "候选位于测试代码、Mock 或测试夹具文件，不属于生产环境可利用安全风险。"
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		if isDeterministicDependencyFinding(finding) {
+			finding.VerificationStatus = "not_required"
+			finding.Status = "open"
+			if strings.TrimSpace(finding.VerificationReason) == "" {
+				finding.VerificationReason = "确定性依赖扫描器已提供组件、实际版本和漏洞公告证据；该类问题无需源码传播链复核。"
+			}
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		if isDeterministicTrivyConfigurationFinding(finding) {
+			finding.VerificationStatus = "not_required"
+			finding.Status = "open"
+			finding.VerificationReason = "Trivy 已给出具体配置规则、文件位置和命中代码行；配置基线问题不适用 Source/Propagation/Sink 传播链复核。"
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		if isDeterministicTrivyLicenseFinding(finding) {
+			finding.VerificationStatus = "not_required"
+			finding.Status = "open"
+			finding.VerificationReason = "Trivy 已给出确定的组件许可证和依赖清单位置；许可证合规问题不适用源码传播链复核。"
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		if isDeterministicSecretFinding(finding) {
+			finding.VerificationStatus = "not_required"
+			finding.Status = "open"
+			finding.VerificationReason = "专用敏感信息扫描器已给出确定规则、文件位置和命中语句；该类工具证据不适用源码传播链复核。"
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		// Do not promote/reject from prior model facets before independent
+		// review. Admission and the parallel progress denominator must agree.
+		if !needsIndependentConfirmation(finding) {
+			switch strings.ToLower(strings.TrimSpace(finding.Status)) {
+			case "false_positive":
+				finding.VerificationStatus = "rejected"
+			case "ignored":
+				confirmed = append(confirmed, finding)
+				continue
+			}
+			switch finding.VerificationStatus {
+			case "confirmed":
+				finding.Status = "confirmed"
+			case "rejected":
+				finding.Status = "false_positive"
+			case "not_required":
+				finding.Status = "open"
+			case "needs_review":
+				finding.Status = "open"
+				if strings.TrimSpace(finding.VerificationReason) == "" {
+					finding.VerificationReason = "Analyzer 未建立可确认的证据，已跳过独立确认。"
+				}
+			default:
+				if isHighRiskFinding(finding) {
+					finding.VerificationStatus = "needs_review"
+					finding.Status = "open"
+					finding.VerificationReason = "Analyzer 未建立可确认的证据，已跳过独立确认。"
+				} else {
+					finding.VerificationStatus = "not_required"
+					if strings.TrimSpace(finding.VerificationReason) == "" {
+						finding.VerificationReason = "独立盲审覆盖所有级别的拟确认发现；本候选尚未形成拟确认结论。"
+					}
+				}
+			}
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		if reviewed >= reviewLimit {
+			deferred++
+			finding.VerificationStatus = "needs_review"
+			finding.Status = "open"
+			appendFindingMissingEvidenceKey(&finding, "confirmer_budget_deferred")
+			if strings.TrimSpace(finding.VerificationReason) == "" {
+				finding.VerificationReason = "独立复核尚未执行，本条保留为待复核，不能视为已确认。"
+			}
+			confirmed = append(confirmed, finding)
+			continue
+		}
+
+		reviewed++
+		finding = withConfirmationSource(input, finding)
+		// The Analyzer's failed recovery is history, not this stage's outcome.
+		// Its recovered original source has already been retained above.
+		finding.EvidenceRecovery = nil
+		promptInput := blindConfirmationInput(input, finding)
+		promptFinding := compactFindingForBudget(blindConfirmationFinding(finding), AdapterPromptBudget(a.llm).MaxInput/2)
+		findingJSON, _ := json.Marshal(promptFinding)
+		prompt := fmt.Sprintf(`You are an independent vulnerability confirmer.
+Review exactly one finding and apply this triad using DEFENSE-FIRST / COUNTER-CLAIM REASONING:
+Before considering confirmation, you MUST actively evaluate these 4 counter-claims:
+1. Controllability counter-claim: Is the variable sourced from constants, hardcoded configs, internal state, trusted database values, session/auth context, or boolean/numeric strong types (e.g., int/long/enums) that neutralize injection?
+2. Reachable path counter-claim: Is the path dead code, test fixture, intentional public/admin utility, or interrupted by return/throw/validation branches?
+3. Defense counter-claim: Does the framework/library provide built-in parameter binding, auto-escaping, ORM abstraction, or sanitizers (e.g., PreparedStatement, MyBatis #{}, html escaping)?
+4. Authorization/ownership counter-claim: Is access authorized or ownership correctly checked at routing/middleware level?
+
+Return "confirmed" ONLY when ALL applicable counter-claims are disproven by explicit source evidence, and all three triad criteria are strictly proven:
+1. Reachable path: the source can reach the sink in real execution.
+2. Controllable source: attacker/user input controls the dangerous value.
+3. Missing or bypassable defense: validation, sanitization, authorization, framework defaults, or global middleware do not neutralize the path.
+Return "rejected" when any counter-claim holds, a defense is effective, or the path is unreachable.
+Return "needs_review" when evidence is incomplete. Do not invent code or facts.
+
+Return exactly one concise JSON object containing only:
+		{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
+Do not repeat the original finding, source code, data_flow, fix_code, poc, title, description, file_path, or line_number.
+Keep verification_reason under 400 characters and chain_nodes to at most 12 nodes.
+%s
+
+Finding:
+%s`, findingLanguageInstruction(input), string(findingJSON))
+		if findingUsesLogicEvidence(finding) {
+			prompt += "\n\n" + businessLogicVerificationInstruction()
+		}
+		if findingUsesIntrinsicEvidence(finding) {
+			prompt += "\n\n" + intrinsicVerificationInstruction()
+		}
+		prompt = renderAgentPrompt(promptInput, "prompt.confirmer", prompt, map[string]string{
+			"project_path":        input.ProjectPath,
+			"finding_json":        string(findingJSON),
+			"audit_info":          "",
+			"framework_profile":   strings.TrimSpace(promptInput.Context["framework_profile"]),
+			"recon_plan":          "",
+			"knowledge_context":   "",
+			"change_risk_profile": "",
+		})
+		prompt = appendAgentAuditInfo(prompt, promptInput)
+		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{finding}))
+
+		messages := []Message{
+			{Role: "system", Content: "You are AICR's independent security confirmation Agent. Return JSON only."},
+			{Role: "user", Content: blindVerificationPrompt(prompt, finding)},
+		}
+		unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
+		requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentConfirmer), UnitID: unitID, InputCount: 1, BatchLimit: 1}))
+		resp, err, truncated := chatWithOverflowRetryObserved(requestCtx, a.llm, messages)
+		if err != nil {
+			if IsFatalLLMProviderError(err) {
+				return nil, fmt.Errorf("Confirmer Agent 检测到 LLM 认证或授权失败，已终止扫描：%w", err)
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			failedReviews++
+			failureCategories["request_error"]++
+			location := firstNonEmpty(strings.TrimSpace(finding.FilePath), "未知位置")
+			if finding.LineNumber > 0 {
+				location = fmt.Sprintf("%s:%d", location, finding.LineNumber)
+			}
+			failureDetails = append(failureDetails, fmt.Sprintf("%s：确认请求失败：%v", location, err))
+			finding.VerificationStatus = "needs_review"
+			finding.Status = "open"
+			appendFindingMissingEvidenceKey(&finding, "confirmer_request_failed")
+			finding.VerificationReason = "确认 Agent 请求失败：" + err.Error()
+			confirmed = append(confirmed, finding)
+			continue
+		}
+		decision, ok := parseFindingVerificationDecision(resp)
+		var repairFailure string
+		if ok && truncated {
+			recoveredTruncations++
+		}
+		if !ok {
+			var repairErr error
+			decision, ok, repairFailure, repairErr = retryVerificationDecisionWithSource(requestCtx, a.llm, messages, resp)
+			if repairErr != nil {
+				return nil, repairErr
+			}
+			if ok {
+				repairedReviews++
+				if truncated {
+					recoveredTruncations++
+				}
+			} else if ctx.Err() != nil {
+				return nil, ctx.Err()
+			} else {
+				failedReviews++
+				category := firstNonEmpty(repairFailure, "invalid_decision")
+				failureCategories[category]++
+				location := firstNonEmpty(strings.TrimSpace(finding.FilePath), "未知位置")
+				if finding.LineNumber > 0 {
+					location = fmt.Sprintf("%s:%d", location, finding.LineNumber)
+				}
+				failureDetails = append(failureDetails, fmt.Sprintf("%s：%s（%s）", location, verificationRepairFailureDescription(category), category))
+			}
+		}
+		if ok {
+			var recoveryErr error
+			var expanded AgentInput
+			finding, decision, expanded, recoveryErr = recoverVerificationEvidence(ctx, a.llm, input, finding, decision, AgentConfirmer, promptFinding)
+			if recoveryErr != nil {
+				return nil, recoveryErr
+			}
+			decision = enforceConfirmationContract(finding, decision)
+			boundNodes := bindIndependentDecisionNodes(finding, decision)
+			finding = applyFindingVerificationDecision(independentDecisionBase(finding), decision, expanded, false)
+			finding.ChainNodes = boundNodes
+			var outcome string
+			finding, outcome = tightenFindingInputForCoverage(finding, expanded)
+			if outcome != "" && outcome != "unchanged" && outcome != "not_applicable" {
+				tighteningCounts["postcheck_"+outcome]++
+			}
+			// Critical/High confirmations must survive an adversarial
+			// refutation and, when configured, a second model's blind review.
+			finding = a.reviewHighImpactConfirmation(ctx, finding, messages, promptFinding)
+		} else {
+			finding.VerificationStatus = "needs_review"
+			finding.Status = "open"
+			appendFindingMissingEvidenceKey(&finding, "confirmer_invalid_output")
+			finding.VerificationReason = "确认 Agent 的判定输出无效；" + verificationRepairFailureDescription(repairFailure) + "；候选已保留，需重跑未完成的自动验证阶段。"
+		}
+
+		finding.VerificationStatus = normalizeVerificationStatus(finding.VerificationStatus)
+		switch finding.VerificationStatus {
+		case "confirmed":
+			finding.Status = "confirmed"
+		case "rejected":
+			finding.Status = "false_positive"
+		case "needs_review":
+			if strings.TrimSpace(finding.Status) == "" {
+				finding.Status = "open"
+			}
+		}
+		if strings.TrimSpace(finding.VerificationReason) == "" {
+			finding.VerificationReason = "独立确认已完成，但未返回明确理由。"
+		}
+		confirmed = append(confirmed, finding)
+	}
+
+	metadata := map[string]interface{}{
+		"reviewed": reviewed, "deferred": deferred, "format_repaired": repairedReviews,
+		"confirmation_policy":  BlindConfirmationPolicy,
+		"truncation_recovered": recoveredTruncations,
+		"review_limit":         reviewLimit,
+		"prioritization":       "benchmark_then_logic_then_severity_with_category_and_cluster_coverage",
+	}
+	metadata = attachVerificationTighteningMetadata(metadata, tighteningCounts, input)
+	if failedReviews > 0 {
+		metadata["partial"] = true
+		metadata["failed_batches"] = failedReviews
+		metadata["failure_categories"] = failureCategories
+		metadata["partial_reasons"] = append([]string(nil), failureDetails...)
+	}
+	summary := fmt.Sprintf(
+		"确认完成，独立盲审 %d 个发现（所有严重级别），限额延后 %d 个（%s）",
+		reviewed, deferred, agentVerificationSummary(confirmed),
+	)
+	if tightened := formatVerificationTighteningCounts(tighteningCounts); tightened != "" {
+		summary += "；P2 判定收紧：" + tightened
+	}
+	if failedReviews > 0 {
+		summary += "；失败分类：" + formatAgentFailureCategories(failureCategories)
+		if len(failureDetails) > 0 {
+			summary += "；" + summarizeAgentBatchErrors("confirmer", failureDetails)
+		}
+	}
+	return &AgentOutput{
+		Findings:  confirmed,
+		NextAgent: AgentReporter,
+		Summary:   summary,
+		Metadata:  metadata,
+	}, nil
+}
+
+// executeParallel preserves the global independent-review cap, while running
+// each eligible finding as an isolated confirmation request. Results are
+// restored to priority order so scheduling cannot change report ordering.
+func (a *ConfirmerAgent) executeParallel(ctx context.Context, input AgentInput) (*AgentOutput, error) {
+	input.Findings = prioritizeConfirmationFindings(input.Findings)
+	reviewLimit := confirmationReviewLimit(input.Findings)
+	results := make([]confirmerParallelResult, len(input.Findings))
+	jobIndexes := make([]int, 0, len(input.Findings))
+	jobOrdinals := make(map[int]int)
+	reviewCandidates := 0
+	deferred := 0
+	for index, finding := range input.Findings {
+		if !needsIndependentConfirmation(finding) {
+			// Passthrough and deterministic findings still need the serial
+			// normalization/precheck, but they do not need a worker, provider slot,
+			// or an entry in the user-visible independent-review denominator.
+			singleInput := input
+			singleInput.WorkerLimit = 1
+			singleInput.Progress = nil
+			singleInput.Findings = []FindingInput{finding}
+			results[index].output, results[index].err = a.Execute(ctx, singleInput)
+			continue
+		}
+		if reviewCandidates >= reviewLimit {
+			deferred++
+			finding.VerificationStatus = "needs_review"
+			finding.Status = "open"
+			appendFindingMissingEvidenceKey(&finding, "confirmer_budget_deferred")
+			finding.VerificationReason = "独立复核尚未执行，本条已延后；请重跑未完成的确认阶段。"
+			results[index].output = &AgentOutput{Findings: []FindingInput{finding}, NextAgent: AgentReporter}
+			continue
+		}
+		reviewCandidates++
+		jobOrdinals[index] = len(jobIndexes) + 1
+		jobIndexes = append(jobIndexes, index)
+	}
+
+	workers := min(max(1, input.WorkerLimit), max(1, len(jobIndexes)))
+	jobs := make(chan int)
+	var progressMu sync.Mutex
+	completedProgress := 0
+	failedProgress := 0
+	activeProgress := 0
+	findingsProgress := 0
+	var wait sync.WaitGroup
+	wait.Add(workers)
+	for worker := 0; worker < workers; worker++ {
+		go func() {
+			defer wait.Done()
+			for index := range jobs {
+				ordinal := jobOrdinals[index]
+				if input.Progress != nil {
+					progressMu.Lock()
+					activeProgress++
+					input.Progress(AgentProgress{
+						Agent: AgentConfirmer, UnitID: fmt.Sprintf("c%03d", ordinal), UnitIndex: ordinal, UnitTotal: len(jobIndexes),
+						Status: "running", PlannedInputs: len(jobIndexes), CompletedInputs: completedProgress,
+						FailedInputs: failedProgress, ActiveUnits: activeProgress, FindingsTotal: findingsProgress,
+						Message: "confirmer finding review started",
+					})
+					progressMu.Unlock()
+				}
+				singleInput := input
+				singleInput.WorkerLimit = 1
+				singleInput.Findings = []FindingInput{input.Findings[index]}
+				unitID := fmt.Sprintf("c%03d", ordinal)
+				singleCtx := WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentConfirmer), UnitID: unitID, InputCount: 1, BatchLimit: 1})
+				results[index].output, results[index].err = a.Execute(singleCtx, singleInput)
+				if input.Progress != nil {
+					progressMu.Lock()
+					activeProgress--
+					status := "completed"
+					message := "confirmer finding review completed"
+					if results[index].err != nil || results[index].output == nil || len(results[index].output.Findings) == 0 {
+						status = "failed"
+						message = "confirmer finding review failed"
+						failedProgress++
+					} else {
+						completedProgress++
+						findingsProgress++
+					}
+					input.Progress(AgentProgress{
+						Agent: AgentConfirmer, UnitID: fmt.Sprintf("c%03d", ordinal), UnitIndex: ordinal, UnitTotal: len(jobIndexes),
+						Status: status, PlannedInputs: len(jobIndexes), CompletedInputs: completedProgress,
+						FailedInputs: failedProgress, ActiveUnits: activeProgress, FindingsTotal: findingsProgress, Message: message,
+					})
+					progressMu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, index := range jobIndexes {
+		select {
+		case jobs <- index:
+		case <-ctx.Done():
+			close(jobs)
+			wait.Wait()
+			return nil, ctx.Err()
+		}
+	}
+	close(jobs)
+	wait.Wait()
+
+	confirmed := make([]FindingInput, 0, len(input.Findings))
+	metadata := map[string]interface{}{
+		"parallel_workers": workers, "review_limit": reviewLimit, "deferred": deferred,
+		"confirmation_policy": BlindConfirmationPolicy,
+		"prioritization":      "benchmark_then_logic_then_severity_with_category_and_cluster_coverage",
+	}
+	tighteningCounts := map[string]int{}
+	var failures []string
+	reviewed := 0
+	formatRepaired := 0
+	truncationRecovered := 0
+	failedReviews := 0
+	for index, result := range results {
+		if result.err != nil {
+			if IsFatalLLMProviderError(result.err) || ctx.Err() != nil {
+				return nil, result.err
+			}
+			failedReviews++
+			failures = append(failures, fmt.Sprintf("确认项 %d：%v", index+1, result.err))
+			fallback := input.Findings[index]
+			fallback.VerificationStatus = "needs_review"
+			fallback.Status = "open"
+			appendFindingMissingEvidenceKey(&fallback, "confirmer_parallel_failed")
+			fallback.VerificationReason = "Confirmer 并行执行失败：" + result.err.Error()
+			confirmed = append(confirmed, fallback)
+			continue
+		}
+		if result.output == nil || len(result.output.Findings) == 0 {
+			failedReviews++
+			failures = append(failures, fmt.Sprintf("确认项 %d：未返回判定结果", index+1))
+			fallback := input.Findings[index]
+			fallback.VerificationStatus = "needs_review"
+			fallback.Status = "open"
+			appendFindingMissingEvidenceKey(&fallback, "confirmer_output_missing")
+			fallback.VerificationReason = "Confirmer 未返回判定结果，需人工复核。"
+			confirmed = append(confirmed, fallback)
+			continue
+		}
+		confirmed = append(confirmed, result.output.Findings[0])
+		mergeVerificationTighteningCounts(tighteningCounts, result.output.Metadata)
+		reviewed += agentMetadataInt(result.output.Metadata, "reviewed")
+		formatRepaired += agentMetadataInt(result.output.Metadata, "format_repaired")
+		truncationRecovered += agentMetadataInt(result.output.Metadata, "truncation_recovered")
+		if partial, failed := agentOutputPartial(result.output); partial {
+			failedReviews += max(1, failed)
+			failures = append(failures, agentOutputPartialReasons(result.output)...)
+		}
+	}
+	metadata["reviewed"] = reviewed
+	metadata["format_repaired"] = formatRepaired
+	metadata["truncation_recovered"] = truncationRecovered
+	metadata = attachVerificationTighteningMetadata(metadata, tighteningCounts, input)
+	if failedReviews > 0 {
+		metadata["partial"] = true
+		metadata["failed_batches"] = failedReviews
+		metadata["partial_reasons"] = append([]string(nil), failures...)
+	}
+	summary := fmt.Sprintf("确认完成，并行独立盲审 %d 个发现（所有严重级别），限额延后 %d 个（%s）", reviewed, deferred, agentVerificationSummary(confirmed))
+	if tightened := formatVerificationTighteningCounts(tighteningCounts); tightened != "" {
+		summary += "；P2 判定收紧：" + tightened
+	}
+	if len(failures) > 0 {
+		summary += "；" + summarizeAgentBatchErrors("confirmer", failures)
+	}
+	return &AgentOutput{Findings: confirmed, NextAgent: AgentReporter, Summary: summary, Metadata: metadata}, nil
+}
+
+func agentMetadataInt(metadata map[string]interface{}, key string) int {
+	if metadata == nil {
+		return 0
+	}
+	switch value := metadata[key].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	case json.Number:
+		parsed, _ := strconv.Atoi(value.String())
+		return parsed
+	case string:
+		parsed, _ := strconv.Atoi(strings.TrimSpace(value))
+		return parsed
+	default:
+		return 0
+	}
+}
