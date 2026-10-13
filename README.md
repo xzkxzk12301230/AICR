@@ -56,6 +56,10 @@ docker compose down
 
 登录后进入「系统设置 → License 授权」，上传 `.lic` 授权文件。
 
+## 文档
+
+设计记录、配置说明与扫描复盘见 [docs/README.md](docs/README.md)。
+
 ## License
 
 RAG 向量索引优先使用已连接 PostgreSQL 中的 pgvector（`rag_vectors`）。如果 pgvector 未安装或无法创建，后端不会因此启动失败，而是自动使用 `VECTOR_DB_PATH` 指定的文件向量存储；Docker Compose 会将该目录持久化到 `vector_data` 卷。

@@ -63,3 +63,11 @@ release/
 *.log
 workspace/
 renew-logs-export-*/
+
+# ---- 前端：只使用 npm（Dockerfile 用 npm ci + package-lock.json）----
+frontend/pnpm-lock.yaml
+frontend/pnpm-workspace.yaml
+frontend/yarn.lock
+# Windows 下重定向输出误生成的文件
+frontend/%err%
+frontend/%out%
