@@ -612,7 +612,7 @@
     "cleanupStatus": "Eligible for cleanup: {{completed}} completed, {{failed}} failed/cancelled",
     "runCleanupNow": "Run Cleanup Now",
     "confirmClear": "Confirm Clear",
-    "clearWarning": "This cancels running and queued scans, waits for execution to stop, then deletes analysis results, call chains and fix proposals. Projects, suppression rules, schedules and settings are kept. If scans do not stop in time, analysis data is not deleted. Type CLEAR to confirm.",
+    "clearWarning": "This cancels running and queued scans, waits for execution to stop, then clears scan center agent tasks, instant analyses and findings together with their call chains and fix proposals. Cleared data is no longer shown in the UI, but the records stay in the database. Projects, suppression rules, schedules and settings are not affected. If scans do not stop in time, no analysis data is cleared. Type CLEAR to confirm.",
     "clearInProgress": "Cancelling scans and waiting for execution to stop before clearing data. Please do not submit again.",
     "clearFailed": "Clearing did not complete. Check your connection and refresh scan status before retrying.",
     "refreshAfterClearFailed": "Data was cleared, but statistics could not be refreshed. Click Refresh.",

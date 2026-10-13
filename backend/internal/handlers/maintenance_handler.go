@@ -291,29 +291,19 @@ func (h *Handler) DatabaseClear(c *gin.Context) {
 	}
 	message := "数据清理完成。"
 	if scope == "analysis" {
-		message = "已取消运行和排队扫描，分析数据清理完成。"
+		message = "已取消运行和排队扫描，分析数据清理完成，页面不再展示，原始记录仍保留在数据库中。"
 	}
 	c.JSON(http.StatusOK, gin.H{"message": message, "scope": scope})
 }
 
 func clearAnalysisDatabase(tx *gorm.DB) error {
-	// Long-lived configuration survives analysis clearing; only stale links to
-	// deleted findings/tasks are removed. Include already soft-deleted rows.
-	for _, update := range []struct {
-		model  interface{}
-		column string
-	}{
-		{&models.FindingSuppressionRule{}, "source_finding_id"},
-		{&models.Project{}, "last_scan_id"},
-		{&models.ScanSchedule{}, "last_task_id"},
-	} {
-		if err := tx.Unscoped().Model(update.model).Where(update.column+" IS NOT NULL").UpdateColumn(update.column, nil).Error; err != nil {
-			return fmt.Errorf("unlink %s: %w", update.column, err)
-		}
-	}
-	// Remove dependents before parents so active and historical FK rows are
-	// cleared together. Credentials, projects, audit logs and token accounting
-	// are outside this scope.
+	// Clearing hides analysis data from the UI but keeps every row in the
+	// database: each table is soft-deleted (deleted_at is set), so the default
+	// GORM scope used by scan center agent tasks, instant analysis and finding
+	// queries no longer returns them. Rows hidden earlier keep their original
+	// deleted_at. Because nothing is physically removed, links from projects,
+	// schedules and suppression rules stay intact. Credentials, projects, audit
+	// logs and token accounting are outside this scope.
 	for _, target := range []struct {
 		name  string
 		model interface{}
@@ -329,12 +319,12 @@ func clearAnalysisDatabase(tx *gorm.DB) error {
 		{"instant_analyses", &models.InstantAnalysis{}},
 		{"scan_tasks", &models.ScanTask{}},
 	} {
-		if err := tx.Unscoped().Where("1 = 1").Delete(target.model).Error; err != nil {
-			return fmt.Errorf("delete %s: %w", target.name, err)
+		if err := tx.Where("1 = 1").Delete(target.model).Error; err != nil {
+			return fmt.Errorf("hide %s: %w", target.name, err)
 		}
 	}
-	if err := tx.Unscoped().Where("source_type = ?", "scan_task").Delete(&models.Notification{}).Error; err != nil {
-		return fmt.Errorf("delete scan notifications: %w", err)
+	if err := tx.Where("source_type = ?", "scan_task").Delete(&models.Notification{}).Error; err != nil {
+		return fmt.Errorf("hide scan notifications: %w", err)
 	}
 	return nil
 }

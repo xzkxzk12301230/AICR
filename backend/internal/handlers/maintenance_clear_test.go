@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -27,20 +29,20 @@ func stubAnalysisClearBarrier(t *testing.T, acquire func(context.Context, *gorm.
 	t.Cleanup(func() { acquireAnalysisClearBarrier = previous })
 }
 
-func expectAnalysisUnlinks(mock sqlmock.Sqlmock) {
-	mock.ExpectExec(`UPDATE "finding_suppression_rules" SET "source_finding_id"=\$1 WHERE source_finding_id IS NOT NULL`).WithArgs(nil).WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec(`UPDATE "projects" SET "last_scan_id"=\$1 WHERE last_scan_id IS NOT NULL`).WithArgs(nil).WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec(`UPDATE "scan_schedules" SET "last_task_id"=\$1 WHERE last_task_id IS NOT NULL`).WithArgs(nil).WillReturnResult(sqlmock.NewResult(0, 2))
+// expectAnalysisHide matches the soft delete of one table: only rows still
+// visible are stamped, so already hidden rows keep their original deleted_at.
+func expectAnalysisHide(mock sqlmock.Sqlmock, table string) *sqlmock.ExpectedExec {
+	return mock.ExpectExec(`UPDATE "` + table + `" SET "deleted_at"=\$1 WHERE 1 = 1 AND "` + table + `"."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg())
 }
 
 func expectAnalysisDeletes(mock sqlmock.Sqlmock) {
 	for _, table := range []string{"finding_chain_edges", "finding_chain_nodes", "fix_proposals", "finding_review_knowledge", "agent_events", "agent_checkpoints", "benchmark_runs", "findings", "instant_analyses", "scan_tasks"} {
-		mock.ExpectExec(`DELETE FROM "` + table + `" WHERE 1 = 1`).WillReturnResult(sqlmock.NewResult(0, 3))
+		expectAnalysisHide(mock, table).WillReturnResult(sqlmock.NewResult(0, 3))
 	}
-	mock.ExpectExec(`DELETE FROM "notifications" WHERE source_type = \$1`).WithArgs("scan_task").WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`UPDATE "notifications" SET "deleted_at"=\$1 WHERE source_type = \$2 AND "notifications"."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg(), "scan_task").WillReturnResult(sqlmock.NewResult(0, 3))
 }
 
-func TestDatabaseClearAnalysisDrainsBeforeAtomicFKSafeDeletion(t *testing.T) {
+func TestDatabaseClearAnalysisDrainsBeforeAtomicSoftDeletion(t *testing.T) {
 	db, mock := securityDB(t)
 	acquired, released := false, false
 	stubAnalysisClearBarrier(t, func(ctx context.Context, received *gorm.DB) (func(), error) {
@@ -59,7 +61,6 @@ func TestDatabaseClearAnalysisDrainsBeforeAtomicFKSafeDeletion(t *testing.T) {
 		}, nil
 	})
 	mock.ExpectBegin()
-	expectAnalysisUnlinks(mock)
 	expectAnalysisDeletes(mock)
 	mock.ExpectCommit()
 	w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR","scope":"analysis"}`)
@@ -80,9 +81,8 @@ func TestDatabaseClearFailureRollsBackEveryDeletionAndReleasesBarrier(t *testing
 		}, nil
 	})
 	mock.ExpectBegin()
-	expectAnalysisUnlinks(mock)
-	mock.ExpectExec(`DELETE FROM "finding_chain_edges" WHERE 1 = 1`).WillReturnResult(sqlmock.NewResult(0, 3))
-	mock.ExpectExec(`DELETE FROM "finding_chain_nodes" WHERE 1 = 1`).WillReturnError(errors.New("foreign key error with private database details"))
+	expectAnalysisHide(mock, "finding_chain_edges").WillReturnResult(sqlmock.NewResult(0, 3))
+	expectAnalysisHide(mock, "finding_chain_nodes").WillReturnError(errors.New("write error with private database details"))
 	mock.ExpectRollback()
 	w := securityRequest(maintenanceClearRouter(db), http.MethodDelete, "/database/clear", `{"confirm":"CLEAR"}`)
 	if w.Code != http.StatusInternalServerError || !released || !strings.Contains(w.Body.String(), "回滚") || strings.Contains(w.Body.String(), "private database") {
@@ -175,5 +175,69 @@ func TestDatabaseImportCannotWriteAnalysisWhileClearBarrierIsHeld(t *testing.T) 
 	w := securityRequest(router, http.MethodPost, "/database/import", `{"data":{}}`)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "analysis_maintenance_in_progress") {
 		t.Fatalf("import bypassed maintenance and started a write transaction: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// recordingDB answers every read with an empty result and records the SQL, so
+// a listing's queries can be inspected without fixing their exact shape.
+func recordingDB(t *testing.T) (*gorm.DB, *[]string) {
+	t.Helper()
+	var statements []string
+	sqlDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherFunc(func(_, actual string) error {
+		statements = append(statements, actual)
+		return nil
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 32; i++ {
+		mock.ExpectQuery(".").WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	}
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{SkipDefaultTransaction: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sqlDB.Close() })
+	return db, &statements
+}
+
+func TestClearedAnalysisDataStaysHiddenFromListings(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		path    string
+		table   string
+		handler func(*Handler, *gin.Context)
+	}{
+		{"scan center agent tasks", "/agent-tasks", "scan_tasks", (*Handler).ListAgentTasks},
+		{"instant analysis history", "/scan/instant/history", "instant_analyses", (*Handler).ListInstantAnalysisHistory},
+		{"vulnerability findings", "/findings", "findings", (*Handler).ListAllFindings},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, statements := recordingDB(t)
+			h := &Handler{DB: db}
+			router := gin.New()
+			router.GET(tc.path, func(c *gin.Context) {
+				c.Set("user_id", "00000000-0000-0000-0000-000000000001")
+				c.Set("user_role", models.RoleSuperAdmin)
+				tc.handler(h, c)
+			})
+			if w := securityRequest(router, http.MethodGet, tc.path, ""); w.Code != http.StatusOK {
+				t.Fatalf("listing failed: %d %s", w.Code, w.Body.String())
+			}
+			from, hidden := `FROM "`+tc.table+`"`, `"`+tc.table+`"."deleted_at" IS NULL`
+			listed := false
+			for _, statement := range *statements {
+				if !strings.Contains(statement, from) {
+					continue
+				}
+				listed = true
+				if !strings.Contains(statement, hidden) {
+					t.Fatalf("listing would show cleared %s rows: %s", tc.table, statement)
+				}
+			}
+			if !listed {
+				t.Fatalf("listing never read %s: %v", tc.table, *statements)
+			}
+		})
 	}
 }

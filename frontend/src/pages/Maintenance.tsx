@@ -152,7 +152,7 @@ export default function Maintenance() {
       </Card>
 
       <Modal title={t('maintenance.confirmClear', '确认清理')} open={clearOpen} onOk={clearData} confirmLoading={clearing} cancelButtonProps={{ disabled: clearing }} closable={!clearing} maskClosable={!clearing} keyboard={!clearing} onCancel={() => { if (!clearing) setClearOpen(false) }}>
-        <Alert type="warning" showIcon message={t('maintenance.clearWarning', '此操作会取消运行和排队中的扫描，等待执行退出后删除分析结果、调用链和修复建议。项目、忽略规则、扫描计划及配置会保留；若等待退出超时，不会删除分析数据。请输入 CLEAR 确认。')} />
+        <Alert type="warning" showIcon message={t('maintenance.clearWarning', '此操作会取消运行和排队中的扫描，等待执行退出后清理扫描中心 Agent 任务、即时分析、漏洞发现及其调用链和修复建议：清理后页面不再展示，原始记录仍保留在数据库中。项目、忽略规则、扫描计划及配置不受影响；若等待退出超时，不会清理分析数据。请输入 CLEAR 确认。')} />
         {clearing && <Alert className="mt-3" type="info" showIcon message={t('maintenance.clearInProgress', '正在取消并等待扫描退出，然后清理数据，请勿重复提交。')} />}
         {clearError && <Alert className="mt-3" type="error" showIcon message={clearError} />}
         <Form form={clearForm} layout="vertical" className="mt-4">
