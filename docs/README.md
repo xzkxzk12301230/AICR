@@ -27,7 +27,7 @@
 
 | 日期 | 文件 | 主题 |
 |---|---|---|
-| 2026-10-13 | [HARDENING_20261013.md](changes/HARDENING_20261013.md) | 提示词注入防护、可执行验证、覆盖面、成本、CI/CD、平台安全与工程化 |
+| 2026-10-13 | [HARDENING_20261013.md](changes/HARDENING_20261013.md) | 提示词注入防护、评测与 CI、覆盖面、成本、CI/CD 与修复闭环、平台安全、工程化 |
 | 2026-10-13 | [FP_REDUCTION_AND_RECALL_20261013.md](changes/FP_REDUCTION_AND_RECALL_20261013.md) | 降低误报与提高检出率 |
 | 2026-09-17 | [PROMPT_AUTH_LOGIN_LIMIT_FIX_20260917.md](changes/PROMPT_AUTH_LOGIN_LIMIT_FIX_20260917.md) | 提示词全局权限与登录限流 |
 | 2026-09-17 | [REGISTRATION_REPOSITORY_SSRF_FIX_20260917.md](changes/REGISTRATION_REPOSITORY_SSRF_FIX_20260917.md) | 注册审批与 Git 仓库 SSRF |
