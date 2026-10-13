@@ -24,11 +24,23 @@ func (h *Handler) DownloadScanSARIF(c *gin.Context) {
 	c.JSON(http.StatusOK, buildSARIFReport(task, benchmarkReportableFindings(task.Findings2)))
 }
 
+// CICDDownloadScanSARIF serves SARIF to CI with the same token and project
+// checks as the other CI/CD endpoints (the middleware only requires a token
+// header to be present).
 func (h *Handler) CICDDownloadScanSARIF(c *gin.Context) {
+	user, err := h.validateAPIToken(c.GetString("api_token"), "finding:read", "scan:read")
+	if err != nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
+		return
+	}
 	id := c.Param("id")
 	var task models.ScanTask
 	if err := h.DB.Preload("Project").Preload("Findings2").First(&task, "id = ?", id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if !h.canUserAccessProject(user, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
 	c.Header("Content-Disposition", "attachment; filename=aicr-"+safeShortID(id)+".sarif")
