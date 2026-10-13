@@ -40,24 +40,24 @@ func TestFunctionSourceSurvivesRegexWithQuotes(t *testing.T) {
 func TestRubyMethodBoundaries(t *testing.T) {
 	code := strings.Join([]string{
 		"class OrdersController < ApplicationController", // 1
-		"  def show",                                     // 2
-		"    @order = Order.find(params[:id])",           // 3
-		"    return head(:not_found) if @order.nil?",     // 4
+		"  def show",                                              // 2
+		"    @order = Order.find(params[:id])",                    // 3
+		"    return head(:not_found) if @order.nil?",              // 4
 		"    status = if @order.paid? then :ok else :pending end", // 5
-		"    @order.items.each do |item|",                // 6
-		"      log(item) # end of item",                  // 7
-		"    end",                                        // 8
-		"    render json: @order",                        // 9
-		"  end",                                          // 10
-		"",                                               // 11
-		"  def total = @order.total",                     // 12
-		"",                                               // 13
-		"  def destroy",                                  // 14
-		"    case params[:mode]",                         // 15
-		"    when 'soft' then @order.archive",            // 16
-		"    end",                                        // 17
-		"  end",                                          // 18
-		"end",                                            // 19
+		"    @order.items.each do |item|",                         // 6
+		"      log(item) # end of item",                           // 7
+		"    end",                                                 // 8
+		"    render json: @order",                                 // 9
+		"  end",                                                   // 10
+		"",                                                        // 11
+		"  def total = @order.total",                              // 12
+		"",                                                        // 13
+		"  def destroy",                                           // 14
+		"    case params[:mode]",                                  // 15
+		"    when 'soft' then @order.archive",                     // 16
+		"    end",                                                 // 17
+		"  end",                                                   // 18
+		"end",                                                     // 19
 	}, "\n")
 	cases := []struct{ line, start, end int }{{7, 2, 10}, {9, 2, 10}, {12, 12, 12}, {16, 14, 18}}
 	for _, c := range cases {
