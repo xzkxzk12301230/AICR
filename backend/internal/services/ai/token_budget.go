@@ -315,6 +315,9 @@ var llmTransientRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 
 
 // Gateways can return 403 for temporary routing/policy failures as well as
 // authorization failures. The operator explicitly opts to retry these codes.
+// 502/503/504 come from the gateway itself (an upstream restart or outage);
+// on 2026-10-12 a 2.6 minute 502 window failed every unit whose short 2/5/10s
+// retries all fell inside it, so they share this outage-length backoff.
 var llmGatewayRetryDelays = []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
 
 var llmHTTPStatusPattern = regexp.MustCompile(`(?i)(?:LLM error|Claude error|Gemini error|API 错误|HTTP(?: error| status)?)\s+([0-9]{3})(?:[^0-9]|$)`)
@@ -325,11 +328,18 @@ func IsRetryableGatewayError(err error) bool {
 	}
 	// Use the first (outer) status, not an upstream status quoted in its body.
 	match := llmHTTPStatusPattern.FindStringSubmatch(err.Error())
-	return len(match) > 1 && (match[1] == "403" || match[1] == "500")
+	if len(match) < 2 {
+		return false
+	}
+	switch match[1] {
+	case "403", "500", "502", "503", "504":
+		return true
+	}
+	return false
 }
 
 // ChatWithTransientRetry retries only transport/provider failures that are
-// expected to be short-lived, including gateway 403/500. Validation, HTTP 401, context overflow,
+// expected to be short-lived, including gateway 403/500/502/503/504. Validation, HTTP 401, context overflow,
 // and caller cancellation errors are returned immediately.
 func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []Message) (string, error) {
 	if adapter == nil {

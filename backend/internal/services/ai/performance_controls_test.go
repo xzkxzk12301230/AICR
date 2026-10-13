@@ -292,9 +292,9 @@ func TestConcurrencyLimitedAdapterBoundsQueueWait(t *testing.T) {
 }
 
 func TestTransientRetryPropagatesAttemptMetadata(t *testing.T) {
-	oldDelays := llmTransientRetryDelays
-	llmTransientRetryDelays = []time.Duration{time.Millisecond}
-	defer func() { llmTransientRetryDelays = oldDelays }()
+	oldDelays, oldGatewayDelays := llmTransientRetryDelays, llmGatewayRetryDelays
+	llmTransientRetryDelays, llmGatewayRetryDelays = []time.Duration{time.Millisecond}, []time.Duration{time.Millisecond}
+	defer func() { llmTransientRetryDelays, llmGatewayRetryDelays = oldDelays, oldGatewayDelays }()
 	adapter := &retryMetadataTestAdapter{}
 	if _, err := ChatWithTransientRetry(context.Background(), adapter, nil); err != nil {
 		t.Fatal(err)

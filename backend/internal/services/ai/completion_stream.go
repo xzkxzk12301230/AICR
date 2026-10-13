@@ -45,6 +45,17 @@ func (u *completionUsage) reasoningTokens() (int, bool) {
 type completionMessage struct {
 	Content          string `json:"content"`
 	ReasoningContent string `json:"reasoning_content"`
+	// Some SEC routes stream thinking as "reasoning". It is counted for budget
+	// telemetry only, never returned as content; a non-string value is ignored.
+	Reasoning json.RawMessage `json:"reasoning"`
+}
+
+func (m completionMessage) reasoningText() string {
+	var alternate string
+	if len(m.Reasoning) > 0 && json.Unmarshal(m.Reasoning, &alternate) == nil {
+		return m.ReasoningContent + alternate
+	}
+	return m.ReasoningContent
 }
 
 // Only fixed protocol keys and JSON types enter telemetry. Unknown field names
@@ -222,8 +233,8 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 				finish = choice.FinishReason
 			}
 			contentChars += utf8.RuneCountInString(delta.Content)
-			reasoningChars += utf8.RuneCountInString(delta.ReasoningContent)
-			reasoningEstimate += EstimateTextTokens(delta.ReasoningContent)
+			reasoningChars += utf8.RuneCountInString(delta.reasoningText())
+			reasoningEstimate += EstimateTextTokens(delta.reasoningText())
 			if result.Len()+len(delta.Content) > 32<<20 {
 				return false, fmt.Errorf("LLM SSE 正文超过安全接收上限")
 			}

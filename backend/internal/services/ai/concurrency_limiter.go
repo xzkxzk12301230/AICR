@@ -420,6 +420,14 @@ func (l *sharedLLMLimiter) release(taskID string) {
 	l.releaseWithOutcome(taskID, nil, 0)
 }
 
+// A reasoning model that spends its whole output budget thinking still
+// completed the exchange normally (finish_reason=length). That is a budget
+// outcome handled by completion recovery, not provider ill health; letting it
+// reset the success streak kept concurrency at 1-2 for an hour after an outage.
+func completedWithoutProviderFault(err error) bool {
+	return errors.Is(err, errEmptyCompletionTruncated)
+}
+
 func limiterPressureError(err error) bool {
 	var queueErr *llmQueueTimeoutError
 	if errors.As(err, &queueErr) {
@@ -478,13 +486,13 @@ func (l *sharedLLMLimiter) releaseWithOutcome(taskID string, requestErr error, e
 		l.effectiveLimit = max(1, l.effectiveLimit/2)
 		l.successStreak = 0
 		l.pressureUntil = now.Add(10 * time.Second)
-	} else if requestErr == nil && elapsed > 0 && now.After(l.pressureUntil) && l.effectiveLimit < l.globalLimit {
+	} else if healthy := requestErr == nil || completedWithoutProviderFault(requestErr); healthy && elapsed > 0 && now.After(l.pressureUntil) && l.effectiveLimit < l.globalLimit {
 		l.successStreak++
 		if l.successStreak >= 6 {
 			l.effectiveLimit++
 			l.successStreak = 0
 		}
-	} else if requestErr != nil {
+	} else if !healthy {
 		l.successStreak = 0
 	}
 	if previousLimit != l.effectiveLimit {

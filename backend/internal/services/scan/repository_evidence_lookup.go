@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -563,15 +564,24 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			if request.Symbol != "" {
 				result.Feedback = appendUniqueString(result.Feedback, "未解析到请求的精确声明/配置项："+request.Symbol+"。请依据实际源码标识符继续检索；名称未命中不能证明防护存在或不存在。")
-				if path != "" && request.Line > 0 {
+				if path != "" {
 					if _, ok := r.allowed[path]; ok {
 						s := r.source(path)
 						lines := strings.Split(s.code, "\n")
 						if s.reason == "" && len(lines) > 0 {
-							focus := request.Line
-							if focus <= len(lines) {
+							if focus := request.Line; focus > 0 && focus <= len(lines) {
 								start, end := max(0, focus-25), min(len(lines), focus+60)
 								add(ai.RepositorySourceReference{Kind: "unresolved_symbol_context", FilePath: path, Line: start + 1, EndLine: end, Code: strings.Join(lines[start:end], "\n"), Applicability: "requested location context only; the requested symbol remains unresolved; omitted branches and runtime binding are unknown"})
+							} else if request.Line <= 0 && (!evidenceIdentifierSymbol(request.Symbol) || r.index.sources[path] == nil) {
+								// Models often describe what they want ("Admin schema",
+								// "actions.js full file") instead of naming a declaration,
+								// and the JavaScript resolver is heuristic. The selected file
+								// itself was requested: deliver it (paged like any long
+								// source) rather than nothing, which ended 25 idurar chain
+								// jobs as no_new_chain_source on 2026-10-12. An identifier
+								// the Java/PHP index does not declare here stays unanswered.
+								add(ai.RepositorySourceReference{Kind: "unresolved_symbol_context", FilePath: path, Line: 1, EndLine: len(lines), Code: s.code, Applicability: "complete requested file; the requested symbol label did not resolve to a declaration and remains unresolved; read the actual declarations and calls"})
+								result.Feedback = appendUniqueString(result.Feedback, "所请求的 symbol 不是可解析的声明名，已提供所请求文件 "+path+" 的原始源码；请直接阅读其中的实际声明，symbol 只填写真实标识符。")
 							}
 						}
 					}
@@ -586,6 +596,15 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 	}
 	return result
 }
+
+var evidenceIdentifierPattern = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|#|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$`)
+
+// A declaration-shaped label (UserService#find, App\Models\User), as opposed
+// to a description such as "Admin schema" or "read/update".
+func evidenceIdentifierSymbol(symbol string) bool {
+	return evidenceIdentifierPattern.MatchString(strings.TrimSpace(symbol))
+}
+
 func evidenceKindMatches(kind, refKind string) bool {
 	switch kind {
 	case "service_callee", "source":

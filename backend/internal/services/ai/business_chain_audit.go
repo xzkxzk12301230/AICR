@@ -88,6 +88,10 @@ type BusinessChainResult struct {
 	RemainingRequests         []EvidenceRequest           `json:"remaining_evidence_requests,omitempty"`
 	AdditionalContextRequests []EvidenceRequest           `json:"additional_context_requests,omitempty"`
 	LookupReviews             []BusinessChainLookupReview `json:"source_lookup_reviews,omitempty"`
+	// Why a job with leftover requests still counts as completed; empty for
+	// an ordinary completion. Deferred requests stay visible as diagnostics.
+	CompletionBasis  string            `json:"completion_basis,omitempty"`
+	DeferredRequests []EvidenceRequest `json:"deferred_evidence_requests,omitempty"`
 }
 
 // Source availability is host telemetry, never an audit conclusion. Hashes and
@@ -396,11 +400,21 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result.RemainingRequests = append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
 		result.AdditionalContextRequests = append([]EvidenceRequest(nil), decision.AdditionalContextRequests...)
 		unknown := businessChainHasUnknown(decision.Checks)
-		if !unknown && len(decision.Requests) == 0 && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) && len(result.Gaps) == 0 {
+		sourceClosed := !unknown && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) && len(result.Gaps) == 0
+		if sourceClosed && len(decision.Requests) == 0 {
 			result.Status = "completed"
 			return result
 		}
+		// Every check is decided from exact source and a source-backed candidate
+		// was retained: what the model still asks for is proof for verifying that
+		// candidate, which Analyzer/Confirmer re-derive independently. Only used
+		// once the audit cannot progress further; never for an unknown check.
+		candidateDeferred := sourceClosed && businessChainHasCandidate(decision.Checks) && len(decision.Findings) > 0
 		if round == businessChainMaxRounds-1 || result.Calls >= businessChainMaxCalls {
+			if candidateDeferred {
+				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
+				return result
+			}
 			gap := "chain_round_limit"
 			if result.Calls >= businessChainMaxCalls {
 				gap = "chain_request_budget"
@@ -461,6 +475,17 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result.RecoverySteps[len(result.RecoverySteps)-1].SentReferences = len(packed.References)
 		result.RecoverySteps[len(result.RecoverySteps)-1].InputGaps = append([]string(nil), packed.Gaps...)
 		if len(lookup.References) == 0 && !feedbackRepair && !reconcile && !restored {
+			if candidateDeferred {
+				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
+				return result
+			}
+			// After the final reconciliation the model re-requested only source
+			// that the current packet already contains in full. Nothing is
+			// missing, so the decided checks are closed.
+			if sourceClosed && reconcileUsed && lookup.Complete && len(lookup.Missing) == 0 && len(lookup.Continuations) == 0 && len(lookup.RequestedReferences) > 0 && businessChainSourceView(packet.References).containsAll(lookup.RequestedReferences) {
+				completeBusinessChainWithDeferredRequests(&result, "requested_source_already_supplied")
+				return result
+			}
 			result.Gaps = append(result.Gaps, lookup.Missing...)
 			result.Gaps = append(result.Gaps, "no_new_chain_source")
 			return result
@@ -492,6 +517,22 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	}
 	result.Gaps = append(result.Gaps, "chain_round_limit")
 	return result
+}
+
+func businessChainHasCandidate(checks []BusinessChainCheck) bool {
+	for _, check := range checks {
+		if check.Status == "candidate" {
+			return true
+		}
+	}
+	return false
+}
+
+func completeBusinessChainWithDeferredRequests(result *BusinessChainResult, basis string) {
+	result.Status = "completed"
+	result.CompletionBasis = basis
+	result.DeferredRequests = result.RemainingRequests
+	result.RemainingRequests = nil
 }
 
 func businessChainHasUnknown(checks []BusinessChainCheck) bool {
@@ -545,6 +586,15 @@ func businessChainSourceView(refs []RepositorySourceReference) businessChainSour
 		}
 	}
 	return view
+}
+
+func (view businessChainSourceLines) containsAll(refs []RepositorySourceReference) bool {
+	for _, ref := range refs {
+		if ref.Truncated || !view.contains(ref) {
+			return false
+		}
+	}
+	return true
 }
 
 func (view businessChainSourceLines) contains(ref RepositorySourceReference) bool {
