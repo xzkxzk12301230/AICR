@@ -165,15 +165,6 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		task.ID, evidencePolicy.AutoRejectUnproven, evidencePolicy.SourceScopeComplete,
 		autoRejectEligible, len(candidates), len(evidencePolicy.UncoveredSourceFiles))
 	candidates = applyFindingEvidenceContractWithPolicy(candidates, evidencePolicy)
-	blockedEvidence := 0
-	for _, candidate := range candidates {
-		if normalizeAgentVerificationStatus(candidate.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(candidate) {
-			blockedEvidence++
-		}
-	}
-	if blockedEvidence > 0 {
-		recordScanWarning(db, task, fmt.Sprintf("%d 个候选的自动补证尚未完成：%s。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。", blockedEvidence, automatedEvidenceGapSummary(candidates)))
-	}
 	recordAgentFindingSetCheckpoint(db, task, "verification", "final_evidence_contract", candidates)
 	var err error
 	if scanLLMExecutionMode(task) != "stability" {
@@ -215,12 +206,29 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		return nil, err
 	}
 	candidates = restoreToolFindingPresentations(candidates)
+	recordUnfinishedEvidenceWarning(db, task, candidates)
 	recordAgentFindingSetCheckpoint(db, task, "verification", "pre_persistence", candidates)
 	candidates, err = generateScanFindingRepairs(db, task, candidates)
 	if err != nil {
 		return nil, err
 	}
 	return saveFinalFindings(db, task, candidates)
+}
+
+// Count unfinished automated evidence on the set that is actually saved. The
+// exact verdict cache, review knowledge and suppression rules run after the
+// evidence contract and can close a candidate; on 2026-10-13 a Java scan
+// warned about 3 unfinished candidates that were all closed before saving.
+func recordUnfinishedEvidenceWarning(db *gorm.DB, task *models.ScanTask, candidates []models.Finding) {
+	blockedEvidence := 0
+	for _, candidate := range candidates {
+		if normalizeAgentVerificationStatus(candidate.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(candidate) {
+			blockedEvidence++
+		}
+	}
+	if blockedEvidence > 0 {
+		recordScanWarning(db, task, fmt.Sprintf("%d 个候选的自动补证尚未完成：%s。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。", blockedEvidence, automatedEvidenceGapSummary(candidates)))
+	}
 }
 
 func filterFindingsBySelectedDimensions(task *models.ScanTask, findings []models.Finding) []models.Finding {
