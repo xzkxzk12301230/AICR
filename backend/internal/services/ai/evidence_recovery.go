@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -285,6 +286,53 @@ func recoveryRequests(f FindingInput, d findingVerificationDecision) []EvidenceR
 	return out
 }
 
+// EvidenceStopSourceNotInScan is a host-verified recovery stop: the remaining
+// requests name files of a language the scanned module does not contain.
+const EvidenceStopSourceNotInScan = "source_not_in_scan"
+
+// sourceNotInScanOnly returns the requested files when every request of the
+// round, and every lookup miss, is a host-verified source_not_in_scan path.
+func sourceNotInScanOnly(requests []EvidenceRequest, missing []string) ([]string, bool) {
+	clean := func(value string) string {
+		return strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")), "./")
+	}
+	absent := map[string]bool{}
+	for _, gap := range missing {
+		if file, ok := strings.CutPrefix(gap, "source_not_in_scan:"); ok && strings.TrimSpace(file) != "" {
+			absent[clean(file)] = true
+		}
+	}
+	if len(absent) == 0 || len(requests) == 0 {
+		return nil, false
+	}
+	for _, gap := range missing {
+		kind, file, _ := strings.Cut(gap, ":")
+		if (kind != "source_not_in_scan" && kind != "outside_scan_selection") || !absent[clean(file)] {
+			return nil, false
+		}
+	}
+	var files []string
+	for _, request := range requests {
+		file := clean(request.FilePath)
+		if strings.TrimSpace(request.FilePath) == "" || !absent[file] {
+			return nil, false
+		}
+		if !containsChainString(files, file) {
+			files = append(files, file)
+		}
+	}
+	return files, true
+}
+
+func appendUniqueRecoveryGap(gaps []string, gap string) []string {
+	for _, existing := range gaps {
+		if existing == gap {
+			return gaps
+		}
+	}
+	return append(gaps, gap)
+}
+
 // A later verification stage must not keep an operational failure recorded by
 // an earlier attempt as if the current attempt had failed too. The current
 // trace below will add a fresh closure marker if it really remains blocked.
@@ -487,6 +535,21 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 			}
 		}
 		if len(refs) == 0 && !fieldRepair && !feedbackRepair && !reconcile {
+			if absent, ok := sourceNotInScanOnly(requests, result.Missing); ok {
+				// Every remaining request names source the scanned upload does
+				// not contain (the host checked the module has no such files).
+				// Rerunning cannot close this; it needs that source added, so it
+				// is neither an execution failure nor evidence of safety.
+				step.Outcome = EvidenceStopSourceNotInScan
+				trace.Steps = append(trace.Steps, step)
+				trace.StopReason = step.Outcome
+				trace.Blocked = false
+				for _, file := range absent {
+					d.MissingEvidence = appendUniqueRecoveryGap(d.MissingEvidence, "source_not_in_scan:"+file)
+				}
+				d.VerificationStatus = "needs_review"
+				break
+			}
 			step.Outcome = "no_new_evidence"
 			trace.Steps = append(trace.Steps, step)
 			trace.StopReason = step.Outcome

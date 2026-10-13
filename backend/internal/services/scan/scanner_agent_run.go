@@ -555,16 +555,9 @@ func recordAgentWorkProgress(db *gorm.DB, task *models.ScanTask, progress ai.Age
 		}
 		recordAgentCheckpoint(db, task.ID, "scanner", "Scan Agent", "scanner_batch", len(progress.InputFingerprints), state)
 	}
-	eventType := string(progress.Agent) + "_progress"
-	agentName := string(progress.Agent) + " Agent"
-	toolName := "llm_" + string(progress.Agent)
-	switch progress.Agent {
-	case ai.AgentScanner:
-		eventType, agentName, toolName = "scanner_batch", "Scan Agent", "llm_source_batch"
-	case ai.AgentAnalyzer:
-		agentName, toolName = "Analyzer Agent", "llm_candidate_analysis"
-	case ai.AgentConfirmer:
-		agentName, toolName = "Confirmer Agent", "llm_independent_confirmation"
+	eventType, agentName, toolName := agentProgressEventIdentity(progress)
+	if perspectiveProgress(progress) {
+		metadata["pass"] = "perspective"
 	}
 	recordAgentEvent(
 		db, task.ID, eventType, string(progress.Agent), agentName, "analysis", toolName,
@@ -596,6 +589,9 @@ func agentWorkProgressMessage(progress ai.AgentProgress) string {
 	active := fmt.Sprintf("，活跃工作线程 %d，模型执行中 %d，排队 %d", progress.ActiveUnits, progress.ProviderActive, progress.ProviderQueued)
 	switch progress.Agent {
 	case ai.AgentScanner:
+		if perspectiveProgress(progress) {
+			return fmt.Sprintf("LLM 专项视角补扫：已完成 %d/%s 个请求%s%s%s", processed, total, failures, active, unit)
+		}
 		return fmt.Sprintf("LLM 源码扫描：已处理 %d/%s 个源码分片%s%s%s，累计候选 %d", processed, total, failures, active, unit, progress.FindingsTotal)
 	case ai.AgentAnalyzer:
 		return fmt.Sprintf("LLM 候选分析：已分析 %d/%s 个候选%s%s%s，已形成判定 %d", processed, total, failures, active, unit, progress.FindingsTotal)
@@ -604,6 +600,31 @@ func agentWorkProgressMessage(progress ai.AgentProgress) string {
 	default:
 		return firstNonEmpty(strings.TrimSpace(progress.Message), string(progress.Agent)+" progress "+progress.Status)
 	}
+}
+
+func agentProgressEventIdentity(progress ai.AgentProgress) (eventType, agentName, toolName string) {
+	eventType = string(progress.Agent) + "_progress"
+	agentName = string(progress.Agent) + " Agent"
+	toolName = "llm_" + string(progress.Agent)
+	switch progress.Agent {
+	case ai.AgentScanner:
+		if perspectiveProgress(progress) {
+			// The perspective re-audit runs after the source chunks with its own
+			// request count; sharing scanner_batch replaced 232/232 source
+			// chunks with x/64 requests on the progress page until completion.
+			return "scanner_perspective", "Scan Agent", "llm_perspective_pass"
+		}
+		return "scanner_batch", "Scan Agent", "llm_source_batch"
+	case ai.AgentAnalyzer:
+		agentName, toolName = "Analyzer Agent", "llm_candidate_analysis"
+	case ai.AgentConfirmer:
+		agentName, toolName = "Confirmer Agent", "llm_independent_confirmation"
+	}
+	return eventType, agentName, toolName
+}
+
+func perspectiveProgress(progress ai.AgentProgress) bool {
+	return progress.Agent == ai.AgentScanner && strings.HasPrefix(progress.UnitID, ai.PerspectiveUnitPrefix)
 }
 
 func restoreScannerBatchCheckpoints(db *gorm.DB, taskID string) (map[string]bool, []ai.FindingInput) {

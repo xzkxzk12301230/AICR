@@ -10,6 +10,11 @@ import (
 	"sync"
 )
 
+// PerspectiveUnitPrefix marks progress of the category-perspective re-audit.
+// It reports through the Scanner agent but has its own request count, so the
+// host must not show it as source-chunk progress.
+const PerspectiveUnitPrefix = "perspective/"
+
 // Perspective passes re-audit high-value inputs with category-specific
 // prompts. The scan service decides deterministically which inputs deserve
 // them (entry slices, sources whose sink model matched a category) and puts
@@ -321,7 +326,7 @@ func (a *ScannerAgent) executeWithPerspectives(ctx context.Context, input AgentI
 				// Only completed units are checkpointed (with their findings) so a
 				// resumed scan neither repeats nor loses them.
 				emitAgentProgress(input, AgentProgress{
-					Agent: AgentScanner, UnitID: fmt.Sprintf("perspective/%s/%d/%03d", pending[index].perspective.ID, pending[index].sample+1, index+1),
+					Agent: AgentScanner, UnitID: fmt.Sprintf(PerspectiveUnitPrefix+"%s/%d/%03d", pending[index].perspective.ID, pending[index].sample+1, index+1),
 					UnitIndex: index + 1, UnitTotal: len(pending), Status: status,
 					InputFingerprints: []string{pending[index].fingerprint}, Findings: append([]FindingInput(nil), result.findings...),
 					PlannedInputs: len(pending), CompletedInputs: completed, FailedInputs: failed, Message: message,

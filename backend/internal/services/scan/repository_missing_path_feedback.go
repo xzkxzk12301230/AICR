@@ -99,6 +99,39 @@ func (r *repositoryEvidenceResolver) nearestSelectedPaths(requested, symbol stri
 	return result
 }
 
+// sourceTreeAbsent reports a requested file whose language has no source at
+// all under the deepest directory of the selection that contains the request
+// (for example a module uploaded with its JSP and web.xml but without any
+// .java files). An invented name in a module that does contain that language
+// is not absent; it stays an ordinary outside_scan_selection miss.
+func (r *repositoryEvidenceResolver) sourceTreeAbsent(requested string) bool {
+	requested = normalizeRelativePath(requested)
+	ext := strings.ToLower(path.Ext(requested))
+	if requested == "" || ext == "" || strings.Contains(requested, "..") {
+		return false
+	}
+	if _, selected := r.allowed[requested]; selected {
+		return false
+	}
+	for dir := path.Dir(requested); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
+		prefix := dir + "/"
+		containsSelection, containsLanguage := false, false
+		for p := range r.allowed {
+			if strings.HasPrefix(p, prefix) {
+				containsSelection = true
+				if strings.ToLower(path.Ext(p)) == ext {
+					containsLanguage = true
+					break
+				}
+			}
+		}
+		if containsSelection {
+			return !containsLanguage
+		}
+	}
+	return false // no part of the path is in the selection: likely an invented root
+}
+
 func pathDirComponents(p string) []string {
 	dir := path.Dir(p)
 	if dir == "." || dir == "/" || dir == "" {

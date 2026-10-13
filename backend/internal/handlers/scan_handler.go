@@ -231,11 +231,14 @@ func loadScanProgressMilestones(db *gorm.DB, task *models.ScanTask) {
 		Order("sequence ASC, created_at ASC").Limit(50).Find(&lifecycle).Error == nil {
 		appendUnique(lifecycle)
 	}
-	for agent, eventType := range map[string]string{
-		"scanner": "scanner_batch", "analyzer": "analyzer_progress", "confirmer": "confirmer_progress",
+	// Each LLM stage keeps its own latest counters; the perspective re-audit
+	// and business chains report separately from the source chunks.
+	for _, milestone := range [][2]string{
+		{"scanner", "scanner_batch"}, {"scanner", "scanner_perspective"}, {"business_chain", "business_chain_audit"},
+		{"analyzer", "analyzer_progress"}, {"confirmer", "confirmer_progress"},
 	} {
 		var event models.AgentEvent
-		if db.Where("task_id = ? AND agent_id = ? AND event_type = ?", task.ID, agent, eventType).
+		if db.Where("task_id = ? AND agent_id = ? AND event_type = ?", task.ID, milestone[0], milestone[1]).
 			Order("sequence DESC, created_at DESC").First(&event).Error == nil {
 			appendUnique([]models.AgentEvent{event})
 		}

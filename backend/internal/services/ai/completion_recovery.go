@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v3-final-attempt"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v5-stage-learned-start-10pct"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -158,6 +158,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	initialOutput := output
 	ceiling := min(32768, budget.ContextWindow-budget.SafetyMargin-EstimateMessageTokens(messages))
 	scope := completionRecoveryScope(ctx, adapter, budget)
+	stageScope := completionStageScope(ctx, adapter, budget)
+	if learned := learnedStageStartBudget(stageScope, output, ceiling); learned > output {
+		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=stage_budget_learned output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, learned)
+		output = learned
+	}
 	highest := rememberedCompletionRecovery(scope)
 	if inherited := min(highest, ceiling); inherited > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=budget_inherited output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, inherited)
@@ -179,9 +184,13 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			// A changed route may now reject an earlier accepted output budget.
 			// Retry once at this caller's original budget without deleting source.
 			forgetCompletionRecovery(scope)
+			rejectStageBudget(stageScope, output)
 			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=inherited_budget_rejected output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, initialOutput)
 			output, ceiling = initialOutput, min(ceiling, initialOutput)
 			continue
+		}
+		if attempt == 0 && err == nil {
+			recordStageFirstAttempt(stageScope, output, truncated)
 		}
 		if err == nil && (truncated || output > budget.MaxOutput) {
 			// Remember an accepted numeric budget, never a model failure or verdict.

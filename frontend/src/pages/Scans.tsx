@@ -483,7 +483,7 @@ export default function Scans() {
         return `正在采样（新完成 ${stage.throughputCompleted}）`
       }
       const speed = stage.throughputPerMinute
-      const unit = stage.key === 'scanner' ? '分片/分钟' : stage.key === 'business_chain' ? '链路/分钟' : '候选/分钟'
+      const unit = stage.key === 'scanner' ? '分片/分钟' : stage.key === 'perspective' ? '请求/分钟' : stage.key === 'business_chain' ? '链路/分钟' : '候选/分钟'
       return `${speed >= 10 ? Math.round(speed) : speed.toFixed(1)} ${unit}`
     }
     const scanned = Number(scan?.scanned_files || 0)
@@ -995,11 +995,16 @@ export default function Scans() {
                     <span className="scan-detail-panel-count">最近更新：{llmLastActivityText(detailModal)}</span>
                   </div>
                   <Row gutter={[12, 12]}>
-                    {(['scanner', 'business_chain', 'analyzer', 'confirmer'] as const).filter((key) => key !== 'business_chain' || llm.stages.business_chain.planned > 0).map((key) => {
+                    {(() => {
+                      // Optional passes only get a card when they have planned work.
+                      const visible = (['scanner', 'perspective', 'business_chain', 'analyzer', 'confirmer'] as const)
+                        .filter((key) => (key !== 'business_chain' && key !== 'perspective') || llm.stages[key].planned > 0)
+                      const span = Math.floor(24 / Math.min(visible.length, 4))
+                      return visible.map((key) => {
                       const stage = llm.stages[key]
                       const totalText = stage.totalDynamic ? '动态规划中' : String(stage.planned || 0)
                       return (
-                        <Col xs={24} md={llm.stages.business_chain.planned > 0 ? 6 : 8} key={key}>
+                        <Col xs={24} md={span} key={key}>
                           <div className="scan-detail-metric-card" style={{ display: 'block' }}>
                             <div className="text-sm font-medium text-gray-700">{stage.label}</div>
                             <div className="mt-2 text-xl font-semibold text-gray-900">{stage.processed} / {totalText}</div>
@@ -1020,7 +1025,8 @@ export default function Scans() {
                           </div>
                         </Col>
                       )
-                    })}
+                      })
+                    })()}
                   </Row>
                 </section>
               )

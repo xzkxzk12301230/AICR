@@ -18,7 +18,7 @@ const PHASE_PROGRESS: Record<string, number> = {
 }
 
 export type ScanProgressStatus = 'active' | 'exception' | 'success' | 'normal'
-export type LLMStageKey = 'scanner' | 'business_chain' | 'analyzer' | 'confirmer'
+export type LLMStageKey = 'scanner' | 'perspective' | 'business_chain' | 'analyzer' | 'confirmer'
 
 export interface LLMStageProgress {
   key: LLMStageKey
@@ -58,6 +58,7 @@ export interface LLMProgressSnapshot {
 
 const STAGE_LABELS: Record<LLMStageKey, string> = {
   scanner: 'LLM 源码扫描',
+  perspective: 'LLM 专项视角补扫',
   business_chain: 'LLM 独立业务链审计',
   analyzer: 'LLM 候选分析',
   confirmer: 'LLM 独立复核',
@@ -96,10 +97,20 @@ function taskEvents(task: any): any[] {
   })
 }
 
+// The perspective re-audit reports through the Scanner agent after the source
+// chunks, with its own request count. Older backends tagged it scanner_batch;
+// its unit IDs still identify it, so x/64 requests never replace 232/232 chunks.
+function perspectiveEvent(event: any, eventType: string): boolean {
+  if (eventType === 'scanner_perspective') return true
+  const metadata = eventMetadata(event)
+  return metadata.pass === 'perspective' || String(metadata.unit_id || '').startsWith('perspective/')
+}
+
 function eventAgent(event: any): LLMStageKey | '' {
   const agent = String(event?.agent_id || event?.agent || '').trim().toLowerCase()
-  if (agent === 'scanner' || agent === 'business_chain' || agent === 'analyzer' || agent === 'confirmer') return agent
   const eventType = String(event?.event_type || event?.event || event?.type || '').trim().toLowerCase()
+  if ((agent === 'scanner' || eventType.startsWith('scanner_')) && perspectiveEvent(event, eventType)) return 'perspective'
+  if (agent === 'scanner' || agent === 'business_chain' || agent === 'analyzer' || agent === 'confirmer') return agent
   if (eventType.startsWith('scanner_')) return 'scanner'
   if (eventType === 'business_chain_audit') return 'business_chain'
   if (eventType.startsWith('analyzer_')) return 'analyzer'
@@ -140,6 +151,7 @@ function emptyStage(key: LLMStageKey): LLMStageProgress {
 export function scanLLMProgress(task: any): LLMProgressSnapshot {
   const stages: Record<LLMStageKey, LLMStageProgress> = {
     scanner: emptyStage('scanner'),
+    perspective: emptyStage('perspective'),
     business_chain: emptyStage('business_chain'),
     analyzer: emptyStage('analyzer'),
     confirmer: emptyStage('confirmer'),
@@ -147,6 +159,7 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
   const events = taskEvents(task)
   const progressSamples: Record<LLMStageKey, Array<{ processed: number; at: number }>> = {
     scanner: [],
+    perspective: [],
     business_chain: [],
     analyzer: [],
     confirmer: [],
@@ -195,7 +208,14 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
     if (at > 0) progressSamples[key].push({ processed: stage.processed, at })
   })
 
-  ;(Object.keys(stages) as LLMStageKey[]).forEach((key) => {
+  // No agent_complete is emitted for the perspective pass itself: it is done
+  // once every planned request reported, or when the Scanner agent completed.
+  const perspective = stages.perspective
+  if (perspective.planned > 0 && (perspective.processed >= perspective.planned || stages.scanner.stageCompleted)) {
+    perspective.stageCompleted = true
+  }
+
+  (Object.keys(stages) as LLMStageKey[]).forEach((key) => {
     const stage = stages[key]
     if (stage.stageCompleted) {
       stage.percent = 100
@@ -230,13 +250,13 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
   })
 
   let current: LLMStageProgress | undefined
-  ;(['scanner', 'business_chain', 'analyzer', 'confirmer'] as LLMStageKey[]).forEach((key) => {
+  ;(['scanner', 'perspective', 'business_chain', 'analyzer', 'confirmer'] as LLMStageKey[]).forEach((key) => {
     const stage = stages[key]
     if (!stage.lastActivityAt || stage.stageCompleted) return
     if (!current || new Date(stage.lastActivityAt).getTime() >= new Date(current.lastActivityAt || 0).getTime()) current = stage
   })
   if (!current) {
-    current = (['confirmer', 'analyzer', 'business_chain', 'scanner'] as LLMStageKey[]).map((key) => stages[key]).find((stage) => !!stage.lastActivityAt)
+    current = (['confirmer', 'analyzer', 'business_chain', 'perspective', 'scanner'] as LLMStageKey[]).map((key) => stages[key]).find((stage) => !!stage.lastActivityAt)
   }
 
   let overallPercent: number | undefined
@@ -248,8 +268,11 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
     if (!scanner.stageCompleted) {
       // New audits are part of discovery but have a distinct denominator.
       // Old tasks without chain work retain the existing weighting.
+      const sourceShare = perspective.planned > 0
+        ? scanner.percent * 0.08 + perspective.percent * 0.02
+        : scanner.percent * 0.10
       overallPercent = chain.planned > 0
-        ? 42 + Math.round(scanner.percent * 0.10 + chain.percent * 0.08)
+        ? 42 + Math.round(sourceShare + chain.percent * 0.08)
         : 42 + Math.round(scanner.percent * 0.18)
     } else if (chain.planned > 0 && !chain.stageCompleted) {
       overallPercent = 52 + Math.round(chain.percent * 0.08)

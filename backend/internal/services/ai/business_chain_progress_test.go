@@ -140,7 +140,7 @@ func TestBusinessChainRoundBudgetKeepsFinalRetrievalTargets(t *testing.T) {
 		return chainProgressReply(id, "unknown", EvidenceRequest{Kind: "source", FilePath: fmt.Sprintf("layer%d.java", adapter.calls), Line: 1})
 	}
 	result := RunBusinessChainAudits(context.Background(), adapter, input)[0]
-	if adapter.calls != businessChainMaxRounds || lookups != businessChainMaxRounds-1 || result.Status == "completed" || !containsChainString(result.Gaps, "chain_round_limit") || len(result.RemainingRequests) != 1 || result.RemainingRequests[0].FilePath != "layer6.java" {
+	if adapter.calls != businessChainMaxRounds || lookups != businessChainMaxRounds-1 || result.Status == "completed" || !containsChainString(result.Gaps, "chain_round_limit") || len(result.RemainingRequests) != 1 || result.RemainingRequests[0].FilePath != fmt.Sprintf("layer%d.java", businessChainMaxRounds) {
 		t.Fatalf("productive lookup exceeded budget or lost remaining source: %+v calls=%d lookups=%d", result, adapter.calls, lookups)
 	}
 	instruction := adapter.messages[len(adapter.messages)-1][0].Content
@@ -164,7 +164,9 @@ func TestBusinessChainRepairCallsShareTotalRequestBudget(t *testing.T) {
 		return chainProgressReply(id, "unknown", EvidenceRequest{Kind: "source", FilePath: fmt.Sprintf("layer%d.java", adapter.calls), Line: 1})
 	}
 	result := RunBusinessChainAudits(context.Background(), adapter, input)[0]
-	if adapter.calls != businessChainMaxCalls || lookups != 3 || result.Repairs != 4 || result.Status == "completed" || !containsChainString(result.Gaps, "chain_request_budget") || len(result.RemainingRequests) != 1 {
+	// Every round spends one invalid answer and one repair from the shared budget.
+	rounds := businessChainMaxCalls / 2
+	if adapter.calls != businessChainMaxCalls || lookups != rounds-1 || result.Repairs != rounds || result.Status == "completed" || !containsChainString(result.Gaps, "chain_request_budget") || len(result.RemainingRequests) != 1 {
 		t.Fatalf("repairs escaped the shared request budget: %+v calls=%d lookups=%d", result, adapter.calls, lookups)
 	}
 }

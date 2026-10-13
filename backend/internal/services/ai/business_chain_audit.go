@@ -10,8 +10,13 @@ import (
 
 const BusinessChainPolicy = "business-chain-v5-source-reconciliation"
 
-const businessChainMaxRounds = 6
-const businessChainMaxCalls = 8
+// A job only reaches the round limit while every lookup still delivers new
+// source (a stalled one ends as no_new_chain_source first). Frontend entries
+// cross UI, request client, routes, controllers and models; on 2026-10-13, 14
+// of 17 round-limited idurar jobs were still adding source in their last
+// round at 6 rounds / 8 calls. The bound stays hard, two rounds wider.
+const businessChainMaxRounds = 8
+const businessChainMaxCalls = 10
 
 // Facts are navigation metadata extracted locally, never a vulnerability or a
 // claim that a guard actually protects a route. Full source stays outside the
@@ -300,6 +305,19 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	var continuations []EvidenceRequest
 	var lookupReview *BusinessChainLookupReview
 	feedbackUsed, reconcileUsed, planRepairUsed := false, false, false
+	lastDeferrable := false
+	// A later re-evaluation that produced no answer at all (reasoning used the
+	// whole output budget, or the request failed) does not undo a previous
+	// decided state that already qualified for candidate deferral. A wrong or
+	// contradictory answer still leaves the job incomplete.
+	deferAfterFailedReevaluation := func(gap string) bool {
+		if !lastDeferrable {
+			return false
+		}
+		result.ValidationErrors = append(result.ValidationErrors, "reevaluation_failed:"+gap)
+		completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
+		return true
+	}
 	for round := 0; round < businessChainMaxRounds; round++ {
 		roundRepairs := 0
 		if ctx.Err() != nil {
@@ -322,6 +340,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		response, err, truncated := chatWithTransientRetryObserved(requestCtx, a.llm, messages)
 		result.Calls++
 		if err != nil && !emptyRecoveryResponse(response, err) {
+			if ctx.Err() == nil && deferAfterFailedReevaluation(recoveryRequestFailureKind(err)) {
+				return result
+			}
 			result.Gaps = append(result.Gaps, recoveryRequestFailureKind(err))
 			return result
 		}
@@ -356,6 +377,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			result.Repairs++ // one independent, bounded contract repair per round
 			roundRepairs++
 			if err != nil {
+				if ctx.Err() == nil && deferAfterFailedReevaluation("chain_repair_"+recoveryRequestFailureKind(err)) {
+					return result
+				}
 				result.Gaps = append(result.Gaps, "chain_repair_"+recoveryRequestFailureKind(err))
 				return result
 			}
@@ -379,6 +403,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			result.Calls++
 			result.PlanRepairs++
 			if err != nil {
+				if ctx.Err() == nil && deferAfterFailedReevaluation("chain_plan_"+recoveryRequestFailureKind(err)) {
+					return result
+				}
 				result.Gaps = append(result.Gaps, "chain_plan_"+recoveryRequestFailureKind(err))
 				return result
 			}
@@ -391,6 +418,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			}
 			if truncated {
 				gap = "chain_output_truncated"
+				if deferAfterFailedReevaluation(gap) {
+					return result
+				}
 			}
 			result.Gaps = append(result.Gaps, gap)
 			result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
@@ -410,6 +440,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		// candidate, which Analyzer/Confirmer re-derive independently. Only used
 		// once the audit cannot progress further; never for an unknown check.
 		candidateDeferred := sourceClosed && businessChainHasCandidate(decision.Checks) && len(decision.Findings) > 0
+		lastDeferrable = candidateDeferred
 		if round == businessChainMaxRounds-1 || result.Calls >= businessChainMaxCalls {
 			if candidateDeferred {
 				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
