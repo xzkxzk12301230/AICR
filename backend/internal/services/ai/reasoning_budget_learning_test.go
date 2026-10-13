@@ -62,20 +62,36 @@ func TestStageLearnsStartingBudgetFromItsOwnFirstAttempts(t *testing.T) {
 	}
 }
 
-func TestStageBudgetStaysWhenExhaustionIsRare(t *testing.T) {
-	base := &needsBudgetFixture{need: 0}
+// stageStartAfter replays first attempts in which every exhaustEvery-th unit
+// needs more than 8K and reports the level a later unit starts at.
+func stageStartAfter(t *testing.T, units, exhaustEvery int) []int {
+	t.Helper()
+	base := &needsBudgetFixture{}
 	adapter := &budgetedAdapter{base: base, budget: NewPromptBudget(250000, 8192)}
-	for unit := 0; unit < 20; unit++ {
+	for unit := 1; unit <= units; unit++ {
 		base.need = 0
-		if unit%10 == 0 {
-			base.need = 12000 // 10% of first attempts exhaust: below the threshold
+		if unit%exhaustEvery == 0 {
+			base.need = 12000
 		}
 		_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "confirmer", unit), adapter, nil)
 	}
 	base.outputs, base.need = nil, 0
 	_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "confirmer", 99), adapter, nil)
-	if !reflect.DeepEqual(base.outputs, []int{8192}) {
-		t.Fatalf("occasional exhaustion raised every unit's budget: %v", base.outputs)
+	return base.outputs
+}
+
+func TestStageBudgetStaysWhenExhaustionIsRare(t *testing.T) {
+	if got := stageStartAfter(t, 20, 20); !reflect.DeepEqual(got, []int{8192}) {
+		t.Fatalf("one exhaustion in 20 raised every unit's budget: %v", got)
+	}
+}
+
+// 2026-10-13 15:57 idurar scan: 10% of analyzer replies needed more than 16K
+// and 36% of business-chain replies; at the former 25% threshold the analyzer
+// kept paying a 16K attempt for each of them.
+func TestStageBudgetRisesOnceExhaustionReachesTenPercent(t *testing.T) {
+	if got := stageStartAfter(t, 16, 8); !reflect.DeepEqual(got, []int{16384}) {
+		t.Fatalf("2 exhaustions in 16 first attempts did not raise the start: %v", got)
 	}
 }
 

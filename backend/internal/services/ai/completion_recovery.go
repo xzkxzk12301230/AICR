@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v4-stage-learned-start"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v5-stage-learned-start-10pct"
 
 const (
 	completionRecoveryStateLimit = 512

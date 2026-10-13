@@ -16,10 +16,14 @@ import (
 // recovery budget was remembered per unit. A stage now learns from its own
 // first attempts: once enough of them exhaust the starting level, later units
 // in the same task and stage start one level higher. A larger cap costs
-// nothing for replies that finish early; source and prompts are unchanged.
+// nothing for replies that finish early, and a reply that needs it would be
+// re-sent at that level anyway; source and prompts are unchanged. A 25%
+// threshold left most of the waste in place: on the 2026-10-13 15:57 idurar
+// scan 10% of analyzer requests needed more than 16K, and replayed against its
+// requests 25% would have avoided 214 of 581 wasted provider-minutes, 10% 427.
 const (
 	completionStageMinSamples    = 8
-	completionStageExhaustedRate = 0.25
+	completionStageExhaustedRate = 0.10
 )
 
 type completionStageState struct {

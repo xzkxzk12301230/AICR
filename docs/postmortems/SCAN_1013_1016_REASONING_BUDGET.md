@@ -22,7 +22,7 @@
 
 ## 修复
 
-- `ai/completion_stage_budget.go`：同一任务同一阶段的首个请求中，若某一级预算已有至少 8 次样本且耗尽比例 ≥25%，后续单元从下一级（2 倍，不超过既有 32K 上限）开始；更大的上限对提前结束的回复不增加 token。路由拒绝该预算时回退并不再使用。只记录数字统计，不保存提示词、源码或回复。策略版本 `sec-completion-recovery-v4-stage-learned-start`。
+- `ai/completion_stage_budget.go`：同一任务同一阶段的首个请求中，若某一级预算已有至少 8 次样本且耗尽比例 ≥25%（后改为 10%，见 `SCAN_1013_1557_PROGRESS_AND_SOURCE_SCOPE.md`），后续单元从下一级（2 倍，不超过既有 32K 上限）开始；更大的上限对提前结束的回复不增加 token。路由拒绝该预算时回退并不再使用。只记录数字统计，不保存提示词、源码或回复。策略版本 `sec-completion-recovery-v4-stage-learned-start`。
 - `ai/business_chain_audit.go`：轮次/调用上限由 6/8 调整为 8/10，仍为硬上限（修复调用继续共享调用预算）。若上一个有效决定已满足“候选延后验证”的条件，后续再评估仅因输出截断或请求失败没有给出答案时，保留该决定并以 `candidate_verification_deferred` 完成，诊断写入 `reevaluation_failed:*`；再评估给出错误或矛盾答案时仍为未完成。
 - `scan/scanner_finalize.go`：自动补证警告改为在落库前对最终发现集计算。
 
