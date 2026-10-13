@@ -1107,17 +1107,21 @@ func (RepositoryWebhook) TableName() string { return "repository_webhooks" }
 // FixProposal is an auditable AI/manual patch proposal; applying it is always explicit.
 type FixProposal struct {
 	Base
-	FindingID      string   `gorm:"type:uuid;index;not null" json:"finding_id"`
-	ProjectID      string   `gorm:"type:uuid;index;not null" json:"project_id"`
-	CreatedBy      string   `gorm:"type:uuid;index;not null" json:"created_by"`
-	FilePath       string   `gorm:"size:500;not null" json:"file_path"`
-	OriginalCode   string   `gorm:"type:text" json:"original_code"`
-	FixedCode      string   `gorm:"type:text;not null" json:"fixed_code"`
-	Patch          string   `gorm:"type:text" json:"patch"`
-	Status         string   `gorm:"size:30;default:proposed;index" json:"status"`
-	BranchName     string   `gorm:"size:255" json:"branch_name"`
-	PullRequestURL string   `gorm:"size:1000" json:"pull_request_url"`
-	Finding        *Finding `gorm:"foreignKey:FindingID" json:"finding,omitempty"`
+	FindingID      string `gorm:"type:uuid;index;not null" json:"finding_id"`
+	ProjectID      string `gorm:"type:uuid;index;not null" json:"project_id"`
+	CreatedBy      string `gorm:"type:uuid;index;not null" json:"created_by"`
+	FilePath       string `gorm:"size:500;not null" json:"file_path"`
+	OriginalCode   string `gorm:"type:text" json:"original_code"`
+	FixedCode      string `gorm:"type:text;not null" json:"fixed_code"`
+	Patch          string `gorm:"type:text" json:"patch"`
+	Status         string `gorm:"size:30;default:proposed;index" json:"status"`
+	BranchName     string `gorm:"size:255" json:"branch_name"`
+	PullRequestURL string `gorm:"size:1000" json:"pull_request_url"`
+	// VerificationStatus: verified | still_vulnerable | rejected | inconclusive
+	// (fix closure re-check of the patched function before publishing).
+	VerificationStatus string   `gorm:"size:30;index" json:"verification_status"`
+	VerificationJSON   string   `gorm:"type:jsonb;default:'{}'" json:"verification"`
+	Finding            *Finding `gorm:"foreignKey:FindingID" json:"finding,omitempty"`
 }
 
 func (FixProposal) TableName() string { return "fix_proposals" }

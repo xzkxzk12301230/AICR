@@ -180,6 +180,7 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		authed.POST("/findings/:id/fix-proposals", canWrite, h.CreateFixProposal)
 		authed.PUT("/fix-proposals/:proposal_id/status", canWrite, h.UpdateFixProposalStatus)
 		authed.POST("/fix-proposals/:proposal_id/publish", canWrite, h.PublishFixProposal)
+		authed.POST("/fix-proposals/:proposal_id/verify", canWrite, h.VerifyFixProposal)
 		authed.GET("/finding-suppressions", h.ListFindingSuppressions)
 		authed.POST("/finding-suppressions", canWrite, h.CreateFindingSuppression)
 		authed.DELETE("/finding-suppressions/:id", canWrite, h.DisableFindingSuppression)

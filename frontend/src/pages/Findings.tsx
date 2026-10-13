@@ -281,7 +281,26 @@ export default function Findings() {
     anchor.download = `aicr-fix-${String(finding.id).slice(0, 8)}.patch`
     anchor.click()
     URL.revokeObjectURL(url)
-    message.success('修复提案已生成；审核后可发布为 GitHub PR 或 GitLab MR')
+    const reasons: string[] = proposal.verification_reasons || []
+    switch (proposal.verification_status) {
+      case 'verified':
+        message.success('修复提案已生成，复验通过；审核后可发布为 GitHub PR 或 GitLab MR')
+        break
+      case 'still_vulnerable':
+      case 'rejected':
+        Modal.warning({
+          title: '修复提案未通过复验',
+          content: (
+            <div>
+              <p>补丁已下载，但复验认为它没有修复该漏洞或引入了新问题，发布前需要修改或由审核人确认：</p>
+              <ul className="list-disc pl-5">{reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+            </div>
+          ),
+        })
+        break
+      default:
+        message.info('修复提案已生成；函数内无法确定性复验，发布前会再做一次模型复核')
+    }
   }
   const handleUpdateStatus = async (target: any, newStatus: string) => {
     const id = target?.id

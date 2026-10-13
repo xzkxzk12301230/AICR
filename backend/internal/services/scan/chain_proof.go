@@ -230,9 +230,17 @@ func (s *chainTaintState) add(name string) {
 	}
 }
 
+// SQL parameter binding hands a value to the driver separately from the
+// statement text; it must not taint the statement object (otherwise
+// ps.setString(1, name); ps.executeQuery() reads as tainted SQL).
+var chainSQLBindingCall = regexp.MustCompile(`\.(?:set(?:String|NString|Int|Long|Short|Byte|Boolean|Double|Float|BigDecimal|Date|Time|Timestamp|Object|Bytes|Null|Array|Blob|Clob)|bindValue|bindParam|bind_param|bindparam|setParameter|addValue|addParameter)\s*\(`)
+
 // step applies one statement: assignments, loops, lambdas and receiver
 // mutations propagate taint; sanitizer-wrapped values do not.
 func (c *chainProofChecker) step(file, category, line string, state *chainTaintState) {
+	if category == "sql_injection" && chainSQLBindingCall.MatchString(line) && chainAssignmentPattern.FindStringSubmatch(line) == nil {
+		return
+	}
 	stripped, sanitizers := c.stripSanitizedCalls(file, category, line)
 	usesRaw := chainUsesTaint(line, state.tainted)
 	usesStripped := chainUsesTaint(stripped, state.tainted)
