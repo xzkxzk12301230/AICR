@@ -2571,7 +2571,7 @@ Return a JSON array.`, string(findingsJSON))
 		}
 		reason := "Analyzer LLM 请求失败：" + err.Error()
 		return &AgentOutput{
-			Findings: findingsNeedingReview(candidateFindings, reason), NextAgent: AgentConfirmer,
+			Findings: markAnalyzerRequestFailed(findingsNeedingReview(candidateFindings, reason)), NextAgent: AgentConfirmer,
 			Summary:  reason + "；已保留候选项等待人工复核。",
 			Metadata: map[string]interface{}{"partial": true, "failed_batches": 1, "partial_reasons": []string{reason}},
 		}, nil
@@ -2975,9 +2975,25 @@ Finding:
 	}, nil
 }
 
+// A candidate that already carries a discovery reason keeps it, so the
+// request failure must be recorded as a structured key or the task summary
+// cannot tell an outage from an unfinished model verification.
+func markAnalyzerRequestFailed(findings []FindingInput) []FindingInput {
+	for i := range findings {
+		if normalizeVerificationStatus(findings[i].VerificationStatus) == "needs_review" {
+			appendFindingMissingEvidenceKey(&findings[i], "analyzer_request_failed")
+		}
+	}
+	return findings
+}
+
 func singleFindingAnalysisFailure(finding FindingInput, reason, category string) *AgentOutput {
+	findings := findingsNeedingReview([]FindingInput{finding}, reason)
+	if category == "request_error" {
+		findings = markAnalyzerRequestFailed(findings)
+	}
 	return &AgentOutput{
-		Findings:  findingsNeedingReview([]FindingInput{finding}, reason),
+		Findings:  findings,
 		NextAgent: AgentConfirmer,
 		Summary:   reason,
 		Metadata: map[string]interface{}{

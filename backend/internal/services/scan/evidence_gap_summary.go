@@ -70,6 +70,14 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 			return "补证模型仍缺少必要验证字段"
 		}
 	}
+	// Request failures (gateway outage, network) are execution failures, not an
+	// unfinished model verification; name the stage that must be rerun.
+	if strings.Contains(f.MissingEvidence, "confirmer_request_failed") {
+		return "确认模型请求失败（网关或网络），需重跑确认阶段"
+	}
+	if strings.Contains(f.MissingEvidence, "analyzer_request_failed") {
+		return "分析模型请求失败（网关或网络），需重跑分析阶段"
+	}
 	if strings.Contains(f.MissingEvidence, "independent_confirmation_evidence_incomplete") {
 		return "独立盲审的源码引用或漏洞类型必要证据未通过校验"
 	}

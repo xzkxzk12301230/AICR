@@ -104,7 +104,7 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 		usage = *result.Usage
 	}
 	reasoningTokens, reasoningPresent := usage.reasoningTokens()
-	log.Printf("[LLM body summary] task=%q provider=%q model=%q stage=%q unit=%q choices=%d finish_reason=%q content_chars=%d reasoning_chars=%d usage_present=%t prompt_tokens=%d completion_tokens=%d reasoning_tokens_present=%t reasoning_tokens=%d message_shape=%q", llmTaskID(ctx), a.Name(), a.model, llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, len(result.Choices), completionFinishReasonForLog(finish), utf8.RuneCountInString(message.Content), utf8.RuneCountInString(message.ReasoningContent), result.Usage != nil, usage.PromptTokens, usage.CompletionTokens, reasoningPresent, reasoningTokens, shapes.summary())
+	log.Printf("[LLM body summary] task=%q provider=%q model=%q stage=%q unit=%q choices=%d finish_reason=%q content_chars=%d reasoning_chars=%d usage_present=%t prompt_tokens=%d completion_tokens=%d reasoning_tokens_present=%t reasoning_tokens=%d message_shape=%q", llmTaskID(ctx), a.Name(), a.model, llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, len(result.Choices), completionFinishReasonForLog(finish), utf8.RuneCountInString(message.Content), utf8.RuneCountInString(message.reasoningText()), result.Usage != nil, usage.PromptTokens, usage.CompletionTokens, reasoningPresent, reasoningTokens, shapes.summary())
 	if decodeErr != nil {
 		return "", fmt.Errorf("LLM message 正文字段类型不兼容，请检查字段形状诊断")
 	}
@@ -114,7 +114,7 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 	if len(result.Choices) == 0 {
 		return "", errCompletionProtocol
 	}
-	reasoningEstimate := EstimateTextTokens(message.ReasoningContent)
+	reasoningEstimate := EstimateTextTokens(message.reasoningText())
 	if reasoningPresent {
 		reasoningEstimate = reasoningTokens
 	}

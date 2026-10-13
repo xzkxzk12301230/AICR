@@ -124,10 +124,12 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			"code_sag_timeout_seconds": int(codeSagTimeout() / time.Second), "code_sag_concurrency": codeSagConcurrency(),
 			"code_sag_timeout_policy": "inventory_windows_2000", "code_sag_max_timeout_seconds": int(codeSagTimeoutCeiling() / time.Second),
 			"evidence_recovery_requests_per_candidate_per_stage": 6,
-			"evidence_lookup_policy":                             "selected-signature-template-source-review-nearest-paths-20261012",
+			"evidence_lookup_policy":                             "selected-signature-template-source-review-nearest-paths-requested-file-20261013",
 			"business_chain_audit_policy":                        ai.BusinessChainPolicy,
+			"business_chain_completion_policy":                   "decided-candidate-or-supplied-source-v1",
+			"llm_gateway_retry_policy":                           "gateway-403-500-502-503-504-30-60-120s-v2",
 			"business_function_checkpoint_policy":                businessSummaryPartsVersion,
-			"llm_scheduler_policy":                               "progress-aware-queue-six-success-10s-cooldown-v3",
+			"llm_scheduler_policy":                               "progress-aware-queue-six-success-10s-cooldown-budget-healthy-v4",
 			"evidence_recovery_retry_policy":                     "queue-requeue-twice-pending-targets-v2",
 			"llm_completion_recovery_policy":                     ai.CompletionRecoveryPolicy,
 			"llm_response_transport_policy":                      ai.CompletionTransportPolicy,
@@ -6774,7 +6776,7 @@ func findingHasAutomatedVerificationFailure(finding models.Finding) bool {
 			return true
 		}
 		for _, marker := range []string{
-			"automated_verification_incomplete", "analyzer_output_missing",
+			"automated_verification_incomplete", "analyzer_output_missing", "analyzer_request_failed",
 			"independent_confirmation_evidence_incomplete",
 			"confirmer_request_failed", "confirmer_invalid_output", "confirmer_parallel_failed",
 			"confirmer_output_missing", "confirmer_budget_deferred",
