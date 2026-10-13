@@ -78,7 +78,9 @@ func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
 				}
-				if body.MaxTokens != 8192*calls || len(body.Messages) != 1 || body.Messages[0] != messages[0] || body.Thinking != nil {
+				// The transport adds the untrusted-source policy as a system message;
+				// the selected source itself must reach the provider unchanged.
+				if body.MaxTokens != 8192*calls || len(body.Messages) != 2 || body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, untrustedSourcePolicyMarker) || body.Messages[1] != messages[0] || body.Thinking != nil {
 					t.Errorf("unexpected retry payload: %#v", body)
 				}
 				if stream {

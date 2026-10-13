@@ -51,6 +51,9 @@ type chainProofChecker struct {
 	root    string
 	library *securityModelLibrary
 	files   map[string][]string
+	// noop names project functions that match a sanitizer model by name but
+	// return their input unchanged; calling them does not stop taint.
+	noop *noopSanitizerIndex
 }
 
 func newChainProofChecker(root string, library *securityModelLibrary) *chainProofChecker {
@@ -163,10 +166,16 @@ func (c *chainProofChecker) stripSanitizedCalls(file, category, statement string
 		if !securityModelLanguageMatches(sanitizer.Languages, language) || !stringSliceContainsFold(sanitizer.Categories, category) {
 			continue
 		}
-		for guard := 0; guard < 8; guard++ {
-			location := sanitizer.re.FindStringIndex(statement)
+		offset := 0
+		for guard := 0; guard < 8 && offset < len(statement); guard++ {
+			location := sanitizer.re.FindStringIndex(statement[offset:])
 			if location == nil {
 				break
+			}
+			location[0], location[1] = location[0]+offset, location[1]+offset
+			if c.noopSanitizerCall(statement, location) {
+				offset = location[1]
+				continue
 			}
 			end := location[1]
 			if open := strings.Index(statement[location[0]:], "("); open >= 0 && location[0]+open < len(statement) {
@@ -187,10 +196,26 @@ func (c *chainProofChecker) stripSanitizedCalls(file, category, statement string
 				break
 			}
 			statement = statement[:location[0]] + " __sanitized__ " + statement[end:]
+			offset = location[0] + len(" __sanitized__ ")
 			used = appendUniqueString(used, sanitizer.ID)
 		}
 	}
 	return statement, used
+}
+
+// noopSanitizerCall reports whether a name-only sanitizer match (no library
+// receiver inside the matched text) calls a project no-op.
+func (c *chainProofChecker) noopSanitizerCall(statement string, location []int) bool {
+	if c.noop == nil {
+		return false
+	}
+	matched := statement[location[0]:location[1]]
+	if strings.Contains(matched, ".") || strings.Contains(matched, "::") || strings.Contains(matched, "->") {
+		return false
+	}
+	name := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(matched), "("))
+	_, ok := c.noop.lookup(name)
+	return ok
 }
 
 type chainTaintState struct {
@@ -476,9 +501,10 @@ func (c *chainProofChecker) crossFunctionEdge(category string, from, to chainPro
 
 // applyChainProofs records proofs on verdicts that claim a vulnerability and
 // downgrades model confirmations whose chain is definitely broken.
-func applyChainProofs(rootPath string, findings []models.Finding, library *securityModelLibrary) ([]models.Finding, map[string]int) {
+func applyChainProofs(rootPath string, findings []models.Finding, library *securityModelLibrary, noop *noopSanitizerIndex) ([]models.Finding, map[string]int) {
 	counts := map[string]int{}
 	checker := newChainProofChecker(rootPath, library)
+	checker.noop = noop
 	for i := range findings {
 		verification := normalizeAgentVerificationStatus(findings[i].VerificationStatus)
 		if verification != "confirmed" && verification != "not_required" {

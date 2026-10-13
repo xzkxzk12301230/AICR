@@ -258,6 +258,9 @@ func NewBudgetedAdapter(base LLMAdapter, runtime RuntimeConfig) LLMAdapter {
 func (a *budgetedAdapter) Name() string               { return a.base.Name() }
 func (a *budgetedAdapter) PromptBudget() PromptBudget { return a.budget }
 
+// Every production adapter is budgeted, so this is the one place all model
+// traffic passes: outbound messages get the untrusted-source policy here and
+// no stage can forget it.
 func (a *budgetedAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
 	estimated := EstimateMessageTokens(messages)
 	budget := NewPromptBudget(a.budget.ContextWindow, requestCompletionTokens(ctx, a.budget.MaxOutput))
@@ -265,7 +268,7 @@ func (a *budgetedAdapter) Chat(ctx context.Context, messages []Message) (string,
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget}
 	}
 	log.Printf("[LLM budget] provider=%s estimated_input_tokens=%d max_input_tokens=%d context_window=%d max_output_tokens=%d", a.Name(), estimated, budget.MaxInput, budget.ContextWindow, budget.MaxOutput)
-	response, err := a.base.Chat(ctx, messages)
+	response, err := a.base.Chat(ctx, prepareOutboundMessages(messages))
 	if err != nil && IsContextOverflow(err) {
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget, Cause: err}
 	}
@@ -277,11 +280,15 @@ func (a *budgetedAdapter) ChatStream(ctx context.Context, messages []Message, on
 	if estimated > a.budget.MaxInput {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget}
 	}
-	err := a.base.ChatStream(ctx, messages, onChunk)
+	err := a.base.ChatStream(ctx, prepareOutboundMessages(messages), onChunk)
 	if err != nil && IsContextOverflow(err) {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget, Cause: err}
 	}
 	return err
+}
+
+func prepareOutboundMessages(messages []Message) []Message {
+	return ApplyUntrustedSourcePolicy(messages)
 }
 
 // ChatWithOverflowRetry retries once after compacting the longest non-system
@@ -540,7 +547,7 @@ func (a *FatalLLMTrackingAdapter) ChatStream(ctx context.Context, messages []Mes
 	if a == nil || a.base == nil {
 		return errors.New("LLM adapter is nil")
 	}
-	err := a.base.ChatStream(ctx, messages, onChunk)
+	err := a.base.ChatStream(ctx, prepareOutboundMessages(messages), onChunk)
 	a.remember(err)
 	return err
 }

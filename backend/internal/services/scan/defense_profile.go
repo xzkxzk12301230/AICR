@@ -152,6 +152,7 @@ func buildDefenseProfile(rootPath string, files []string, library *securityModel
 			profile.Facts = append(profile.Facts, ai.DefenseProfileFact{ID: sanitizer.ID, Kind: "analyst_sanitizer", Categories: sanitizer.Categories, Effect: "分析员确认对该类别有效的净化函数（pattern: " + sanitizer.Pattern + "）；仍需核对返回值确实到达危险操作"})
 		}
 	}
+	profile.Facts = append(profile.Facts, noopSanitizerDefenseFacts(buildNoopSanitizerIndex(rootPath, files))...)
 	for _, defense := range library.Defenses {
 		if strings.HasPrefix(defense.ID, "project:") && defenses[indexOfDefense(library, defense.ID)].count == 0 {
 			// Analyst-approved defenses (learned from triage) are facts even when

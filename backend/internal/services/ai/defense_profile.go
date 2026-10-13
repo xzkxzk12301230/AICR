@@ -16,7 +16,7 @@ const DefenseProfilePolicy = "defense-profile-v1"
 // verdict for any single finding.
 type DefenseProfileFact struct {
 	ID         string         `json:"id"`
-	Kind       string         `json:"kind"` // defense | disabled_defense | auto_escape | raw_interpolation | analyst_defense
+	Kind       string         `json:"kind"` // defense | disabled_defense | auto_escape | raw_interpolation | analyst_defense | noop_sanitizer
 	Categories []string       `json:"categories"`
 	Scope      string         `json:"scope,omitempty"`
 	Effect     string         `json:"effect,omitempty"`
@@ -76,6 +76,11 @@ func (p DefenseProfile) Render(categories []string, maxFacts int) string {
 }
 
 func defenseFactMatches(fact DefenseProfileFact, categories []string) bool {
+	// A no-op "sanitizer" is relevant to every category: it is exactly the
+	// name a model might accept as protection.
+	if fact.Kind == "noop_sanitizer" {
+		return true
+	}
 	for _, wanted := range categories {
 		for _, category := range fact.Categories {
 			if category == wanted {
@@ -112,7 +117,7 @@ func DefenseProfileCategoriesForFinding(f FindingInput) []string {
 	return nil
 }
 
-const defenseProfileInstruction = `PROJECT DEFENSE PROFILE (deterministic facts with source locations): use these to look for the strongest applicable protection. A listed global defense applies to this finding only if its registration actually covers this route/output/statement; explain applicability or the gap. A disabled_defense or raw_interpolation fact is a signal to check, not proof of a vulnerability.`
+const defenseProfileInstruction = `PROJECT DEFENSE PROFILE (deterministic facts with source locations): use these to look for the strongest applicable protection. A listed global defense applies to this finding only if its registration actually covers this route/output/statement; explain applicability or the gap. A disabled_defense or raw_interpolation fact is a signal to check, not proof of a vulnerability. A noop_sanitizer fact names a project function that returns its input unchanged (or a check that always returns true): calling it is never a defense.`
 
 func renderDefenseProfileContext(input AgentInput, findings []FindingInput) string {
 	profile, ok := ParseDefenseProfile(input.Context["defense_profile_json"])

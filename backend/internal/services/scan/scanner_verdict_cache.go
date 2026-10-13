@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const automatedVerdictContractVersion = "aicr-exact-verdict-v24-defense-profile-chain-proof-high-impact"
+const automatedVerdictContractVersion = "aicr-exact-verdict-v25-untrusted-source-rejection-integrity"
 
 type exactVerdictCacheStats struct {
 	Eligible  int
@@ -136,6 +136,11 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 		}
 		item, exists := index[exactVerdictCacheKey(candidateFingerprint, ruleVersion)]
 		if !exists {
+			continue
+		}
+		// A rejection reopened by the integrity guard in this scan must not be
+		// closed again by an earlier verdict for the same candidate.
+		if _, reopened := findingMetadataObject(result[i].FindingMetadata)["rejection_integrity"]; reopened {
 			continue
 		}
 		result[i] = applyExactAutomatedVerdictRecord(result[i], item)

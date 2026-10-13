@@ -5765,6 +5765,10 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		triageFiles, _ = collectFiles(codePath, "", task.Config)
 	}
 	findings, _ = triageDeterministicToolFindings(codePath, triageFiles, findings, toolTriageOptions{})
+	if triageFiles == nil {
+		triageFiles, _ = collectFiles(codePath, "", task.Config)
+	}
+	noopSanitizers := buildNoopSanitizerIndex(codePath, triageFiles)
 	candidates := prepareCandidateFindings(db, task, codePath, findings)
 	if len(candidates) == 0 || activeScanCancelled(task) {
 		if activeScanCancelled(task) {
@@ -5780,12 +5784,18 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
 	candidates, _ = applyAnalystPathRules(candidates, proofModels)
 	var proofCounts map[string]int
-	candidates, proofCounts = applyChainProofs(codePath, candidates, proofModels)
+	candidates, proofCounts = applyChainProofs(codePath, candidates, proofModels, noopSanitizers)
 	if len(proofCounts) > 0 {
 		recordAgentCheckpoint(db, task.ID, "chain_proof", "Deterministic Chain Proof", "verification", proofCounts[proofStatusVerified], map[string]interface{}{"version": chainProofVersion, "counts": proofCounts})
 		if proofCounts["downgraded"] > 0 {
 			recordScanNotice(db, task, fmt.Sprintf("确定性链路检查将 %d 个模型确认的发现降为待复核：引用节点不在源码中、经过净化函数或函数内无数据流；断点已写入缺失证据。", proofCounts["downgraded"]))
 		}
+	}
+	var integrityCounts map[string]int
+	candidates, integrityCounts = applyRejectionIntegrityGuard(codePath, candidates, noopSanitizers)
+	if integrityCounts["reopened"] > 0 {
+		recordAgentCheckpoint(db, task.ID, "rejection_integrity", "Rejection Integrity Guard", "verification", integrityCounts["reopened"], map[string]interface{}{"policy": rejectionIntegrityPolicy, "counts": integrityCounts, "noop_sanitizers": len(noopSanitizers.facts())})
+		recordScanNotice(db, task, fmt.Sprintf("驳回完整性检查重新打开 %d 个模型驳回的候选：附近源码含面向审计模型的指令 %d 个、仅以注释作为防御 %d 个、引用了空操作净化函数 %d 个。", integrityCounts["reopened"], integrityCounts[rejectionReasonInjection], integrityCounts[rejectionReasonCommentGuard], integrityCounts[rejectionReasonNoopDefense]))
 	}
 	candidates = prefixSourceFindings(db, candidates, sourcePrefix)
 	if activeScanCancelled(task) {

@@ -133,7 +133,7 @@ func TestApplyChainProofsDowngradesOnlyDefiniteBreaks(t *testing.T) {
 	})
 	human := broken
 	human.VerificationMethod = HumanReviewVerificationMethod
-	findings, counts := applyChainProofs(root, []models.Finding{verified, broken, human}, builtinSecurityModelLibrary())
+	findings, counts := applyChainProofs(root, []models.Finding{verified, broken, human}, builtinSecurityModelLibrary(), nil)
 	if counts["downgraded"] != 1 {
 		t.Fatalf("counts=%v", counts)
 	}
