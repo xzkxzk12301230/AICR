@@ -6,7 +6,7 @@ function escapeHtml(value) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/\x22/g, '&quot;');
+    .replace(/"/g, '&quot;');
 }
 
 function isSafeRedirect(url) {

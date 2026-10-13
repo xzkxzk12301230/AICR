@@ -59,7 +59,85 @@ type semanticCall struct {
 	resolution                             string
 }
 
+// lexOptions adapts the shared lexer to a language family. The zero value is
+// the historical behavior used by Java/PHP/Go callers.
+type lexOptions struct {
+	// javaScript enables regex literals (/"/g is not a string) and treats #
+	// as a private-name prefix instead of a comment (except a #! shebang).
+	javaScript bool
+}
+
 func lexSemanticSource(source string) ([]semanticToken, []string) {
+	return lexSemanticSourceWith(source, lexOptions{})
+}
+
+// lexSourceForPath picks lexer options from the file extension.
+func lexSourceForPath(path, source string) ([]semanticToken, []string) {
+	return lexSemanticSourceWith(source, lexOptions{javaScript: isJavaScriptLikePath(path)})
+}
+
+func lexJavaScriptSource(source string) ([]semanticToken, []string) {
+	return lexSemanticSourceWith(source, lexOptions{javaScript: true})
+}
+
+func isJavaScriptLikePath(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue":
+		return true
+	}
+	return false
+}
+
+// Tokens after which a "/" starts a regex literal rather than a division.
+var regexPrecedingKeywords = map[string]bool{"return": true, "typeof": true, "instanceof": true, "in": true, "of": true, "new": true, "delete": true, "void": true, "throw": true, "case": true, "do": true, "else": true, "yield": true, "await": true}
+
+func regexAllowedAfter(tokens []semanticToken) bool {
+	if len(tokens) == 0 {
+		return true
+	}
+	last := tokens[len(tokens)-1]
+	switch last.kind {
+	case "literal":
+		return false
+	case "identifier":
+		return regexPrecedingKeywords[last.text]
+	}
+	switch last.text {
+	// "<" excluded: in JSX/TSX "</" is a closing tag, not a regex.
+	case ")", "]", "}", "<":
+		return false
+	}
+	return true
+}
+
+// scanRegexLiteral returns the end of a regex literal starting at start ("/"),
+// or -1 when the line ends first (then "/" is an operator).
+func scanRegexLiteral(source string, start int) int {
+	inClass := false
+	for i := start + 1; i < len(source); i++ {
+		switch source[i] {
+		case '\n':
+			return -1
+		case '\\':
+			i++
+		case '[':
+			inClass = true
+		case ']':
+			inClass = false
+		case '/':
+			if !inClass {
+				i++
+				for i < len(source) && (source[i] >= 'a' && source[i] <= 'z' || source[i] >= 'A' && source[i] <= 'Z') {
+					i++
+				}
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func lexSemanticSourceWith(source string, options lexOptions) ([]semanticToken, []string) {
 	var tokens []semanticToken
 	var gaps []string
 	line := 1
@@ -74,7 +152,18 @@ func lexSemanticSource(source string) ([]semanticToken, []string) {
 			i++
 			continue
 		}
-		if c == '/' && i+1 < len(source) && source[i+1] == '/' || c == '#' && !(i+1 < len(source) && source[i+1] == '[') {
+		hashComment := c == '#' && !(i+1 < len(source) && source[i+1] == '[')
+		if options.javaScript && c == '#' {
+			hashComment = i == 0 && strings.HasPrefix(source, "#!")
+		}
+		if options.javaScript && c == '/' && i+1 < len(source) && source[i+1] != '/' && source[i+1] != '*' && regexAllowedAfter(tokens) {
+			if end := scanRegexLiteral(source, i); end > i {
+				tokens = append(tokens, semanticToken{text: source[i:end], kind: "literal", start: i, end: end, line: line, pair: -1})
+				i = end
+				continue
+			}
+		}
+		if c == '/' && i+1 < len(source) && source[i+1] == '/' || hashComment {
 			for i < len(source) && source[i] != '\n' {
 				i++
 			}

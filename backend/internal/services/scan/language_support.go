@@ -40,7 +40,7 @@ var languageSupportMatrix = map[string]languageSupport{
 	"python":     {Name: "Python", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},
 	"go":         {Name: "Go", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},
 	"csharp":     {Name: "C#", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},
-	"ruby":       {Name: "Ruby", EntryPoints: true, SecurityModels: true, CallGraph: true},
+	"ruby":       {Name: "Ruby", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},
 	"c":          {Name: "C", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},
 	"cpp":        {Name: "C++", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},
 	"rust":       {Name: "Rust", EntryPoints: true, SecurityModels: true, FunctionBoundaries: true, CallGraph: true},

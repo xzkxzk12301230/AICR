@@ -10,19 +10,19 @@ import (
 func TestEntrySlicesRecognizeAdditionalFrameworks(t *testing.T) {
 	root := t.TempDir()
 	tree := map[string]string{
-		"Api/UsersController.cs": "public class UsersController : ControllerBase {\n    [HttpGet(\"users/{id}\")]\n    public IActionResult Get(int id) {\n        return Ok(id);\n    }\n}\n",
-		"Api/Program.cs":         "var app = builder.Build();\napp.MapGet(\"/health\", () => Results.Ok());\n",
-		"shop/urls.py":           "from django.urls import path\nfrom . import views\nurlpatterns = [\n    path('orders/<int:pk>/', views.order_detail),\n]\n",
-		"shop/views.py":          "from rest_framework.views import APIView\n\ndef order_detail(request, pk):\n    return pk\n\nclass OrderView(APIView):\n    def post(self, request):\n        return None\n",
+		"Api/UsersController.cs":               "public class UsersController : ControllerBase {\n    [HttpGet(\"users/{id}\")]\n    public IActionResult Get(int id) {\n        return Ok(id);\n    }\n}\n",
+		"Api/Program.cs":                       "var app = builder.Build();\napp.MapGet(\"/health\", () => Results.Ok());\n",
+		"shop/urls.py":                         "from django.urls import path\nfrom . import views\nurlpatterns = [\n    path('orders/<int:pk>/', views.order_detail),\n]\n",
+		"shop/views.py":                        "from rest_framework.views import APIView\n\ndef order_detail(request, pk):\n    return pk\n\nclass OrderView(APIView):\n    def post(self, request):\n        return None\n",
 		"app/controllers/orders_controller.rb": "class OrdersController < ApplicationController\n  def show\n    @order = Order.find(params[:id])\n  end\n\n  private\n\n  def helper\n  end\nend\n",
-		"cmd/api/routes.go":   "package main\n\nfunc routes(r chi.Router) {\n\tr.Get(\"/items/{id}\", getItem)\n}\n\nfunc getItem(w http.ResponseWriter, r *http.Request) {}\n",
-		"rpc/server.go":       "package rpc\n\nfunc (s *server) GetUser(ctx context.Context, in *pb.GetUserRequest) (*pb.User, error) {\n\treturn nil, nil\n}\n",
-		"src/main.rs":         "#[get(\"/files/{name}\")]\nasync fn download(path: web::Path<String>) -> impl Responder {\n    HttpResponse::Ok()\n}\n",
-		"src/router.rs":       "let app = Router::new().route(\"/notes\", get(list_notes));\nasync fn list_notes() {}\n",
-		"public/search.php":   "<?php\n$q = $_GET['q'];\necho $q;\n$p = $_POST['p'];\n",
-		"web/view.jsp":        "<% String id = request.getParameter(\"id\"); %>\n<%= id %>\n",
-		"svc/UserServiceImpl.java": "@DubboService\npublic class UserServiceImpl implements UserService {\n    public User find(String id) {\n        return null;\n    }\n}\n",
-		"tool/main.c":         "#include <stdlib.h>\nint main(int argc, char **argv) {\n    return system(argv[1]);\n}\n",
+		"cmd/api/routes.go":                    "package main\n\nfunc routes(r chi.Router) {\n\tr.Get(\"/items/{id}\", getItem)\n}\n\nfunc getItem(w http.ResponseWriter, r *http.Request) {}\n",
+		"rpc/server.go":                        "package rpc\n\nfunc (s *server) GetUser(ctx context.Context, in *pb.GetUserRequest) (*pb.User, error) {\n\treturn nil, nil\n}\n",
+		"src/main.rs":                          "#[get(\"/files/{name}\")]\nasync fn download(path: web::Path<String>) -> impl Responder {\n    HttpResponse::Ok()\n}\n",
+		"src/router.rs":                        "let app = Router::new().route(\"/notes\", get(list_notes));\nasync fn list_notes() {}\n",
+		"public/search.php":                    "<?php\n$q = $_GET['q'];\necho $q;\n$p = $_POST['p'];\n",
+		"web/view.jsp":                         "<% String id = request.getParameter(\"id\"); %>\n<%= id %>\n",
+		"svc/UserServiceImpl.java":             "@DubboService\npublic class UserServiceImpl implements UserService {\n    public User find(String id) {\n        return null;\n    }\n}\n",
+		"tool/main.c":                          "#include <stdlib.h>\nint main(int argc, char **argv) {\n    return system(argv[1]);\n}\n",
 	}
 	writeTree(t, root, tree)
 	var files []string

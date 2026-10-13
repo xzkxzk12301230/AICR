@@ -16,11 +16,13 @@
 | C# | ✔ | ✔ | ✔ | 按名称 | 完整 |
 | C / C++ | ✔（`main`） | ✔（含内存安全类） | ✔ | 按名称 | 完整 |
 | Rust | ✔ | ✔ | ✔ | 按名称 | 完整 |
-| Ruby | ✔ | ✔ | — | 按名称 | 部分（证据片段按固定窗口截取） |
+| Ruby | ✔ | ✔ | ✔（`def … end` 关键字深度） | 按名称 | 完整 |
 | Scala、Swift | — | — | — | — | 仅模型通读 |
 | Objective-C、Dart、Lua、Perl、Elixir、Groovy、Solidity 等 | — | — | — | — | 不在矩阵内，仅模型通读 |
 
 “按名称”的调用解析只在名称唯一或位于同一目录时才连接，不猜测有歧义的调用。
+
+函数边界与函数定义来自同一个基于 token 的词法分析器（`repository_semantic_syntax.go`、`function_definitions.go`）：注释和字符串不会产生定义，多行签名、注解/特性、Go 多返回值、TypeScript 返回类型、箭头函数与对象方法都能识别；JavaScript/TypeScript 文件额外识别正则字面量（如 `/"/g`）和 `#private` 字段。Python 按缩进、Ruby 按 `def … end` 关键字深度确定边界。未采用 tree-sitter：它需要 cgo，而后端以 `CGO_ENABLED=0` 静态编译并经 garble 混淆。
 
 ## 入口识别
 

@@ -142,11 +142,7 @@ var (
 		regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|static\s+)*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{]+)?\{\s*$`),
 	}
 	pythonDefinitionPattern = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(`)
-	goDefinitionPattern     = regexp.MustCompile(`^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(`)
-	csharpDefinitionPattern = regexp.MustCompile(`^\s*(?:(?:public|private|protected|internal|static|async|virtual|override|sealed|partial)\s+)+[\w<>\[\],.?]+\s+([A-Za-z_]\w*)\s*\(`)
 	rubyDefinitionPattern   = regexp.MustCompile(`^\s*def\s+(?:self\.)?([a-z_]\w*[!?]?)`)
-	rustDefinitionPattern   = regexp.MustCompile(`^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+([a-z_]\w*)`)
-	cDefinitionPattern      = regexp.MustCompile(`^(?:static\s+|inline\s+|extern\s+)*[A-Za-z_][\w\s\*:<>]*?[\s\*&]([A-Za-z_]\w*)\s*\([^;]*$`)
 )
 
 type entrySliceBuilder struct {
@@ -360,7 +356,20 @@ func (b *entrySliceBuilder) buildDefinitions() {
 		default:
 			continue
 		}
-		for number, line := range b.fileLines(rel) {
+		lines := b.fileLines(rel)
+		switch language {
+		case "javascript", "go", "csharp", "rust", "c", "cpp":
+			// Token-based: multi-line signatures, annotations, tuples.
+			tokens, _ := lexSourceForPath(rel, sourceExecutionRegions(rel, strings.Join(lines, "\n")))
+			for _, definition := range braceDefinitions(tokens) {
+				b.addDefinition(definition.name, rel, definition.line)
+			}
+			if language != "javascript" {
+				continue
+			}
+			// Expression-bodied arrows (const f = (x) => x + 1) have no braces.
+		}
+		for number, line := range lines {
 			var name string
 			switch language {
 			case "javascript":
@@ -374,35 +383,32 @@ func (b *entrySliceBuilder) buildDefinitions() {
 				if match := pythonDefinitionPattern.FindStringSubmatch(line); match != nil {
 					name = match[1]
 				}
-			case "go":
-				if match := goDefinitionPattern.FindStringSubmatch(line); match != nil {
-					name = match[1]
-				}
-			case "csharp":
-				if match := csharpDefinitionPattern.FindStringSubmatch(line); match != nil {
-					name = match[1]
-				}
 			case "ruby":
 				if match := rubyDefinitionPattern.FindStringSubmatch(line); match != nil {
 					name = match[1]
 				}
-			case "rust":
-				if match := rustDefinitionPattern.FindStringSubmatch(line); match != nil {
-					name = match[1]
-				}
-			case "c", "cpp":
-				if match := cDefinitionPattern.FindStringSubmatch(line); match != nil && !strings.HasPrefix(strings.TrimSpace(line), "return") {
-					name = match[1]
-				}
 			}
-			if name == "" || prefetchKeyword(name) {
-				continue
-			}
-			if defs := b.defs[name]; len(defs) < 8 {
-				b.defs[name] = append(defs, prefetchCallSite{path: rel, line: number + 1})
+			if name != "" {
+				b.addDefinition(name, rel, number+1)
 			}
 		}
 	}
+}
+
+func (b *entrySliceBuilder) addDefinition(name, rel string, line int) {
+	if prefetchKeyword(name) {
+		return
+	}
+	defs := b.defs[name]
+	if len(defs) >= 8 {
+		return
+	}
+	for _, def := range defs {
+		if def.path == rel && def.line == line {
+			return
+		}
+	}
+	b.defs[name] = append(defs, prefetchCallSite{path: rel, line: line})
 }
 
 func (b *entrySliceBuilder) functionAt(rel string, line int) (entrySliceFunction, bool) {

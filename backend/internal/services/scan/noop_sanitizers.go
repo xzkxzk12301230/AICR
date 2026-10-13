@@ -135,43 +135,19 @@ func indexNoopDefinitions(index *noopSanitizerIndex, rel, language, source strin
 		indexPythonNoopDefinitions(index, rel, lines)
 		return
 	}
-	tokens, _ := lexSemanticSource(sourceExecutionRegions(rel, source))
-	for i := 0; i+1 < len(tokens); i++ {
-		name := tokens[i]
-		if name.kind != "identifier" || tokens[i+1].text != "(" || tokens[i+1].pair < 0 || !sanitizerLikeName.MatchString(name.text) {
-			continue
-		}
-		if i > 0 && noopDefinitionStopTokens[tokens[i-1].text] {
-			continue
-		}
-		parametersEnd := tokens[i+1].pair
-		open := -1
-		for j := parametersEnd + 1; j < len(tokens) && j <= parametersEnd+12; j++ {
-			text := tokens[j].text
-			if text == "{" {
-				open = j
-				break
-			}
-			if text == "(" && tokens[j].pair > j {
-				j = tokens[j].pair // Go multi-value results: (string, error)
-				continue
-			}
-			if text == ";" || text == "}" || text == "=" || text == ")" || text == "=>" || tokens[j].kind == "literal" {
-				break
-			}
-		}
-		if open < 0 || tokens[open].pair <= open {
+	tokens, _ := lexSourceForPath(rel, sourceExecutionRegions(rel, source))
+	for _, definition := range braceDefinitions(tokens) {
+		if !sanitizerLikeName.MatchString(definition.name) {
 			continue
 		}
 		parameters := map[string]bool{}
-		for j := i + 2; j < parametersEnd; j++ {
+		for j := definition.paramsOpen + 1; definition.paramsOpen >= 0 && j < definition.paramsEnd; j++ {
 			if tokens[j].kind == "identifier" {
 				parameters[strings.TrimLeft(tokens[j].text, "$")] = true
 			}
 		}
-		trivial, kind := classifyNoopBody(tokens[open+1:tokens[open].pair], parameters, name.text)
-		index.record(name.text, noopSanitizerFact{Name: name.text, File: rel, Line: name.line, Kind: kind}, trivial)
-		i = open // definitions do not nest in a way that matters here
+		trivial, kind := classifyNoopBody(tokens[definition.open+1:definition.close], parameters, definition.name)
+		index.record(definition.name, noopSanitizerFact{Name: definition.name, File: rel, Line: definition.line, Kind: kind}, trivial)
 	}
 }
 

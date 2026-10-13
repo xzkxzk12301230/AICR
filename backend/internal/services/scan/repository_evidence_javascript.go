@@ -103,7 +103,7 @@ func (r *repositoryEvidenceResolver) jsEvidenceGraph(ctx context.Context) map[st
 		}
 		// The semantic lexer preserves strings and removes comments. Match only
 		// at a token boundary, so a quoted example cannot create an import edge.
-		tokens, _ := lexSemanticSource(s.code)
+		tokens, _ := lexJavaScriptSource(s.code)
 		starts := map[int]bool{}
 		masked := []byte(strings.Repeat(" ", len(s.code)))
 		for _, tok := range tokens {
@@ -444,7 +444,7 @@ func jsMountContext(code, router string) (bool, [][2]string) {
 	if router == "" {
 		return false, nil
 	}
-	tokens, _ := lexSemanticSource(code)
+	tokens, _ := lexJavaScriptSource(code)
 	var result [][2]string
 	found := false
 	for i := 2; i+1 < len(tokens); i++ {
@@ -497,7 +497,7 @@ func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
 	if symbol == "" {
 		return 0, 0
 	}
-	tokens, _ := lexSemanticSource(code)
+	tokens, _ := lexJavaScriptSource(code)
 	declarations := 0
 	for i := 1; i < len(tokens); i++ {
 		if tokens[i].text != symbol || tokens[i].kind == "literal" {
@@ -538,7 +538,7 @@ func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
 
 func (r *repositoryEvidenceResolver) jsRegisteredModelSources(ctx context.Context, anchor string) []string {
 	code := r.source(anchor).code
-	tokens, _ := lexSemanticSource(code)
+	tokens, _ := lexJavaScriptSource(code)
 	starts := map[int]bool{}
 	for _, tok := range tokens {
 		starts[tok.start] = tok.kind != "literal"
@@ -568,7 +568,7 @@ func jsDeclaresEvidenceSymbol(code, symbol string) bool {
 	if !regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`).MatchString(symbol) {
 		return false
 	}
-	tokens, _ := lexSemanticSource(code)
+	tokens, _ := lexJavaScriptSource(code)
 	for i := 1; i < len(tokens); i++ {
 		if tokens[i].text != symbol || tokens[i].kind == "literal" {
 			continue
