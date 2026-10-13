@@ -315,7 +315,7 @@ func applyStoredLLMConfig(runtime *RuntimeConfig, cfg models.LLMConfig) {
 	if cfg.Provider == SECLLMProvider && runtime.Provider != SECLLMProvider {
 		// A personal/department internal gateway must not inherit another
 		// provider's secret, endpoint or stage-specific model identifiers.
-		runtime.Model, runtime.BaseURL, runtime.APIKey = SECLLMDefaultModel, SECLLMTestBaseURL, ""
+		runtime.Model, runtime.BaseURL, runtime.APIKey = SECLLMDefaultModel, secLLMTestEndpoint(), ""
 		runtime.ScannerModel, runtime.AnalyzerModel, runtime.ConfirmerModel = "", "", ""
 	}
 	if value := strings.TrimSpace(cfg.Provider); value != "" {

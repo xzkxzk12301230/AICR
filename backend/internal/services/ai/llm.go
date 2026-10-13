@@ -907,9 +907,9 @@ func GetProviders() []ProviderInfo {
 	return []ProviderInfo{
 		{
 			Value: SECLLMProvider, Label: "公司内部 LLM（SEC）", DefaultModel: SECLLMDefaultModel,
-			BaseURL: SECLLMTestBaseURL, Models: []string{"DeepSeek-V3.1-Terminus", "Qwen/Qwen3-235B-A22B"},
+			BaseURL: secLLMTestEndpoint(), Models: []string{"DeepSeek-V3.1-Terminus", "Qwen/Qwen3-235B-A22B"},
 			HelpText:        "公司内部 SEC LLM 网关；默认测试环境，可切换生产或填写公司 HTTPS 代理地址。保留模型 ID 大小写。实际扫描保持模型默认思考行为；仅连接测试对 Qwen 关闭思考。支持在下方开启 SSE 流式响应。",
-			EndpointPresets: []ProviderEndpoint{{Label: "测试环境", BaseURL: SECLLMTestBaseURL}, {Label: "生产环境", BaseURL: SECLLMProductionBaseURL}},
+			EndpointPresets: []ProviderEndpoint{{Label: "测试环境", BaseURL: secLLMTestEndpoint()}, {Label: "生产环境", BaseURL: secLLMProductionEndpoint()}},
 		},
 		{
 			Value:        "openai",

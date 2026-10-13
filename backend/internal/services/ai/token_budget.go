@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	configpkg "github.com/aicr/platform/internal/config"
 )
 
 const (
@@ -268,11 +270,12 @@ func (a *budgetedAdapter) Chat(ctx context.Context, messages []Message) (string,
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget}
 	}
 	log.Printf("[LLM budget] provider=%s estimated_input_tokens=%d max_input_tokens=%d context_window=%d max_output_tokens=%d", a.Name(), estimated, budget.MaxInput, budget.ContextWindow, budget.MaxOutput)
-	response, err := a.base.Chat(ctx, prepareOutboundMessages(messages))
+	outbound, redaction := prepareOutboundMessages(messages)
+	response, err := a.base.Chat(ctx, outbound)
 	if err != nil && IsContextOverflow(err) {
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget, Cause: err}
 	}
-	return response, err
+	return redaction.Restore(response), err
 }
 
 func (a *budgetedAdapter) ChatStream(ctx context.Context, messages []Message, onChunk func(string)) error {
@@ -280,15 +283,24 @@ func (a *budgetedAdapter) ChatStream(ctx context.Context, messages []Message, on
 	if estimated > a.budget.MaxInput {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget}
 	}
-	err := a.base.ChatStream(ctx, prepareOutboundMessages(messages), onChunk)
+	outbound, redaction := prepareOutboundMessages(messages)
+	restorer := &streamingRestorer{redaction: redaction, emit: onChunk}
+	err := a.base.ChatStream(ctx, outbound, restorer.write)
+	restorer.flush()
 	if err != nil && IsContextOverflow(err) {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget, Cause: err}
 	}
 	return err
 }
 
-func prepareOutboundMessages(messages []Message) []Message {
-	return ApplyUntrustedSourcePolicy(messages)
+// prepareOutboundMessages redacts secrets (unless disabled) and attaches the
+// untrusted-source policy. The returned redaction restores the reply.
+func prepareOutboundMessages(messages []Message) ([]Message, *SecretRedaction) {
+	var redaction *SecretRedaction
+	if configpkg.Config == nil || configpkg.Config.LLMRedactSecrets {
+		messages, redaction = RedactMessages(messages)
+	}
+	return applyUntrustedSourcePolicy(messages, redaction.Count()), redaction
 }
 
 // ChatWithOverflowRetry retries once after compacting the longest non-system
@@ -547,7 +559,10 @@ func (a *FatalLLMTrackingAdapter) ChatStream(ctx context.Context, messages []Mes
 	if a == nil || a.base == nil {
 		return errors.New("LLM adapter is nil")
 	}
-	err := a.base.ChatStream(ctx, prepareOutboundMessages(messages), onChunk)
+	outbound, redaction := prepareOutboundMessages(messages)
+	restorer := &streamingRestorer{redaction: redaction, emit: onChunk}
+	err := a.base.ChatStream(ctx, outbound, restorer.write)
+	restorer.flush()
 	a.remember(err)
 	return err
 }

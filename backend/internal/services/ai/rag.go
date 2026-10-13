@@ -412,6 +412,11 @@ func (e *EmbeddingService) Embed(ctx context.Context, text string) ([]float32, e
 
 	endpoint := e.buildEmbeddingEndpoint()
 
+	// Embedding services receive repository source too; nothing is restored
+	// from a vector, so the redacted text is simply what gets indexed.
+	if config.Config == nil || config.Config.LLMRedactSecrets {
+		text = (&SecretRedaction{}).RedactSecrets(text)
+	}
 	reqBody := map[string]interface{}{
 		"model": e.model,
 		"input": text,

@@ -71,6 +71,12 @@ type AppConfig struct {
 	LLMTimeout    int
 	LLMStream     bool
 	LLMConcurrent int
+	// LLMRedactSecrets replaces recognized secret values in outbound model and
+	// embedding requests with placeholders (restored in replies).
+	LLMRedactSecrets bool
+	// Optional overrides of the built-in SEC gateway presets.
+	SECLLMTestBaseURL       string
+	SECLLMProductionBaseURL string
 	// LLM 高级参数（可在网页配置）
 	LLMTemperature      float64 // 温度（0-2），越高越随机
 	LLMMaxTokens        int     // 最大输出 token 数
@@ -144,7 +150,12 @@ type AppConfig struct {
 	SandboxWorkspaceRoot         string
 	SandboxHostWorkspaceRoot     string
 	SandboxTrivyCacheVolume      string
-	SandboxDBUpdateHours         int
+	// SandboxRuntime selects the OCI runtime for every sandbox container
+	// (e.g. runsc for gVisor). SandboxExecRuntime overrides it for containers
+	// that execute model-written verification code.
+	SandboxRuntime       string
+	SandboxExecRuntime   string
+	SandboxDBUpdateHours int
 
 	// RAG 配置
 	VectorDBPath    string
@@ -203,13 +214,16 @@ func Load() error {
 		LicenseFile:       getEnv("LICENSE_FILE", "./license.aicr"),
 		LicenseStrictMode: getEnvBool("LICENSE_STRICT_MODE", true),
 
-		LLMProvider:   getEnv("LLM_PROVIDER", "openai"),
-		LLMAPIKey:     getEnv("LLM_API_KEY", ""),
-		LLMModel:      getEnv("LLM_MODEL", "gpt-4o"),
-		LLMBaseURL:    getEnv("LLM_BASE_URL", ""),
-		LLMTimeout:    getEnvInt("LLM_TIMEOUT", 150),
-		LLMStream:     getEnvBool("LLM_STREAM", false),
-		LLMConcurrent: getEnvInt("LLM_CONCURRENT", 5),
+		LLMProvider:             getEnv("LLM_PROVIDER", "openai"),
+		LLMAPIKey:               getEnv("LLM_API_KEY", ""),
+		LLMModel:                getEnv("LLM_MODEL", "gpt-4o"),
+		LLMBaseURL:              getEnv("LLM_BASE_URL", ""),
+		LLMTimeout:              getEnvInt("LLM_TIMEOUT", 150),
+		LLMStream:               getEnvBool("LLM_STREAM", false),
+		LLMConcurrent:           getEnvInt("LLM_CONCURRENT", 5),
+		LLMRedactSecrets:        getEnvBool("AICR_LLM_REDACT_SECRETS", true),
+		SECLLMTestBaseURL:       getEnv("SEC_LLM_TEST_BASE_URL", ""),
+		SECLLMProductionBaseURL: getEnv("SEC_LLM_PRODUCTION_BASE_URL", ""),
 		// LLM 高级参数默认值
 		LLMTemperature:      getEnvFloat("LLM_TEMPERATURE", 0),
 		LLMMaxTokens:        getEnvInt("LLM_MAX_TOKENS", 4096),
@@ -274,6 +288,8 @@ func Load() error {
 		SandboxWorkspaceRoot:         getEnv("SANDBOX_WORKSPACE_ROOT", ""),
 		SandboxHostWorkspaceRoot:     getEnv("SANDBOX_HOST_WORKSPACE_ROOT", ""),
 		SandboxTrivyCacheVolume:      getEnv("SANDBOX_TRIVY_CACHE_VOLUME", "aicr-trivy-cache"),
+		SandboxRuntime:               getEnv("SANDBOX_RUNTIME", ""),
+		SandboxExecRuntime:           getEnv("SANDBOX_EXEC_RUNTIME", ""),
 		SandboxDBUpdateHours:         getEnvInt("SANDBOX_DB_UPDATE_HOURS", 24),
 
 		VectorDBPath:    getEnv("VECTOR_DB_PATH", "./data/vector_db"),
