@@ -109,16 +109,21 @@ func findingStatusMutation(status string) map[string]interface{} {
 	case "confirmed":
 		updates["is_verified"] = true
 		updates["verification_status"] = "confirmed"
-		updates["verification_method"] = "人工分析员复核"
+		updates["verification_method"] = scan.HumanReviewVerificationMethod
 		updates["verified_at"] = time.Now().UTC()
+		updates["confidence_tier"] = scan.ConfidenceTierConfirmed
 	case "fixed":
 		updates["is_verified"] = true
 		updates["verified_at"] = time.Now().UTC()
 	case "false_positive", "ignored":
 		updates["is_verified"] = false
 		updates["verification_status"] = "rejected"
+		// Attribute the rejection to the analyst, not to an automated stage.
+		updates["verification_method"] = scan.HumanReviewVerificationMethod
+		updates["confidence_tier"] = scan.ConfidenceTierRejected
 	case "open":
 		updates["is_verified"] = false
+		updates["confidence_tier"] = ""
 	}
 	return updates
 }

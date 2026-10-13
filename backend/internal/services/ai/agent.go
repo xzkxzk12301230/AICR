@@ -1580,6 +1580,11 @@ func (a *ScannerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOut
 	if len(input.BusinessChainJobs) > 0 {
 		return a.executeWithBusinessChains(ctx, input)
 	}
+	if !perspectivePassWrapped(ctx) {
+		if plan, ok := scannerPerspectivePlanFromInput(input); ok {
+			return a.executeWithPerspectives(ctx, input, plan)
+		}
+	}
 	if !scannerProgressWatchdogAttached(ctx) {
 		watchedCtx, watchedInput, stopWatchdog := attachScannerProgressWatchdog(ctx, input)
 		defer stopWatchdog()
@@ -1713,7 +1718,7 @@ function_code 返回包含问题的完整函数或方法。
 		})
 		prompt = appendAgentContextBlock(prompt, "Project custom LLM/hybrid audit rules:", customRules)
 		prompt = appendScannerAuditInfo(prompt, scopedInput)
-		specializedAudit := detectBatchSpecializedAuditInstructions(batch)
+		specializedAudit := scannerBatchSpecializedAudit(scopedInput, batch)
 		if specializedAudit != "" {
 			prompt = appendAgentContextBlock(prompt, "Batch specialized audit focus (本批次代码安全特征与专项审计重点):", specializedAudit)
 		}
@@ -2504,6 +2509,7 @@ Return a JSON array.`, string(findingsJSON))
 		prompt += "\n" + intrinsicVerificationInstruction()
 	}
 	prompt = appendAgentAuditInfo(prompt, input)
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
 
 	messages := []Message{
 		{Role: "system", Content: "你是 AICR 安全审计系统的分析 Agent，负责验证和深度分析漏洞。"},
@@ -2847,6 +2853,7 @@ Finding:
 	}
 	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(input)
 	prompt = appendAgentAuditInfo(prompt, input)
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
 	messages := []Message{
 		{Role: "system", Content: "You are AICR's strict security verification Agent. Return exactly one concise JSON object."},
 		{Role: "user", Content: verificationPromptForFinding(prompt, finding)},
@@ -3398,6 +3405,8 @@ func analyzerFindingBatches(llm LLMAdapter, input AgentInput) [][]FindingInput {
 	for _, key := range []string{"audit_info", "framework_profile", "recon_plan", "knowledge_context", "rag_context", "change_risk_profile", "logic_context"} {
 		baseTokens += EstimateTextTokens(input.Context[key])
 	}
+	// Category-filtered defense facts are appended per batch; reserve room.
+	baseTokens += min(EstimateTextTokens(input.Context["defense_profile_json"]), 2400)
 	available := budget.MaxInput - baseTokens
 	if available < 512 {
 		available = 512
@@ -3439,7 +3448,7 @@ func isHeuristicStaticToolFinding(finding FindingInput) bool {
 	scanners := append([]string{finding.Scanner}, finding.EvidenceScanners...)
 	for _, scanner := range scanners {
 		switch strings.ToLower(strings.TrimSpace(scanner)) {
-		case "semgrep", "bandit", "gosec":
+		case "semgrep", "joern", "bandit", "gosec":
 			return true
 		}
 	}
@@ -3567,9 +3576,19 @@ func isDeterministicTrivyLicenseFinding(finding FindingInput) bool {
 	return textContainsAnyAgent(text, "许可证", "license") && strings.TrimSpace(finding.ToolRuleID) != ""
 }
 
+// SecretModelTriageTag marks dedicated-scanner secrets whose value is
+// line-proven but not live-verified; the model decides whether it is a real
+// credential instead of the hit bypassing verification.
+const SecretModelTriageTag = "secret_llm_triage"
+
 func isDeterministicSecretFinding(finding FindingInput) bool {
 	if requiresMandatorySourceReview(finding) {
 		return false
+	}
+	for _, tag := range finding.Tags {
+		if tag == SecretModelTriageTag {
+			return false
+		}
 	}
 	if !strings.EqualFold(strings.TrimSpace(finding.ToolFindingType), "secret") {
 		return false
@@ -3593,6 +3612,9 @@ func isNonProductionFinding(finding FindingInput) bool {
 	}
 	return isNonProductionPath(finding.FilePath)
 }
+
+// IsNonProductionPath reports test, mock and fixture paths.
+func IsNonProductionPath(pathValue string) bool { return isNonProductionPath(pathValue) }
 
 func isNonProductionPath(pathValue string) bool {
 	normalized := "/" + strings.Trim(filepath.ToSlash(strings.ToLower(pathValue)), "/") + "/"
@@ -4104,7 +4126,8 @@ func confirmationClusterKey(finding FindingInput) string {
 
 // ConfirmerAgent independently reviews high-risk findings before reporting.
 type ConfirmerAgent struct {
-	llm LLMAdapter
+	llm        LLMAdapter
+	highImpact HighImpactReviewConfig
 }
 
 type confirmerParallelResult struct {
@@ -4284,6 +4307,7 @@ Finding:
 			"change_risk_profile": "",
 		})
 		prompt = appendAgentAuditInfo(prompt, promptInput)
+		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{finding}))
 
 		messages := []Message{
 			{Role: "system", Content: "You are AICR's independent security confirmation Agent. Return JSON only."},
@@ -4358,6 +4382,9 @@ Finding:
 			if outcome != "" && outcome != "unchanged" && outcome != "not_applicable" {
 				tighteningCounts["postcheck_"+outcome]++
 			}
+			// Critical/High confirmations must survive an adversarial
+			// refutation and, when configured, a second model's blind review.
+			finding = a.reviewHighImpactConfirmation(ctx, finding, messages, promptFinding)
 		} else {
 			finding.VerificationStatus = "needs_review"
 			finding.Status = "open"
@@ -5854,7 +5881,7 @@ var genericFindingContextLabels = map[string]bool{
 	"database": true, "network": true, "storage": true, "logging": true, "session": true, "cookie": true,
 	"header": true, "request": true, "response": true, "upload": true, "redirect": true,
 	"serialization": true, "deserialization": true, "injection": true,
-	"semgrep": true, "bandit": true, "gosec": true, "trivy": true, "gitleaks": true, "trufflehog": true,
+	"semgrep": true, "joern": true, "bandit": true, "gosec": true, "trivy": true, "gitleaks": true, "trufflehog": true,
 	"osv": true, "osv scanner": true, "scanner": true, "tool": true,
 	"critical": true, "high": true, "medium": true, "low": true, "info": true, "informational": true,
 	"index": true, "main": true, "default": true, "base": true, "common": true, "core": true,
@@ -6531,7 +6558,7 @@ func isProtectedToolFindingInput(finding FindingInput) bool {
 	scanners := append([]string{finding.Scanner}, finding.EvidenceScanners...)
 	for _, scanner := range scanners {
 		switch strings.ToLower(strings.TrimSpace(scanner)) {
-		case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "bandit", "gosec", "gitleaks", "trufflehog":
+		case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "joern", "bandit", "gosec", "gitleaks", "trufflehog":
 			return true
 		}
 	}
@@ -6807,7 +6834,7 @@ func scannerBatchPathText(batch []string) string {
 		if index := strings.IndexByte(firstLine, '\n'); index >= 0 {
 			firstLine = firstLine[:index]
 		}
-		filePath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(firstLine), "File:"))
+		filePath := scannerInputPrimaryPath(firstLine)
 		if filePath == "" || seen[filePath] {
 			continue
 		}
@@ -6817,6 +6844,26 @@ func scannerBatchPathText(batch []string) string {
 	return strings.Join(paths, "\n")
 }
 
+// scannerInputPrimaryPath returns the file a Scanner input is about: the
+// "File:" header of a chunk, or the handler file of an entry slice.
+func scannerInputPrimaryPath(firstLine string) string {
+	firstLine = strings.TrimSpace(firstLine)
+	if strings.HasPrefix(firstLine, "Entry slice:") {
+		if index := strings.LastIndex(firstLine, "handler at "); index >= 0 {
+			location := strings.TrimSpace(firstLine[index+len("handler at "):])
+			if colon := strings.LastIndex(location, ":"); colon > 0 {
+				location = location[:colon]
+			}
+			return location
+		}
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(firstLine, "File:"))
+}
+
+// ScannerInputFingerprint identifies a Scanner input in batch checkpoints.
+func ScannerInputFingerprint(value string) string { return scannerInputFingerprint(value) }
+
 func scannerBatchPathList(batch []string) []string {
 	paths := make([]string, 0, len(batch))
 	seen := make(map[string]bool, len(batch))
@@ -6825,7 +6872,7 @@ func scannerBatchPathList(batch []string) []string {
 		if index := strings.IndexByte(firstLine, '\n'); index >= 0 {
 			firstLine = firstLine[:index]
 		}
-		filePath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(firstLine), "File:"))
+		filePath := scannerInputPrimaryPath(firstLine)
 		if filePath == "" || seen[filePath] {
 			continue
 		}

@@ -17,6 +17,8 @@ type sinkDiscoveryPattern struct {
 	CWE      string
 	Title    string
 	RE       *regexp.Regexp
+	// ModelID is set for sinks contributed by the security model library.
+	ModelID string
 }
 
 type sinkDiscoveryNode struct {
@@ -102,7 +104,11 @@ func discoverSinkCandidates(db *gorm.DB, task *models.ScanTask, rootPath string,
 	}
 	ctx, stop := scanExecutionContext(db, task.ID)
 	defer stop()
-	findings, report := discoverSinkCandidatesWithReport(ctx, task, rootPath, files)
+	library := loadSecurityModelLibrary(db, task.ProjectID, rootPath)
+	for _, problem := range library.Errors {
+		recordScanNotice(db, task, "安全模型库条目无效，已跳过："+problem)
+	}
+	findings, report := discoverSinkCandidatesWithModels(ctx, task, rootPath, files, library)
 	recordAgentCheckpoint(db, task.ID, "sink_discovery", "Sink Discovery", "sink_source_coverage", report.Coverage.ProcessedFiles, map[string]interface{}{
 		"coverage": report.Coverage, "coverage_complete": report.Coverage.complete(),
 		"candidate_findings": len(findings), "observations": report.Observations,
@@ -121,6 +127,26 @@ type sinkDiscoveryReport struct {
 }
 
 func discoverSinkCandidatesWithReport(ctx context.Context, task *models.ScanTask, rootPath string, files []string) ([]models.Finding, sinkDiscoveryReport) {
+	return discoverSinkCandidatesWithModels(ctx, task, rootPath, files, builtinSecurityModelLibrary())
+}
+
+// modelSinkDiscoveryPatterns converts library sinks applicable to file into
+// discovery patterns. Risk labels match the built-in patterns so the same
+// location is deduplicated instead of reported twice.
+func modelSinkDiscoveryPatterns(library *securityModelLibrary, file string) []sinkDiscoveryPattern {
+	sinks := library.sinksFor(file)
+	patterns := make([]sinkDiscoveryPattern, 0, len(sinks))
+	for _, sink := range sinks {
+		risk, severity, cwe, title := securityModelSinkPresentation(sink.Category)
+		if risk == "" {
+			continue
+		}
+		patterns = append(patterns, sinkDiscoveryPattern{Risk: risk, Severity: severity, CWE: cwe, Title: title, RE: sink.re, ModelID: sink.ID})
+	}
+	return patterns
+}
+
+func discoverSinkCandidatesWithModels(ctx context.Context, task *models.ScanTask, rootPath string, files []string, library *securityModelLibrary) ([]models.Finding, sinkDiscoveryReport) {
 	report := sinkDiscoveryReport{Coverage: newSourceAnalysisCoverage(len(files)), Observations: map[string]int{}}
 
 	findings := make([]models.Finding, 0)
@@ -144,6 +170,10 @@ func discoverSinkCandidatesWithReport(ctx context.Context, task *models.ScanTask
 		executableLines := strings.Split(executable, "\n")
 		maskedLines := strings.Split(sinkCodeMask(executable), "\n")
 		displayPath := relativeDisplayPath(rootPath, file)
+		patterns := sinkDiscoveryPatterns
+		if library != nil {
+			patterns = append(append([]sinkDiscoveryPattern(nil), sinkDiscoveryPatterns...), modelSinkDiscoveryPatterns(library, displayPath)...)
+		}
 		for i, line := range lines {
 			if i%sourceAnalysisShardLines == 0 {
 				if ctx.Err() != nil {
@@ -158,10 +188,18 @@ func discoverSinkCandidatesWithReport(ctx context.Context, task *models.ScanTask
 			if shouldSkipSinkDiscoveryLine(line) {
 				continue
 			}
-			for _, pattern := range sinkDiscoveryPatterns {
+			// A risk already decided by a built-in pattern on this line (accepted
+			// or rejected by its semantic classifier) is not re-decided by a
+			// model sink; models only add coverage the built-ins lack.
+			evaluatedRisks := map[string]bool{}
+			for _, pattern := range patterns {
+				if pattern.ModelID != "" && evaluatedRisks[pattern.Risk] {
+					continue
+				}
 				if !executableSinkPattern(file, pattern.CWE, executableLines[i], maskedLines[i], pattern.RE) {
 					continue
 				}
+				evaluatedRisks[pattern.Risk] = true
 				var sqlDecision sinkSemanticDecision
 				if pattern.CWE == "CWE-89" || pattern.CWE == "CWE-22" && isJavaScriptSource(file) {
 					matches := pattern.RE.FindAllStringIndex(maskedLines[i], -1)
@@ -198,7 +236,11 @@ func discoverSinkCandidatesWithReport(ctx context.Context, task *models.ScanTask
 				seen[key] = true
 				snippet, endLine := codeSnippet(lines, lineNumber, 2)
 				functionCode, _ := functionCodeFromSourceLines(file, lines, lineNumber)
-				metadata, _ := json.Marshal(map[string]interface{}{"sink_semantics": map[string]interface{}{"call": sqlDecision.Call, "reason": sqlDecision.Reason, "version": "sink-semantics-v3-executable-operations"}})
+				semantics := map[string]interface{}{"call": sqlDecision.Call, "reason": sqlDecision.Reason, "version": "sink-semantics-v3-executable-operations"}
+				if pattern.ModelID != "" {
+					semantics["security_model"] = pattern.ModelID
+				}
+				metadata, _ := json.Marshal(map[string]interface{}{"sink_semantics": semantics})
 				rule := models.AuditRule{
 					Name:     pattern.Title,
 					Category: pattern.Risk,

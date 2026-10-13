@@ -30,7 +30,7 @@ func TestBlindContractFailureIsAutomaticWorkNotConfirmedOrRejected(t *testing.T)
 }
 
 func TestRecoveryContractInvalidatesOldVerdictPolicy(t *testing.T) {
-	const currentPolicy = "aicr-exact-verdict-v23-source-only-repair-and-reconciliation"
+	const currentPolicy = "aicr-exact-verdict-v24-defense-profile-chain-proof-high-impact"
 	if automatedVerdictContractVersion != currentPolicy {
 		t.Fatal("legacy cached verdicts can bypass updated recovery, blind and framework guard review")
 	}
@@ -39,7 +39,7 @@ func TestRecoveryContractInvalidatesOldVerdictPolicy(t *testing.T) {
 	if !strings.HasPrefix(version, currentPolicy+":") {
 		t.Fatalf("verdict identity does not include the current recovery policy: %s", version)
 	}
-	legacyVersion := strings.Replace(version, currentPolicy, "aicr-exact-verdict-v22-progress-and-template-source", 1)
+	legacyVersion := strings.Replace(version, currentPolicy, "aicr-exact-verdict-v23-source-only-repair-and-reconciliation", 1)
 	if exactVerdictCacheKey("same-source-candidate", version) == exactVerdictCacheKey("same-source-candidate", legacyVersion) {
 		t.Fatal("previous recovery verdict can be reused under the new evidence contract")
 	}

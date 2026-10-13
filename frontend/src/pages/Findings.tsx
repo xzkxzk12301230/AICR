@@ -14,6 +14,8 @@ import i18n from '@/i18n'
 import PageHeader from '@/components/PageHeader'
 import { SeverityPill, TableToolbar } from '@/components/Pills'
 import FindingDetailModal, { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
+import { CONFIDENCE_TIER_FILTERS, REVIEW_TAG_LABELS, confidenceTierMeta, findingTags } from '@/lib/confidenceTier'
+import FalsePositiveFeedbackModal from '@/components/FalsePositiveFeedbackModal'
 
 const SEVERITY_MAP: any = {
   critical: { color: 'red', text: i18n.t('findings.sev.critical', '严重'), bg: '#fff1f0', border: '#ff4d4f', softBorder: '#ffccc7' },
@@ -171,6 +173,8 @@ export default function Findings() {
   const [status, setStatus] = useState<string>('')
   const [scanner, setScanner] = useState<string>('')
   const [category, setCategory] = useState<string>('')
+  const [tier, setTier] = useState<string>('reportable')
+  const [feedbackFinding, setFeedbackFinding] = useState<any>(null)
   const [keyword, setKeyword] = useState<string>('')
   const [keywordInput, setKeywordInput] = useState<string>('')
   const [detail, setDetail] = useState<any>(null)
@@ -188,7 +192,7 @@ export default function Findings() {
 
   useEffect(() => {
     loadFindings()
-  }, [page, pageSize, severity, status, scanner, category, keyword, scanTaskId])
+  }, [page, pageSize, severity, status, scanner, category, keyword, scanTaskId, tier])
 
   useEffect(() => {
     loadReviewQueue()
@@ -224,6 +228,7 @@ export default function Findings() {
       if (scanner) params.scanner = scanner
       if (category) params.category = category
       if (keyword) params.search = keyword
+      if (tier && tier !== 'all') params.confidence_tier = tier
       const res: any = await scanAPI.getAllFindings(params)
       setFindings(res?.items || [])
       setTotal(res?.total || 0)
@@ -305,6 +310,7 @@ export default function Findings() {
     await scanAPI.updateFinding(id, { status: newStatus })
     setFindings((items) => items.map((item) => (item.id === id ? { ...item, status: newStatus } : item)))
     setDetail((item: any) => (item?.id === id ? { ...item, status: newStatus } : item))
+    if (newStatus === 'false_positive') setFeedbackFinding(target)
     loadFindings()
     loadReviewQueue()
   }
@@ -337,6 +343,7 @@ export default function Findings() {
   }
 
   const resetFilters = () => {
+    setTier('reportable')
     setSeverity('')
     setStatus('')
     setScanner('')
@@ -399,6 +406,13 @@ export default function Findings() {
               value: scan.id,
               label: `${scan.project?.name || scan.project_id || '-'} · ${scan.scan_type || '-'} · ${scan.id?.slice(0, 8)}`,
             }))}
+          />
+          <Select
+            aria-label="可信度视图"
+            style={{ width: 300 }}
+            value={tier}
+            onChange={(v) => { setTier(v || 'reportable'); setPage(1) }}
+            options={CONFIDENCE_TIER_FILTERS}
           />
           <Select
             placeholder={t('findings.filter.severity', '严重程度')}
@@ -498,6 +512,8 @@ export default function Findings() {
                         <SeverityPill severity={finding.severity} label={sev.text} />
                         <Badge status={stat.color as any} text={stat.text} />
                         {normalizeVerificationStatus(finding.verification_status) && <Tag color={verify.color}>{verify.text}</Tag>}
+                        {confidenceTierMeta(finding.confidence_tier) && <Tooltip title={confidenceTierMeta(finding.confidence_tier)?.tip}><Tag color={confidenceTierMeta(finding.confidence_tier)?.color}>{confidenceTierMeta(finding.confidence_tier)?.text}</Tag></Tooltip>}
+                        {findingTags(finding).filter((tag) => REVIEW_TAG_LABELS[tag]).map((tag) => <Tag key={tag} color={REVIEW_TAG_LABELS[tag].color}>{REVIEW_TAG_LABELS[tag].text}</Tag>)}
                         {evidenceGrade(finding) && <Tag color={evidence.color}>{evidence.text}</Tag>}
                         {finding.confidence > 0 && <Tag color="green">{t('findings.tag.confidence', '置信度')} {formatConfidence(finding.confidence)}</Tag>}
                       </div>
@@ -667,6 +683,7 @@ export default function Findings() {
           <Form.Item name="cwe" label="CWE"><Input /></Form.Item>
         </Form>
       </Modal>
+      <FalsePositiveFeedbackModal finding={feedbackFinding} onClose={() => setFeedbackFinding(null)} />
       <FindingDetailModal
         finding={detail}
         onClose={() => setDetail(null)}

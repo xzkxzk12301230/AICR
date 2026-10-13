@@ -222,7 +222,8 @@ func validateFindingsWithSandbox(db *gorm.DB, task *models.ScanTask, codePath st
 			findings[i].Description = appendTextBlock(findings[i].Description, findings[i].VerificationReason)
 			if strings.TrimSpace(findings[i].ID) != "" {
 				_ = db.Model(&models.Finding{}).Where("id = ?", findings[i].ID).Updates(map[string]interface{}{
-					"status": findings[i].Status, "verification_status": findings[i].VerificationStatus,
+					"confidence_tier": computeFindingConfidenceTier(findings[i]),
+					"status":          findings[i].Status, "verification_status": findings[i].VerificationStatus,
 					"verification_reason": findings[i].VerificationReason, "description": findings[i].Description,
 					"evidence_json": findings[i].EvidenceJSON,
 				}).Error

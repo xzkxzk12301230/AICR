@@ -288,6 +288,10 @@ func (m *MaintenanceManager) runImageUpdate() {
 	for i, item := range versions {
 		args = append(args, "--build-arg", sources[i].buildArg+"="+item.Latest, "--label", "aicr.tool."+item.Name+"="+item.Latest)
 	}
+	if JoernEnabledByEnvironment() {
+		// A managed rebuild must not silently drop an enabled optional tool.
+		args = append(args, "--build-arg", "INSTALL_JOERN=true")
+	}
 	args = append(args, contextDir)
 	m.setBuildState("building", "Building sandbox image")
 	if err := m.runLogged(ctx, "docker", args...); err != nil {

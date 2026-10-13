@@ -2433,6 +2433,28 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			}
 		}
 	}
+	// Tool triage: unverified secrets go to model review, unreachable/dev-only
+	// dependency advisories become component risks, Trivy lines are folded.
+	var toolTriageCounts map[string]int
+	seedFindings, toolTriageCounts = triageDeterministicToolFindings(rootPath, files, seedFindings, toolTriageOptions{RouteSecretsToModel: true})
+	if len(toolTriageCounts) > 0 {
+		recordAgentCheckpoint(db, task.ID, "tool_triage", "Deterministic Tool Triage", "verification", len(seedFindings), map[string]interface{}{"version": toolTriageVersion, "counts": toolTriageCounts})
+	}
+	// Project defense profile: located global defenses, template escaping and
+	// raw interpolation facts shared by every verification stage.
+	_, finishDefense := startPreparationProgress(db, task, "defense_profile", "项目级防御画像", -1)
+	securityModels := loadSecurityModelLibrary(db, task.ProjectID, rootPath)
+	defenseProfile := buildDefenseProfile(rootPath, files, securityModels)
+	var defenseTriageCounts, pathRuleCounts map[string]int
+	seedFindings, defenseTriageCounts = applyDefenseProfileTriage(rootPath, files, seedFindings, securityModels)
+	seedFindings, pathRuleCounts = applyAnalystPathRules(seedFindings, securityModels)
+	for key, value := range pathRuleCounts {
+		defenseTriageCounts["path_rule_"+key] = value
+	}
+	finishDefense()
+	recordAgentCheckpoint(db, task.ID, "defense_profile", "Project Defense Profile", "verification", len(defenseProfile.Facts), map[string]interface{}{
+		"policy": defenseProfile.Version, "facts": defenseProfile.Facts, "triage": defenseTriageCounts, "security_models": securityModels.Fingerprint(), "model_errors": securityModels.Errors,
+	})
 	// Review all candidates. The pipeline already has bounded per-request
 	// batches and provider/task concurrency. A top-N selection left the tail
 	// permanently unverified; it was never actually scheduled for another pass.
@@ -2445,6 +2467,18 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	// even though those chunks could have been processed by later batches.
 	inputSchedulingWindow := maxAIAgentFileInputs()
 	agentSourceFiles := prioritizeAIAgentSourceFiles(rootPath, files, selectedFindings, 0)
+	// Entry slices: one Scanner input per externally reachable entry point
+	// with its call closure; entry-reachable files are read first under the
+	// aggregate source budget.
+	var entrySlices []string
+	var entryReport entrySliceReport
+	if scanEntrySlicesEnabled(task) {
+		_, finishEntries := startPreparationProgress(db, task, "entry_slices", "入口切片与调用闭包", -1)
+		var reachableFiles map[string]bool
+		entrySlices, reachableFiles, entryReport = buildEntrySlices(rootPath, files, semanticIndex, defenseProfile)
+		agentSourceFiles = prioritizeReachableSourceFiles(rootPath, agentSourceFiles, reachableFiles)
+		finishEntries()
+	}
 	_, finishInputs := startPreparationProgress(db, task, "model_input", "模型输入分片准备", -1)
 	uncappedAgentFiles, inputBuildReport := buildAgentFileInputsWithReport(rootPath, agentSourceFiles, agentCodeChunkTokenLimit(runtime), semanticIndex)
 	finishInputs()
@@ -2535,6 +2569,11 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 	promptBudget := ai.PromptBudgetForRuntime(runtime)
 	agentContext = ai.BudgetAgentContext(agentContext, promptBudget.MaxInput*35/100)
+	// Rendered per finding/batch by category, so it is kept outside the
+	// shared context budget; the Analyzer reserves room for it.
+	if profileJSON := defenseProfileJSON(defenseProfile); profileJSON != "" {
+		agentContext["defense_profile_json"] = profileJSON
+	}
 	agentContext["agent_source_scope_complete"] = strconv.FormatBool(sourceScopeComplete)
 	sourceScopePercent := percentage(sourceFilesSelected, sourceFilesTotal)
 	if chunkPercent := percentage(sourceChunksSelected, sourceChunksTotal); chunkPercent < sourceScopePercent {
@@ -2571,6 +2610,19 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			notice += fmt.Sprintf("（另有 %d 个未展开路径）", len(sourceCoverage.UncoveredFiles)-len(displayedUncovered))
 		}
 		recordScanNotice(db, task, notice)
+	}
+	if len(entrySlices) > 0 {
+		agentFiles = append(append([]string(nil), entrySlices...), agentFiles...)
+	}
+	if plan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode); plan != nil {
+		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(plan)
+		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis", len(plan.Inputs), perspectivePlanSummary(plan))
+	}
+	if entryReport.Entries > 0 {
+		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
+		if entryReport.SkippedBudget > 0 || entryReport.Unresolved > 0 {
+			recordScanNotice(db, task, fmt.Sprintf("入口切片：共 %d 个入口，已打包 %d 个；超出切片预算 %d 个、处理函数未解析 %d 个（这些入口仍通过文件分片审计）。", entryReport.Entries, entryReport.Sliced, entryReport.SkippedBudget, entryReport.Unresolved))
+		}
 	}
 	trackedAdapter := ai.NewFatalLLMTrackingAdapter(adapter)
 	stageAdapter := func(model string) *ai.FatalLLMTrackingAdapter {
@@ -2617,6 +2669,8 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	scannerCompletedInputs, scannerResumeFindings := restoreScannerBatchCheckpoints(db, task.ID)
 
 	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
+	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
+	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile)
 	input := ai.AgentInput{
 		// The physical workspace contains the task UUID. It is not usable by the
 		// remote model and made otherwise identical paired scans receive
@@ -2630,8 +2684,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		ScannerCompletedInputs: scannerCompletedInputs,
 		ScannerResumeFindings:  scannerResumeFindings,
 		WorkerLimit:            runtime.PerTaskBurst,
-		PrepareFindingEvidence: semanticIndex.prepareFindingsObserved(db, task),
-		ResolveFindingEvidence: newRepositoryEvidenceResolver(rootPath, files, semanticIndex).resolve,
+		// Index-owned evidence first (it rebuilds RepositoryEvidence), then the
+		// deterministic prefetch merges predictable references on top.
+		PrepareFindingEvidence: composeFindingEvidencePreparers(semanticIndex.prepareFindingsObserved(db, task), prefetcher.prefetch),
+		ResolveFindingEvidence: evidenceResolver.resolve,
 		EvidenceRecoveryBudget: ai.NewCandidateEvidenceRecoveryBudget(6),
 		EvidenceRecoveryProgress: func(event ai.EvidenceRecoveryEvent) {
 			recordAgentCheckpoint(db, task.ID, "verification", "Evidence Recovery", "evidence_recovery", len(event.Trace.Steps), map[string]interface{}{"finding_id": event.CandidateID, "file_path": event.FilePath, "trace": event.Trace})
@@ -2658,6 +2714,18 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	ctx = ai.WithLLMTaskID(ctx, task.ID)
 	ctx, responseReuseObserver := ai.ObserveDeterministicResponseReuse(ctx)
 	orchestrator := ai.NewOrchestratorWithStageAdapters(trackedAdapter, trackedScanner, trackedAnalyzer, trackedConfirmer, agentTimeout)
+	// High-impact review. The second model is deliberately not wrapped in the
+	// fatal-error tracker: its unavailability withholds nothing and must never
+	// abort the scan.
+	highImpact := ai.HighImpactReviewConfig{Adversarial: runtime.AdversarialReview}
+	if secondRuntime, ok := ai.SecondOpinionRuntimeConfig(runtime); ok {
+		highImpact.SecondOpinion = ai.NewAdapterWithRuntimeConfig(secondRuntime)
+		agentContext["second_opinion_model"] = secondRuntime.Provider + "/" + secondRuntime.Model
+	}
+	orchestrator.ConfigureHighImpactReview(highImpact)
+	recordAgentCheckpoint(db, task.ID, "high_impact_review", "High-Impact Review", "verification", 0, map[string]interface{}{
+		"policy": ai.HighImpactReviewPolicy, "adversarial": highImpact.Adversarial, "second_opinion": agentContext["second_opinion_model"],
+	})
 	var agentProgressMu sync.Mutex
 	input.Progress = func(progress ai.AgentProgress) {
 		agentProgressMu.Lock()
@@ -2680,6 +2748,13 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			recordAgentCheckpoint(db, task.ID, firstNonEmpty(event.Agent, "orchestrator"), firstNonEmpty(event.Agent, "Agent Orchestrator"), "analysis", event.Iter, map[string]interface{}{"event_type": event.Type, "message": eventMessage, "findings": event.Findings, "agent_iteration": event.Iter, "next_agent": event.NextAgent, "snapshot": snapshot})
 		}
 	})
+	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
+	if err == nil {
+		recordEntryCoverage(db, task, entryReport)
+		if continuation := scheduleCoverageContinuation(db, task, sourceCoverage.UncoveredFiles, sourceCoverage.UncoveredReasons); continuation.Files > 0 {
+			recordAgentCheckpoint(db, task.ID, "coverage_continuation", "Coverage Continuation", "analysis", continuation.Files, map[string]interface{}{"decision": continuation})
+		}
+	}
 	responseReuse := responseReuseObserver.Snapshot()
 	log.Printf("[Scan %s] Scanner exact-response reuse enabled=%t cache_hits=%d coalesced_waiters=%d truncated_reuses=%d",
 		task.ID, responseReuseEnabled, responseReuse.CacheHits, responseReuse.CoalescedWaiters, responseReuse.TruncatedReuses)
@@ -3368,7 +3443,8 @@ func bypassesLLMChainVerification(finding models.Finding) bool {
 	case "license":
 		return isTrivyFinding(finding)
 	case "secret":
-		return findingHasStableSecretToolEvidence(finding)
+		// Unverified hits are routed to the model by tool triage.
+		return findingHasStableSecretToolEvidence(finding) && !findingHasTag(finding, secretModelTriageTag)
 	}
 
 	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
@@ -3408,7 +3484,7 @@ func requiresLLMVerification(finding models.Finding) bool {
 	scanners := append([]string{finding.Scanner}, EvidenceScannersFromJSON(finding.EvidenceJSON)...)
 	for _, scanner := range scanners {
 		switch strings.ToLower(strings.TrimSpace(scanner)) {
-		case "semgrep", "bandit", "gosec", "logic_semantic":
+		case "semgrep", "joern", "bandit", "gosec", "logic_semantic":
 			return true
 		}
 	}
@@ -3441,6 +3517,9 @@ func aiAgentFindingPriority(finding models.Finding) int {
 		score += 650
 	case scanner == "sink_discovery":
 		score += 600
+	case scanner == "joern":
+		// An interprocedural flow with both endpoints located.
+		score += 550
 	case strings.Contains(scanner, "semgrep"), strings.Contains(scanner, "gitleaks"), strings.Contains(scanner, "trufflehog"), strings.Contains(scanner, "bandit"), strings.Contains(scanner, "gosec"):
 		score += 400
 	case strings.Contains(scanner, "trivy"), strings.Contains(scanner, "osv"), strings.Contains(scanner, "npm-audit"):
@@ -3454,7 +3533,7 @@ func aiAgentFindingPriority(finding models.Finding) int {
 	if finding.Confidence > 0 {
 		score += int(finding.Confidence * 100)
 	}
-	return score
+	return score + defenseAssessmentPriorityDelta(finding)
 }
 
 func prioritizeAIAgentSourceFiles(rootPath string, files []string, findings []models.Finding, limit int) []string {
@@ -3973,7 +4052,7 @@ func modelFindingsToAgentInputs(findings []models.Finding) []ai.FindingInput {
 			VulnerabilityType:  finding.VulnerabilityType,
 			Title:              finding.Title,
 			Description:        finding.Description,
-			DataFlow:           appendTextBlock(finding.DataFlow, relatedCandidatePromptContext(finding.FindingMetadata)),
+			DataFlow:           appendTextBlock(appendTextBlock(finding.DataFlow, relatedCandidatePromptContext(finding.FindingMetadata)), defenseAssessmentPromptContext(finding.FindingMetadata)),
 			Source:             finding.Source,
 			Sink:               finding.Sink,
 			SourceVariable:     finding.SourceVariable,
@@ -4132,7 +4211,7 @@ func normalizeAgentScannerAttribution(value, toolRuleID string, evidenceScanners
 		return lower
 	case "sink_discovery":
 		return lower
-	case "semgrep", "bandit", "gosec", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gitleaks", "trufflehog", "verified_merged":
+	case "semgrep", "joern", "bandit", "gosec", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gitleaks", "trufflehog", "verified_merged":
 		if strings.TrimSpace(toolRuleID) != "" || stringSliceContainsFold(evidenceScanners, lower) {
 			return lower
 		}
@@ -5287,7 +5366,7 @@ func defaultPOC(category, title, filePath string, line int) string {
 
 func isExternalToolScanner(scannerName string) bool {
 	switch strings.ToLower(strings.TrimSpace(scannerName)) {
-	case "semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec":
+	case "semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec":
 		return true
 	default:
 		return false
@@ -5679,6 +5758,13 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		return nil, errScanCancelled
 	}
 	findings = filterFindingsBySelectedDimensions(task, findings)
+	// Deterministic part of tool triage for paths where the AI stage did not
+	// run (or failed); idempotent when it already ran.
+	var triageFiles []string
+	if findingsNeedDependencyReachability(findings) {
+		triageFiles, _ = collectFiles(codePath, "", task.Config)
+	}
+	findings, _ = triageDeterministicToolFindings(codePath, triageFiles, findings, toolTriageOptions{})
 	candidates := prepareCandidateFindings(db, task, codePath, findings)
 	if len(candidates) == 0 || activeScanCancelled(task) {
 		if activeScanCancelled(task) {
@@ -5688,6 +5774,18 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 	}
 	for index := range candidates {
 		candidates[index] = archiveFindingRepairSource(codePath, candidates[index])
+	}
+	// Re-derive claimed flows from the original source before the evidence
+	// contract and persistence (paths are still repository-relative here).
+	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
+	candidates, _ = applyAnalystPathRules(candidates, proofModels)
+	var proofCounts map[string]int
+	candidates, proofCounts = applyChainProofs(codePath, candidates, proofModels)
+	if len(proofCounts) > 0 {
+		recordAgentCheckpoint(db, task.ID, "chain_proof", "Deterministic Chain Proof", "verification", proofCounts[proofStatusVerified], map[string]interface{}{"version": chainProofVersion, "counts": proofCounts})
+		if proofCounts["downgraded"] > 0 {
+			recordScanNotice(db, task, fmt.Sprintf("确定性链路检查将 %d 个模型确认的发现降为待复核：引用节点不在源码中、经过净化函数或函数内无数据流；断点已写入缺失证据。", proofCounts["downgraded"]))
+		}
 	}
 	candidates = prefixSourceFindings(db, candidates, sourcePrefix)
 	if activeScanCancelled(task) {
@@ -6067,7 +6165,7 @@ func isGeneratedOrBundledSourceFinding(finding models.Finding) bool {
 		return true
 	}
 	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
-	return scanner == "semgrep" || scanner == "bandit" || scanner == "gosec" ||
+	return scanner == "semgrep" || scanner == "joern" || scanner == "bandit" || scanner == "gosec" ||
 		scanner == "sink_discovery" || scanner == "candidate" || strings.HasPrefix(scanner, "rule:")
 }
 
@@ -6422,6 +6520,7 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 			finding.ScanTaskID = task.ID
 			finding.ProjectID = task.ProjectID
 		}
+		finding.ConfidenceTier = computeFindingConfidenceTier(finding)
 		prepared = append(prepared, finding)
 	}
 	if invalidAICandidates > 0 {
@@ -7960,7 +8059,7 @@ func sourceLineCount(source string) int {
 func findingHasToolEvidence(finding models.Finding) bool {
 	text := strings.ToLower(strings.Join([]string{finding.Scanner, finding.Description, finding.DataFlow, finding.Category}, " "))
 	return textContainsAny(text,
-		"semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec",
+		"semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec",
 		"govulncheck", "snyk", "rule:", "cve-", "ghsa-", "osv-",
 	)
 }
@@ -8908,7 +9007,7 @@ func stripToolTitle(value string) string {
 
 func isToolCategory(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
+	case "semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
 		return true
 	default:
 		return false
@@ -9023,8 +9122,10 @@ func updateScanStats(db *gorm.DB, task *models.ScanTask, findings []models.Findi
 	})
 }
 
+// Informational component risks (unreachable or dev-only dependencies) stay
+// visible but are not counted as vulnerabilities.
 func findingIsReportable(finding models.Finding) bool {
-	return FindingIsFormal(finding)
+	return FindingIsFormal(finding) && FindingConfidenceTier(finding) != ConfidenceTierInformational
 }
 
 // FindingIsFormal is the single authoritative boundary between a persisted
@@ -9720,6 +9821,9 @@ func runSandboxToolsScan(db *gorm.DB, task *models.ScanTask, codePath, language 
 	results := tools.RunAllObserved(ctx, codePath, ".", language, 0, func(event sandbox.ToolRunEvent) {
 		recordSandboxToolRunEvent(db, task, event)
 	})
+	if scanJoernEnabled(task) && ctx.Err() == nil {
+		results = append(results, runObservedSandboxTool(db, task, "joern", func() sandbox.ToolScanResult { return tools.RunJoern(ctx, codePath, 0) }))
+	}
 
 	var findings []models.Finding
 	for _, result := range results {

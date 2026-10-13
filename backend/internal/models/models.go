@@ -391,6 +391,14 @@ type LLMConfig struct {
 	AgentRequestsPerSecond float64 `json:"agent_requests_per_second"`
 	ScannerBatchMax        int     `json:"scanner_batch_max"`
 
+	// 高危复核：Critical/High 确认后的对抗反驳与第二模型独立盲审
+	AdversarialReviewDisabled bool   `gorm:"not null;default:false" json:"adversarial_review_disabled"`
+	SecondOpinionProvider     string `gorm:"size:50" json:"second_opinion_provider"`
+	SecondOpinionModel        string `gorm:"size:100" json:"second_opinion_model"`
+	SecondOpinionBaseURL      string `gorm:"size:500" json:"second_opinion_base_url"`
+	SecondOpinionAPIKeyEnc    string `gorm:"type:text" json:"-"`
+	SecondOpinionAPIKeyMasked string `gorm:"size:120" json:"second_opinion_api_key_masked"`
+
 	// Embedding 配置
 	EmbeddingModel        string `gorm:"size:100" json:"embedding_model"`
 	EmbeddingBaseURL      string `gorm:"size:500" json:"embedding_base_url"`
@@ -652,6 +660,9 @@ type Finding struct {
 	EvidenceJSON         string     `gorm:"type:jsonb;default:'{}'" json:"evidence_json"`
 	EvidenceGrade        string     `gorm:"size:10;index" json:"evidence_grade"`
 	MissingEvidence      string     `gorm:"type:jsonb;default:'[]'" json:"missing_evidence"`
+	// ConfidenceTier separates deterministic proof from model-only agreement:
+	// confirmed, likely, needs_review, rejected, informational.
+	ConfidenceTier string `gorm:"size:20;index" json:"confidence_tier"`
 
 	ScanTask *ScanTask `gorm:"foreignKey:ScanTaskID" json:"scan_task,omitempty"`
 }
@@ -896,6 +907,33 @@ func (k *FindingReviewKnowledge) normalizeText() {
 	if strings.TrimSpace(k.Source) == "" {
 		k.Source = "manual_review"
 	}
+}
+
+// ProjectSecurityModel is a project-scoped entry of the security model library
+// (source, sink, sanitizer, global defense, auto-escaping context, or a path
+// classification). Entries learned from triage stay pending until an analyst
+// approves them; only approved entries influence a scan.
+type ProjectSecurityModel struct {
+	Base
+	ProjectID       string     `gorm:"type:uuid;index;not null" json:"project_id"`
+	Kind            string     `gorm:"size:20;index;not null" json:"kind"`
+	EntryJSON       string     `gorm:"type:jsonb;default:'{}'" json:"entry_json"`
+	Status          string     `gorm:"size:20;index;default:pending" json:"status"`
+	Origin          string     `gorm:"size:40;index;default:manual" json:"origin"`
+	SourceFindingID string     `gorm:"type:uuid;index" json:"source_finding_id"`
+	Reason          string     `gorm:"type:text" json:"reason"`
+	CreatedBy       string     `gorm:"type:uuid;index" json:"created_by"`
+	ReviewedBy      string     `gorm:"type:uuid;index" json:"reviewed_by"`
+	ReviewedAt      *time.Time `json:"reviewed_at"`
+
+	Project *Project `gorm:"foreignKey:ProjectID" json:"project,omitempty"`
+}
+
+func (ProjectSecurityModel) TableName() string { return "project_security_models" }
+
+func (m *ProjectSecurityModel) BeforeSave(tx *gorm.DB) error {
+	m.EntryJSON = normalizePostgresJSON(m.EntryJSON, true)
+	return nil
 }
 
 // AuditRule 审计规则
@@ -1146,6 +1184,7 @@ func AllModels() []interface{} {
 		&FindingChainEdge{},
 		&FindingReviewKnowledge{},
 		&FindingSuppressionRule{},
+		&ProjectSecurityModel{},
 		&AuditRuleSet{},
 		&AuditRuleSetVersion{},
 		&AuditRule{},

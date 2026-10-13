@@ -170,6 +170,9 @@ func modelFindingFromExternalTool(task *models.ScanTask, codePath string, result
 	evidence.Original = &originalToolPresentation{Title: title, Description: description, Suggestion: suggestion}
 	evidenceJSON, _ := json.Marshal(evidence)
 	dataFlow := externalToolDataFlow(tool, tf.FilePath, tf.LineNumber, evidenceCode)
+	if strings.TrimSpace(tf.DataFlow) != "" {
+		dataFlow = tf.DataFlow
+	}
 	if protectedTrivy && findingType == "dependency" {
 		dataFlow = trivyDependencyDataFlow(tf, evidenceCode)
 	} else if protectedTrivy && findingType == "misconfiguration" {
@@ -225,6 +228,11 @@ func modelFindingFromExternalTool(task *models.ScanTask, codePath string, result
 		VerificationStatus: verificationStatus,
 		VerificationReason: verificationReason,
 		Confidence:         0.8,
+	}
+	if findingType == "taint_flow" {
+		// A reachability path, not a verified vulnerability: sanitizers are
+		// not modeled, so the Analyzer must still decide.
+		finding.Confidence = 0.6
 	}
 	return guardCandidateResources(finding)
 }
@@ -390,7 +398,7 @@ func dedicatedSecretScanner(scanner string) bool {
 
 func isImmutableExternalScanner(scanner string) bool {
 	switch strings.ToLower(strings.TrimSpace(scanner)) {
-	case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "bandit", "gosec", "gitleaks", "trufflehog":
+	case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "joern", "bandit", "gosec", "gitleaks", "trufflehog":
 		return true
 	default:
 		return false

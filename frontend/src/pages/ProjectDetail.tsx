@@ -4,6 +4,7 @@ import { Alert, Badge, Button, Card, Checkbox, Col, Descriptions, Empty, Form, I
 import { ArrowLeftOutlined, BugOutlined, CheckCircleOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FireOutlined, PlayCircleOutlined, PlusOutlined, ProjectOutlined, ReloadOutlined, RiseOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 import PageHeader from '@/components/PageHeader'
 import BenchmarkQuality from '@/components/BenchmarkQuality'
+import SecurityModelPanel from '@/components/SecurityModelPanel'
 import { projectAPI, scanAPI } from '@/lib/api'
 import { useTranslation } from 'react-i18next'
 import { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
@@ -88,11 +89,15 @@ export default function ProjectDetail() {
   const [benchmarkScanId, setBenchmarkScanId] = useState<string | undefined>()
   const [repoModalOpen, setRepoModalOpen] = useState(false)
   const [benchmarkModalOpen, setBenchmarkModalOpen] = useState(false)
+  const [benchmarkImportOpen, setBenchmarkImportOpen] = useState(false)
+  const [benchmarkImportFile, setBenchmarkImportFile] = useState<File | null>(null)
+  const [benchmarkImporting, setBenchmarkImporting] = useState(false)
   const [repoForm] = Form.useForm()
   const [memberForm] = Form.useForm()
   const [scheduleForm] = Form.useForm()
   const [webhookForm] = Form.useForm()
   const [benchmarkForm] = Form.useForm()
+  const [benchmarkImportForm] = Form.useForm()
 
   const severityMeta: Record<string, { label: string; color: string; stroke: string }> = {
     critical: { label: t('severity.critical', '严重'), color: 'red', stroke: '#dc2626' },
@@ -200,6 +205,32 @@ export default function ProjectDetail() {
     setBenchmarkModalOpen(false)
     benchmarkForm.resetFields()
     load()
+  }
+
+  const importBenchmarks = async () => {
+    const values = await benchmarkImportForm.validateFields()
+    if (!benchmarkImportFile) {
+      message.error('请选择标注文件')
+      return
+    }
+    const data = new FormData()
+    data.append('file', benchmarkImportFile)
+    data.append('format', values.format || 'auto')
+    if (values.source_revision) data.append('source_revision', values.source_revision)
+    if (values.path_prefix) data.append('path_prefix', values.path_prefix)
+    setBenchmarkImporting(true)
+    try {
+      const result: any = await projectAPI.importBenchmarks(id, data)
+      const warnings: string[] = result?.warnings || []
+      message.success(`已导入 ${result?.created ?? 0} 个样本，跳过重复 ${result?.skipped_duplicates ?? 0} 个${warnings.length ? `，${warnings.length} 条警告` : ''}`)
+      if (warnings.length) Modal.warning({ title: '导入警告（这些行未导入）', content: <div style={{ maxHeight: 320, overflow: 'auto' }}>{warnings.map((item) => <p key={item} className="m-0 text-xs">{item}</p>)}</div> })
+      setBenchmarkImportOpen(false)
+      setBenchmarkImportFile(null)
+      benchmarkImportForm.resetFields()
+      await load()
+    } finally {
+      setBenchmarkImporting(false)
+    }
   }
 
   const deleteBenchmark = async (caseId: string) => {
@@ -570,6 +601,7 @@ export default function ProjectDetail() {
                     <Button icon={<ExperimentOutlined />} onClick={evaluateBenchmark}>{t('projectDetail.runEval', '运行评估')}</Button>
                     <Button icon={<DownloadOutlined />} disabled={!selectedQualityRunId} onClick={() => downloadBenchmark('html')}>HTML</Button>
                     <Button icon={<DownloadOutlined />} disabled={!selectedQualityRunId} onClick={() => downloadBenchmark('pdf')}>PDF</Button>
+                    <Button icon={<UploadOutlined />} onClick={() => setBenchmarkImportOpen(true)}>导入标注集</Button>
                     <Button type="primary" icon={<PlusOutlined />} onClick={() => setBenchmarkModalOpen(true)}>{t('projectDetail.addBenchmark', '添加样本')}</Button>
                   </Space>
                 }
@@ -606,6 +638,11 @@ export default function ProjectDetail() {
                 />
               </Card>
             ),
+          },
+          {
+            key: 'security-models',
+            label: '防御学习',
+            children: <SecurityModelPanel projectId={id} />,
           },
           {
             key: 'collaboration',
@@ -655,6 +692,27 @@ export default function ProjectDetail() {
           ]} /></Form.Item>
           <Form.Item name="repo_url" label={t('projectDetail.address', '地址')} rules={[{ required: true }]}><Input /></Form.Item>
           <Form.Item name="branch" label={t('projects.branch', '分支')} initialValue="main"><Input /></Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal title="导入评估标注集" open={benchmarkImportOpen} confirmLoading={benchmarkImporting} onOk={importBenchmarks} onCancel={() => setBenchmarkImportOpen(false)}>
+        <Alert showIcon type="info" className="mb-3" message="导入的标签只用于质量评估，不进入扫描提示词、判定缓存或误报抑制。"
+          description="支持 OWASP Benchmark expectedresults CSV、修复前/修复后提交对 JSON、人工审计报告标签（JSON 或带表头 CSV：file_path,line,cwe,expectation,title）。分析员每次标记“确认/误报”也会自动沉淀为样本。" />
+        <Form form={benchmarkImportForm} layout="vertical" initialValues={{ format: 'auto' }}>
+          <Form.Item name="format" label="标注格式"><Select options={[
+            { value: 'auto', label: '自动识别' },
+            { value: 'owasp_benchmark_csv', label: 'OWASP Benchmark expectedresults CSV' },
+            { value: 'fix_pairs_json', label: '漏洞修复对 JSON（修复前为正例、修复后为负例）' },
+            { value: 'audit_labels', label: '人工审计标签 JSON / CSV' },
+          ]} /></Form.Item>
+          <Form.Item label="标注文件" required>
+            <Upload maxCount={1} beforeUpload={(file) => { setBenchmarkImportFile(file); return false }} onRemove={() => setBenchmarkImportFile(null)}
+              fileList={benchmarkImportFile ? [{ uid: '1', name: benchmarkImportFile.name, status: 'done' } as any] : []}>
+              <Button icon={<UploadOutlined />}>选择文件</Button>
+            </Upload>
+          </Form.Item>
+          <Form.Item name="source_revision" label="源码版本（可选，完整 Git SHA；用于绑定标签适用的版本）"><Input /></Form.Item>
+          <Form.Item name="path_prefix" label="OWASP Benchmark 用例目录（可选）"><Input placeholder="src/main/java/org/owasp/benchmark/testcode/" /></Form.Item>
         </Form>
       </Modal>
 

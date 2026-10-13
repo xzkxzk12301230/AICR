@@ -1,0 +1,53 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeFile(t *testing.T, dir, name, content string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestEvalGateEndToEnd(t *testing.T) {
+	dir := t.TempDir()
+	labels := writeFile(t, dir, "expected.csv", "# test name, category, real vulnerability, cwe\nBenchmarkTest00001,sqli,true,89\nBenchmarkTest00002,sqli,true,89\nBenchmarkTest00003,sqli,false,89\n")
+	prefix := "src/main/java/org/owasp/benchmark/testcode/"
+	good := []map[string]interface{}{
+		{"file_path": prefix + "BenchmarkTest00001.java", "line_number": 40, "cwe": "CWE-89", "title": "SQL 注入", "verification_status": "confirmed"},
+		{"file_path": prefix + "BenchmarkTest00002.java", "line_number": 41, "cwe": "CWE-89", "title": "SQL 注入", "verification_status": "confirmed"},
+	}
+	raw, _ := json.Marshal(good)
+	goodPath := writeFile(t, dir, "good.json", string(raw))
+	baseline := filepath.Join(dir, "baseline.json")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-labels", labels, "-findings", goodPath, "-out", baseline}, &out, &errOut); code != 0 {
+		t.Fatalf("baseline run exit=%d stderr=%s", code, errOut.String())
+	}
+	bad := []map[string]interface{}{good[0], {"file_path": prefix + "BenchmarkTest00003.java", "line_number": 9, "cwe": "CWE-89", "title": "SQL 注入", "verification_status": "confirmed"}}
+	raw, _ = json.Marshal(map[string]interface{}{"task": "x", "findings": bad})
+	badPath := writeFile(t, dir, "bad.json", string(raw))
+	out.Reset()
+	if code := run([]string{"-labels", labels, "-findings", badPath, "-baseline", baseline}, &out, &errOut); code != 1 {
+		t.Fatalf("regression must exit 1, got %d: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "REGRESSION") {
+		t.Fatalf("violations must be printed: %s", out.String())
+	}
+	out.Reset()
+	if code := run([]string{"-labels", labels, "-findings", goodPath, "-baseline", baseline}, &out, &errOut); code != 0 {
+		t.Fatalf("unchanged run must pass, got %d: %s", code, out.String())
+	}
+	if code := run([]string{"-labels", labels}, &out, &errOut); code != 2 {
+		t.Fatal("missing input must exit 2")
+	}
+}

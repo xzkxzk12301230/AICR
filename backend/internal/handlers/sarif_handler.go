@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
 )
 
@@ -56,6 +57,7 @@ func buildSARIFReport(task models.ScanTask, findings []models.Finding) gin.H {
 		results = append(results, gin.H{
 			"ruleId":  ruleID,
 			"level":   sarifLevel(finding),
+			"rank":    sarifConfidenceRank(finding),
 			"message": gin.H{"text": firstNonEmpty(finding.Title, finding.Description, "Security finding")},
 			"locations": []gin.H{{
 				"physicalLocation": gin.H{
@@ -71,6 +73,7 @@ func buildSARIFReport(task models.ScanTask, findings []models.Finding) gin.H {
 				"confidence":          finding.Confidence,
 				"verification_status": finding.VerificationStatus,
 				"verification_reason": finding.VerificationReason,
+				"confidence_tier":     scan.FindingConfidenceTier(finding),
 				"evidence_grade":      finding.EvidenceGrade,
 				"evidence_json":       finding.EvidenceJSON,
 			},
@@ -146,4 +149,20 @@ func firstPositive(values ...int) int {
 		}
 	}
 	return 1
+}
+
+// sarifConfidenceRank maps the confidence tier to SARIF's 0-100 rank so code
+// scanning UIs order deterministic confirmations before model-only ones.
+func sarifConfidenceRank(finding models.Finding) float64 {
+	switch scan.FindingConfidenceTier(finding) {
+	case scan.ConfidenceTierConfirmed:
+		return 90
+	case scan.ConfidenceTierLikely:
+		return 70
+	case scan.ConfidenceTierNeedsReview:
+		return 40
+	case scan.ConfidenceTierInformational:
+		return 10
+	}
+	return 0
 }

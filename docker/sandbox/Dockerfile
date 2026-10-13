@@ -152,6 +152,28 @@ RUN unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY && \
 # one-shot updater. Scan containers mount the volume read-only.
 RUN mkdir -p /opt/trivy-cache && chmod a+rX /opt/trivy-cache
 
+# Optional: Joern code property graph for interprocedural taint candidates.
+# Off by default (adds ~1 GB). Build with --build-arg INSTALL_JOERN=true and
+# enable per deployment with AICR_JOERN_ENABLED=true. Joern needs JDK 21, so
+# it gets its own JRE and a wrapper; the image's JDK 17 is untouched.
+ARG INSTALL_JOERN=false
+ARG JOERN_VERSION=""
+RUN if [ "${INSTALL_JOERN}" = "true" ]; then \
+      set -eux; \
+      unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY; \
+      mkdir -p /opt/joern-jre /opt/joern; \
+      curl -fL --retry 3 "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jre/hotspot/normal/eclipse" -o /tmp/jre.tar.gz; \
+      tar -xzf /tmp/jre.tar.gz -C /opt/joern-jre --strip-components=1; \
+      if [ -n "${JOERN_VERSION}" ]; then joern_url="https://github.com/joernio/joern/releases/download/v${JOERN_VERSION}/joern-cli.zip"; \
+      else joern_url="https://github.com/joernio/joern/releases/latest/download/joern-cli.zip"; fi; \
+      curl -fL --retry 3 "${joern_url}" -o /tmp/joern-cli.zip; \
+      unzip -q /tmp/joern-cli.zip -d /opt/joern; \
+      rm -f /tmp/jre.tar.gz /tmp/joern-cli.zip; \
+      printf '#!/bin/sh\nexport JAVA_HOME=/opt/joern-jre\nexport PATH=/opt/joern-jre/bin:$PATH\nexec /opt/joern/joern-cli/joern "$@"\n' > /usr/local/bin/joern; \
+      chmod 0755 /usr/local/bin/joern; \
+      chmod -R a+rX /opt/joern /opt/joern-jre; \
+    fi
+
 COPY rules /opt/aicr-rules
 RUN semgrep --test --config /opt/aicr-rules/semgrep/aicr-security.yml /opt/aicr-rules/semgrep/tests
 

@@ -108,6 +108,7 @@ if ! $REUSE_IMAGES; then
   log "Building sandbox image $SANDBOX_IMAGE (this is the largest image)"
   docker build --pull --platform linux/amd64 \
     --build-arg "GO_DOWNLOAD_BASE=${GO_DOWNLOAD_BASE:-https://golang.google.cn/dl}" \
+    --build-arg "INSTALL_JOERN=${INSTALL_JOERN:-false}" \
     -t "$SANDBOX_IMAGE" \
     "$PROJECT_ROOT/docker/sandbox"
 

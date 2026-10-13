@@ -463,6 +463,11 @@ function LLMConfigTab() {
         : Math.min(Number(config?.concurrent) || 5, 6),
       agent_requests_per_second: Number(config?.agent_requests_per_second) > 0 ? Number(config.agent_requests_per_second) : 6,
       scanner_batch_max: Number(config?.scanner_batch_max) > 0 ? Number(config.scanner_batch_max) : 16,
+      adversarial_review: !config?.adversarial_review_disabled,
+      second_opinion_provider: config?.second_opinion_provider || '',
+      second_opinion_model: config?.second_opinion_model || '',
+      second_opinion_base_url: config?.second_opinion_base_url || '',
+      second_opinion_api_key: '',
       embedding_model: config?.embedding_model || 'text-embedding-3-small',
       embedding_base_url: config?.embedding_base_url || '',
       embedding_api_key: '',
@@ -594,6 +599,11 @@ function LLMConfigTab() {
         agent_per_task_burst: values.agent_per_task_burst ?? 6,
         agent_requests_per_second: values.agent_requests_per_second ?? 6,
         scanner_batch_max: values.scanner_batch_max ?? 16,
+        adversarial_review: values.adversarial_review !== false,
+        second_opinion_provider: values.second_opinion_provider || '',
+        second_opinion_model: values.second_opinion_model || '',
+        second_opinion_base_url: values.second_opinion_base_url || '',
+        second_opinion_api_key: values.second_opinion_api_key || '',
         embedding_model: values.embedding_model || '',
         embedding_base_url: values.embedding_base_url || '',
         embedding_api_key: values.embedding_api_key || '',
@@ -927,6 +937,40 @@ function LLMConfigTab() {
                   <Col xs={24} sm={12} md={6}>
                     <Form.Item label="Scanner 自适应批次上限" name="scanner_batch_max" tooltip="上下文不足、超时或截断时会自动缩小，不丢弃分片">
                       <InputNumber min={1} max={32} precision={0} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                </Row>
+                <Alert
+                  type="info"
+                  showIcon
+                  style={{ marginBottom: 16 }}
+                  message="高危复核（Critical / High）"
+                  description="模型确认的严重/高危发现会再经过一次对抗反驳：只有引用原始源码精确行的反证才会撤回“已确认”，改为待复核。可另配一个不同厂商的模型做同题独立盲审，两者结论一致才保持确认；第二模型不可用时不影响结果。两项检查都不会把发现判为误报。"
+                />
+                <Row gutter={16}>
+                  <Col xs={24} md={6}>
+                    <Form.Item label="对抗反驳复核" name="adversarial_review" valuePropName="checked">
+                      <Switch />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} md={6}>
+                    <Form.Item label="第二模型提供方" name="second_opinion_provider" tooltip="留空表示与默认模型同一提供方">
+                      <Input placeholder="如 deepseek / openai / claude" />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} md={6}>
+                    <Form.Item label="第二模型名称" name="second_opinion_model" tooltip="留空则不启用跨模型盲审">
+                      <Input placeholder="留空不启用" />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} md={6}>
+                    <Form.Item label="第二模型 Base URL" name="second_opinion_base_url">
+                      <Input placeholder="留空使用提供方默认地址" />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} md={12}>
+                    <Form.Item label="第二模型 API Key" name="second_opinion_api_key" tooltip="不同提供方必须单独填写；同一提供方与地址时可留空沿用默认密钥">
+                      <Input.Password placeholder={loadedConfig?.second_opinion_api_key_masked ? `已保存 ${loadedConfig.second_opinion_api_key_masked}，留空保持不变` : '不同提供方时必填'} autoComplete="new-password" />
                     </Form.Item>
                   </Col>
                 </Row>

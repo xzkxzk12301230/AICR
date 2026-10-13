@@ -392,7 +392,7 @@ func (h *Handler) ListFindings(c *gin.Context) {
 	if severity != "" {
 		query = query.Where("severity = ?", severity)
 	}
-	query = applyFindingVisibilityScope(query, "", status, strings.EqualFold(c.Query("include_review"), "true"))
+	query = applyFindingVisibilityScopeWithTier(query, "", status, strings.EqualFold(c.Query("include_review"), "true"), c.Query("confidence_tier"))
 	if scanner != "" {
 		query = query.Where("(scanner = ? OR CAST(evidence_json AS TEXT) ILIKE ?)", scanner, "%\""+scanner+"\"%")
 	}
@@ -473,7 +473,7 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 	if severity != "" {
 		query = query.Where("findings.severity = ?", severity)
 	}
-	query = applyFindingVisibilityScope(query, "findings", status, strings.EqualFold(c.Query("include_review"), "true"))
+	query = applyFindingVisibilityScopeWithTier(query, "findings", status, strings.EqualFold(c.Query("include_review"), "true"), c.Query("confidence_tier"))
 	if projectID != "" {
 		query = query.Where("findings.project_id = ?", projectID)
 	}
@@ -1166,7 +1166,7 @@ func stripScannerTitle(value string) string {
 
 func isScannerCategory(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
+	case "semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
 		return true
 	default:
 		return false
@@ -1240,6 +1240,11 @@ func (h *Handler) UpdateFindingStatus(c *gin.Context) {
 }
 
 func (h *Handler) recordFindingReviewKnowledge(c *gin.Context, finding models.Finding, verdict string) error {
+	// Every analyst verdict also becomes an evaluation label. A missing source
+	// snapshot is not an error for the triage request itself.
+	if err := scan.RecordTriageBenchmarkLabel(h.DB, finding, verdict); err != nil {
+		log.Printf("[Review] triage benchmark label for finding %s not recorded: %v", finding.ID, err)
+	}
 	switch verdict {
 	case "false_positive", "confirmed", "ignored":
 	default:
@@ -1623,6 +1628,7 @@ func buildScanMarkdownReport(task *models.ScanTask) string {
 		if verification := reportVerificationLabel(f.VerificationStatus); verification != "" {
 			b.WriteString(fmt.Sprintf("- **AI Verification**: %s\n", verification))
 		}
+		b.WriteString(fmt.Sprintf("- **可信度分级**: %s\n", reportConfidenceTierLabel(f)))
 		if reason := strings.TrimSpace(f.VerificationReason); reason != "" {
 			b.WriteString(fmt.Sprintf("- **Verification Reason**: %s\n", reason))
 		}
@@ -1773,7 +1779,7 @@ func buildReadableHTMLReport(task *models.ScanTask) string {
 		detailBlocks.WriteString(fmt.Sprintf(`<div class="kv"><span>类别</span><strong>%s</strong><span>状态</span><strong>%s</strong><span>AI Verification</span><strong>%s</strong><span>CWE</span><strong>%s</strong></div>`,
 			html.EscapeString(firstNonEmpty(finding.Category, "-")),
 			html.EscapeString(firstNonEmpty(finding.Status, "open")),
-			html.EscapeString(firstNonEmpty(reportVerificationLabel(finding.VerificationStatus), "-")),
+			html.EscapeString(firstNonEmpty(reportVerificationLabel(finding.VerificationStatus), "-")+" · "+reportConfidenceTierLabel(finding)),
 			html.EscapeString(firstNonEmpty(finding.CWE, "-")),
 		))
 		writeHTMLSection(&detailBlocks, "Verification Reason", reportTruncate(finding.VerificationReason, 1000), false)
@@ -1855,6 +1861,7 @@ func buildReadablePDFReportText(task *models.ScanTask) string {
 		if verification := reportVerificationLabel(finding.VerificationStatus); verification != "" {
 			b.WriteString("AI Verification: " + verification + "\n")
 		}
+		b.WriteString("可信度分级: " + reportConfidenceTierLabel(finding) + "\n")
 		if reason := reportTruncate(finding.VerificationReason, 220); reason != "" {
 			b.WriteString("Verification Reason: " + reason + "\n")
 		}
@@ -1933,6 +1940,21 @@ func reportSeverityLabel(severity string) string {
 		return "低危"
 	default:
 		return "信息"
+	}
+}
+
+func reportConfidenceTierLabel(finding models.Finding) string {
+	switch scan.FindingConfidenceTier(finding) {
+	case scan.ConfidenceTierConfirmed:
+		return "确定性确认（源码链路已由主机复核 / 工具确定性证据 / 人工确认）"
+	case scan.ConfidenceTierLikely:
+		return "模型确认（较可信，确定性检查未覆盖）"
+	case scan.ConfidenceTierInformational:
+		return "组件风险（不可达或仅开发依赖）"
+	case scan.ConfidenceTierRejected:
+		return "已排除"
+	default:
+		return "待复核"
 	}
 }
 

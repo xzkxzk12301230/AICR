@@ -149,7 +149,7 @@ func normalizeSourceFindingIdentityPresentation(finding models.Finding) models.F
 	}
 	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
 	sourceScanner := scanner == "rule" || scanner == "sink_discovery" || scanner == "verified_merged" ||
-		scanner == "semgrep" || scanner == "bandit" || scanner == "gosec" ||
+		scanner == "semgrep" || scanner == "joern" || scanner == "bandit" || scanner == "gosec" ||
 		scanner == "gitleaks" || scanner == "trufflehog" || strings.HasPrefix(scanner, "rule:")
 	if !sourceScanner {
 		return finding

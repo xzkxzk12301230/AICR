@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const automatedVerdictContractVersion = "aicr-exact-verdict-v23-source-only-repair-and-reconciliation"
+const automatedVerdictContractVersion = "aicr-exact-verdict-v24-defense-profile-chain-proof-high-impact"
 
 type exactVerdictCacheStats struct {
 	Eligible  int

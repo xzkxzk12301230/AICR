@@ -28,6 +28,7 @@ import { scanAPI, projectAPI, type FindingFixCodeResult } from '@/lib/api'
 import { findingIsTrivy, findingRemediationView, findingSourceText } from '@/lib/findingSource'
 import i18n from '@/i18n'
 import { SeverityPill } from '@/components/Pills'
+import { REVIEW_TAG_LABELS, confidenceTierMeta, findingTags } from '@/lib/confidenceTier'
 
 type FlowRole = 'source' | 'propagation' | 'sink' | ''
 
@@ -495,6 +496,51 @@ function findingIsConfigurationIssue(finding: any, evidence: Record<string, any>
   const scanner = firstText(evidence.tool, finding?.scanner).toLowerCase()
   const ruleID = firstText(evidence.rule_id, finding?.matched_rule_code).toUpperCase()
   return scanner === 'trivy' && /^(?:AVD-)?DS-/.test(ruleID)
+}
+
+const PROOF_STATUS_TEXT: Record<string, { type: 'success' | 'warning' | 'info'; text: string }> = {
+  verified: { type: 'success', text: '确定性链路检查：已在原始源码中逐行证实' },
+  broken: { type: 'warning', text: '确定性链路检查：发现断点' },
+  unknown: { type: 'info', text: '确定性链路检查：未能完全证实（不代表误报）' },
+}
+
+// Host-side deterministic observations: chain proof, dependency reachability
+// and defense-profile assessment. They explain the confidence tier.
+function DeterministicChecks({ metadata }: { metadata: Record<string, any> }) {
+  const proof = asRecord(metadata.deterministic_proof)
+  const reachability = asRecord(metadata.dependency_reachability)
+  const defense = asRecord(metadata.defense_profile_assessment)
+  const proofStatus = PROOF_STATUS_TEXT[textValue(proof?.status)]
+  if (!proofStatus && !reachability && !defense) return null
+  const proofBreak = asRecord(proof?.break)
+  return (
+    <section className="space-y-2">
+      {proofStatus && (
+        <Alert
+          type={proofStatus.type}
+          showIcon
+          message={proofStatus.text}
+          description={[textValue(proof?.reason), proofBreak ? `断点：${textValue(proofBreak.node)} — ${textValue(proofBreak.detail)}` : ''].filter(Boolean).join('；')}
+        />
+      )}
+      {reachability && (
+        <Alert
+          type={['unreachable', 'dev_only'].includes(textValue(reachability.status)) ? 'info' : 'warning'}
+          showIcon
+          message={`依赖可达性：${({ reachable: '调用可达', imported: '业务代码已导入', unreachable: '不可达（组件风险）', dev_only: '仅开发依赖（组件风险）', unknown: '无法判定' } as Record<string, string>)[textValue(reachability.status)] || textValue(reachability.status)}`}
+          description={[textValue(reachability.reason), textValue(reachability.evidence)].filter(Boolean).join('；')}
+        />
+      )}
+      {defense && (
+        <Alert
+          type="info"
+          showIcon
+          message={`防御画像预判：${textValue(defense.engine) || textValue(defense.decision)}`}
+          description={[textValue(defense.reason), ...(Array.isArray(defense.evidence) ? defense.evidence.map(textValue) : [])].filter(Boolean).join('；')}
+        />
+      )}
+    </section>
+  )
 }
 
 function findingMetadataRecord(finding: any) {
@@ -992,6 +1038,14 @@ export default function FindingDetailModal({
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Tag color={currentStatus.color}>{currentStatus.text}</Tag>
               {verification && <Tag color={currentVerification.color}>{currentVerification.text}</Tag>}
+              {confidenceTierMeta(finding.confidence_tier) && (
+                <Tooltip title={confidenceTierMeta(finding.confidence_tier)?.tip}>
+                  <Tag color={confidenceTierMeta(finding.confidence_tier)?.color}>{confidenceTierMeta(finding.confidence_tier)?.text}</Tag>
+                </Tooltip>
+              )}
+              {findingTags(finding).filter((tag) => REVIEW_TAG_LABELS[tag]).map((tag) => (
+                <Tag key={tag} color={REVIEW_TAG_LABELS[tag].color}>{REVIEW_TAG_LABELS[tag].text}</Tag>
+              ))}
               {grade && <Tag color={currentGrade.color}>{currentGrade.text}</Tag>}
               {finding.cwe && <Tag color="volcano">{finding.cwe}</Tag>}
               {finding.cve && <Tag color="red">{finding.cve}</Tag>}
@@ -1012,6 +1066,8 @@ export default function FindingDetailModal({
                   description={reason || '证据尚未达到正式报告门槛，请结合代码上下文确认。'}
                 />
               )}
+
+              <DeterministicChecks metadata={metadata} />
 
               {locations.length > 1 && (
                 <section>
