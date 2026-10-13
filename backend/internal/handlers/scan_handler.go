@@ -1166,7 +1166,7 @@ func stripScannerTitle(value string) string {
 
 func isScannerCategory(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
+	case "semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
 		return true
 	default:
 		return false

@@ -3432,7 +3432,7 @@ func isHeuristicStaticToolFinding(finding FindingInput) bool {
 	scanners := append([]string{finding.Scanner}, finding.EvidenceScanners...)
 	for _, scanner := range scanners {
 		switch strings.ToLower(strings.TrimSpace(scanner)) {
-		case "semgrep", "bandit", "gosec":
+		case "semgrep", "joern", "bandit", "gosec":
 			return true
 		}
 	}
@@ -5865,7 +5865,7 @@ var genericFindingContextLabels = map[string]bool{
 	"database": true, "network": true, "storage": true, "logging": true, "session": true, "cookie": true,
 	"header": true, "request": true, "response": true, "upload": true, "redirect": true,
 	"serialization": true, "deserialization": true, "injection": true,
-	"semgrep": true, "bandit": true, "gosec": true, "trivy": true, "gitleaks": true, "trufflehog": true,
+	"semgrep": true, "joern": true, "bandit": true, "gosec": true, "trivy": true, "gitleaks": true, "trufflehog": true,
 	"osv": true, "osv scanner": true, "scanner": true, "tool": true,
 	"critical": true, "high": true, "medium": true, "low": true, "info": true, "informational": true,
 	"index": true, "main": true, "default": true, "base": true, "common": true, "core": true,
@@ -6542,7 +6542,7 @@ func isProtectedToolFindingInput(finding FindingInput) bool {
 	scanners := append([]string{finding.Scanner}, finding.EvidenceScanners...)
 	for _, scanner := range scanners {
 		switch strings.ToLower(strings.TrimSpace(scanner)) {
-		case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "bandit", "gosec", "gitleaks", "trufflehog":
+		case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "joern", "bandit", "gosec", "gitleaks", "trufflehog":
 			return true
 		}
 	}

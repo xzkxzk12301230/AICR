@@ -42,6 +42,9 @@ type ToolFinding struct {
 	// Never serialize the detected secret into checkpoints or finding evidence.
 	SecretRaw      string `json:"-"`
 	SecretVerified bool   `json:"secret_verified,omitempty"`
+	// DataFlow is a tool-reported Source -> Sink path (Joern), rendered in the
+	// Source/Propagation/Sink format the verification stages expect.
+	DataFlow string `json:"data_flow,omitempty"`
 }
 
 // ToolScanResult 工具扫描结果

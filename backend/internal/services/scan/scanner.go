@@ -3482,7 +3482,7 @@ func requiresLLMVerification(finding models.Finding) bool {
 	scanners := append([]string{finding.Scanner}, EvidenceScannersFromJSON(finding.EvidenceJSON)...)
 	for _, scanner := range scanners {
 		switch strings.ToLower(strings.TrimSpace(scanner)) {
-		case "semgrep", "bandit", "gosec", "logic_semantic":
+		case "semgrep", "joern", "bandit", "gosec", "logic_semantic":
 			return true
 		}
 	}
@@ -3515,6 +3515,9 @@ func aiAgentFindingPriority(finding models.Finding) int {
 		score += 650
 	case scanner == "sink_discovery":
 		score += 600
+	case scanner == "joern":
+		// An interprocedural flow with both endpoints located.
+		score += 550
 	case strings.Contains(scanner, "semgrep"), strings.Contains(scanner, "gitleaks"), strings.Contains(scanner, "trufflehog"), strings.Contains(scanner, "bandit"), strings.Contains(scanner, "gosec"):
 		score += 400
 	case strings.Contains(scanner, "trivy"), strings.Contains(scanner, "osv"), strings.Contains(scanner, "npm-audit"):
@@ -4206,7 +4209,7 @@ func normalizeAgentScannerAttribution(value, toolRuleID string, evidenceScanners
 		return lower
 	case "sink_discovery":
 		return lower
-	case "semgrep", "bandit", "gosec", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gitleaks", "trufflehog", "verified_merged":
+	case "semgrep", "joern", "bandit", "gosec", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gitleaks", "trufflehog", "verified_merged":
 		if strings.TrimSpace(toolRuleID) != "" || stringSliceContainsFold(evidenceScanners, lower) {
 			return lower
 		}
@@ -5361,7 +5364,7 @@ func defaultPOC(category, title, filePath string, line int) string {
 
 func isExternalToolScanner(scannerName string) bool {
 	switch strings.ToLower(strings.TrimSpace(scannerName)) {
-	case "semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec":
+	case "semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec":
 		return true
 	default:
 		return false
@@ -6160,7 +6163,7 @@ func isGeneratedOrBundledSourceFinding(finding models.Finding) bool {
 		return true
 	}
 	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
-	return scanner == "semgrep" || scanner == "bandit" || scanner == "gosec" ||
+	return scanner == "semgrep" || scanner == "joern" || scanner == "bandit" || scanner == "gosec" ||
 		scanner == "sink_discovery" || scanner == "candidate" || strings.HasPrefix(scanner, "rule:")
 }
 
@@ -8054,7 +8057,7 @@ func sourceLineCount(source string) int {
 func findingHasToolEvidence(finding models.Finding) bool {
 	text := strings.ToLower(strings.Join([]string{finding.Scanner, finding.Description, finding.DataFlow, finding.Category}, " "))
 	return textContainsAny(text,
-		"semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec",
+		"semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec",
 		"govulncheck", "snyk", "rule:", "cve-", "ghsa-", "osv-",
 	)
 }
@@ -9002,7 +9005,7 @@ func stripToolTitle(value string) string {
 
 func isToolCategory(value string) bool {
 	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "semgrep", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
+	case "semgrep", "joern", "bandit", "gitleaks", "trufflehog", "trivy", "osv-scanner", "npm-audit", "pip-audit", "gosec", "ai_llm", "rule", "regex":
 		return true
 	default:
 		return false
@@ -9816,6 +9819,9 @@ func runSandboxToolsScan(db *gorm.DB, task *models.ScanTask, codePath, language 
 	results := tools.RunAllObserved(ctx, codePath, ".", language, 0, func(event sandbox.ToolRunEvent) {
 		recordSandboxToolRunEvent(db, task, event)
 	})
+	if scanJoernEnabled(task) && ctx.Err() == nil {
+		results = append(results, runObservedSandboxTool(db, task, "joern", func() sandbox.ToolScanResult { return tools.RunJoern(ctx, codePath, 0) }))
+	}
 
 	var findings []models.Finding
 	for _, result := range results {

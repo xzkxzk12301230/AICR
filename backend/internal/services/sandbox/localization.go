@@ -391,6 +391,8 @@ func toolChineseDisplayName(tool string) string {
 		return "TruffleHog"
 	case "trivy":
 		return "Trivy"
+	case "joern":
+		return "Joern"
 	default:
 		return firstNonEmptyString(strings.TrimSpace(tool), "外部安全工具")
 	}
