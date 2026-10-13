@@ -31,6 +31,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	labelsPath := flags.String("labels", "", "labeled corpus: OWASP Benchmark expectedresults CSV, fix-pair JSON or audit labels JSON/CSV")
 	labelsFormat := flags.String("labels-format", "auto", "auto | owasp_benchmark_csv | fix_pairs_json | audit_labels")
 	findingsPath := flags.String("findings", "", "exported findings.json (JSON array or {\"findings\": [...]})")
+	repeatPath := flags.String("repeat-findings", "", "optional second export of the same commit and labels; adds run-to-run stability metrics")
 	taskPath := flags.String("task", "", "optional task_summary.json for source-revision applicability")
 	revision := flags.String("revision", "", "git revision of the scanned source (when -task is not given)")
 	pathPrefix := flags.String("path-prefix", "", "OWASP Benchmark test-code directory override")
@@ -45,6 +46,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	maxNewNegatives := flags.Int("max-new-confirmed-negatives", defaults.MaxNewConfirmedNegatives, "allowed increase of labeled negatives that are formally reported")
 	maxPendingIncrease := flags.Float64("max-pending-rate-increase", defaults.MaxPendingRateIncrease, "allowed increase of positives left pending review")
 	allowDatasetChange := flags.Bool("allow-dataset-change", false, "compare even when the labeled dataset fingerprint changed")
+	minStability := flags.Float64("min-stability-jaccard", defaults.MinStabilityJaccard, "minimum overlap of confirmed findings between two runs (0 disables; needs -repeat-findings)")
+	maxStabilityDrop := flags.Float64("max-stability-drop", defaults.MaxStabilityDrop, "allowed absolute drop of confirmed-finding overlap versus the baseline")
+	maxCostIncrease := flags.Float64("max-tokens-per-tp-increase", defaults.MaxTokensPerTPIncrease, "allowed relative increase of tokens per confirmed true positive (0 disables)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -81,6 +85,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	metrics := scan.EvaluateBenchmarkOffline(task, imported.Cases, findings)
+	if *repeatPath != "" {
+		repeat, err := loadFindings(*repeatPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "evalgate: read repeat findings: %v\n", err)
+			return 2
+		}
+		metrics["stability"] = scan.BenchmarkStabilityOffline(task, imported.Cases, findings, repeat)
+	}
 	if *outPath != "" {
 		raw, _ := json.MarshalIndent(metrics, "", "  ")
 		if err := os.WriteFile(*outPath, raw, 0o644); err != nil {
@@ -107,6 +119,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		MaxConfirmedRecallDrop: *maxConfirmedDrop, MaxCandidateRecallDrop: *maxCandidateDrop, MaxPrecisionDrop: *maxPrecisionDrop,
 		MaxTaxonomyRecallDrop: *maxTaxonomyDrop, MinTaxonomyCases: *minTaxonomyCases, MaxNewConfirmedNegatives: *maxNewNegatives,
 		MaxPendingRateIncrease: *maxPendingIncrease, AllowDatasetChange: *allowDatasetChange,
+		MinStabilityJaccard: *minStability, MaxStabilityDrop: *maxStabilityDrop, MaxTokensPerTPIncrease: *maxCostIncrease,
 	})
 	for _, item := range gate.Improvements {
 		fmt.Fprintf(stdout, "improved: %s\n", item)
@@ -132,6 +145,14 @@ func printSummary(w io.Writer, imported scan.BenchmarkImportResult, findings int
 	fmt.Fprintf(w, "labels=%d (%s) findings=%d\n", imported.Parsed, imported.Format, findings)
 	fmt.Fprintf(w, "candidate_recall=%s confirmed_recall=%s labeled_precision=%s confirmed_negative_regressions=%v\n",
 		percent("candidate_recall", metrics), percent("confirmed_recall", metrics), percent("labeled_precision", metrics), metrics["confirmed_negative_regressions"])
+	if efficiency, ok := metrics["efficiency"].(map[string]interface{}); ok {
+		fmt.Fprintf(w, "efficiency: confirmed_true_positives=%v tokens_per_tp=%v seconds_per_tp=%v\n",
+			efficiency["confirmed_true_positives"], efficiency["tokens_per_confirmed_true_positive"], efficiency["seconds_per_confirmed_true_positive"])
+	}
+	if stability, ok := metrics["stability"].(map[string]interface{}); ok {
+		fmt.Fprintf(w, "stability: confirmed_jaccard=%v candidate_jaccard=%v case_agreement=%v\n",
+			stability["confirmed_jaccard"], stability["candidate_jaccard"], stability["case_agreement"])
+	}
 	if funnel, ok := metrics["funnel"].(map[string]interface{}); ok {
 		fmt.Fprintf(w, "funnel: generation_recall=%s verification_loss=%s pending=%s positive_stages=%v negative_stages=%v\n",
 			percent("generation_recall", funnel), percent("verification_loss_rate", funnel), percent("pending_rate", funnel),

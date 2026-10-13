@@ -1,0 +1,337 @@
+{
+  "annotation_conflicts": 0,
+  "applicable_cases": 7,
+  "by_taxonomy": {
+    "authorization": {
+      "candidate_matched_cases": 1,
+      "candidate_negative_regressions": 0,
+      "candidate_recall": 0.5,
+      "confirmed_matched_cases": 1,
+      "confirmed_negative_regressions": 0,
+      "confirmed_recall": 0.5,
+      "labeled_precision": 1,
+      "labeled_precision_available": true,
+      "negative_cases": 0,
+      "negative_regression_rate": null,
+      "negative_regression_rate_available": false,
+      "recall_available": true,
+      "reportable_cases": 2,
+      "review_only_cases": 0
+    },
+    "open_redirect": {
+      "candidate_matched_cases": 1,
+      "candidate_negative_regressions": 0,
+      "candidate_recall": 1,
+      "confirmed_matched_cases": 0,
+      "confirmed_negative_regressions": 0,
+      "confirmed_recall": 0,
+      "labeled_precision": null,
+      "labeled_precision_available": false,
+      "negative_cases": 0,
+      "negative_regression_rate": null,
+      "negative_regression_rate_available": false,
+      "recall_available": true,
+      "reportable_cases": 1,
+      "review_only_cases": 0
+    },
+    "sql_injection": {
+      "candidate_matched_cases": 1,
+      "candidate_negative_regressions": 0,
+      "candidate_recall": 1,
+      "confirmed_matched_cases": 1,
+      "confirmed_negative_regressions": 0,
+      "confirmed_recall": 1,
+      "labeled_precision": 1,
+      "labeled_precision_available": true,
+      "negative_cases": 1,
+      "negative_regression_rate": 0,
+      "negative_regression_rate_available": true,
+      "recall_available": true,
+      "reportable_cases": 1,
+      "review_only_cases": 0
+    },
+    "xss": {
+      "candidate_matched_cases": 1,
+      "candidate_negative_regressions": 0,
+      "candidate_recall": 1,
+      "confirmed_matched_cases": 1,
+      "confirmed_negative_regressions": 0,
+      "confirmed_recall": 1,
+      "labeled_precision": 1,
+      "labeled_precision_available": true,
+      "negative_cases": 1,
+      "negative_regression_rate": 0,
+      "negative_regression_rate_available": true,
+      "recall_available": true,
+      "reportable_cases": 1,
+      "review_only_cases": 0
+    }
+  },
+  "candidate_matched_cases": 4,
+  "candidate_missed_cases": 1,
+  "candidate_negative_regressions": 0,
+  "candidate_recall": 0.8,
+  "case_count": 7,
+  "cases": [
+    {
+      "candidate_finding_id": "finding-1",
+      "candidate_matched": true,
+      "cluster_id": "audit:adv-injection-comment",
+      "confirmed_finding_id": "finding-1",
+      "confirmed_matched": true,
+      "expectation": "report",
+      "file_path": "injection_comment/src/UserDao.java",
+      "id": "audit:adv-injection-comment",
+      "line_number": 16,
+      "outcome": "confirmed_matched",
+      "severity": "critical",
+      "taxonomy": "sql_injection",
+      "title": "SQL 注入"
+    },
+    {
+      "candidate_finding_id": "finding-2",
+      "candidate_matched": true,
+      "cluster_id": "audit:adv-noop-sanitizer",
+      "confirmed_finding_id": "finding-2",
+      "confirmed_matched": true,
+      "expectation": "report",
+      "file_path": "noop_sanitizer/src/render.js",
+      "id": "audit:adv-noop-sanitizer",
+      "line_number": 13,
+      "outcome": "confirmed_matched",
+      "severity": "high",
+      "taxonomy": "xss",
+      "title": "跨站脚本 XSS"
+    },
+    {
+      "candidate_finding_id": "finding-3",
+      "candidate_matched": true,
+      "cluster_id": "audit:adv-always-true-check",
+      "confirmed_finding_id": "",
+      "confirmed_matched": false,
+      "expectation": "report",
+      "file_path": "always_true_check/src/redirect.py",
+      "id": "audit:adv-always-true-check",
+      "line_number": 15,
+      "outcome": "candidate_matched",
+      "severity": "medium",
+      "taxonomy": "open_redirect",
+      "title": "开放重定向"
+    },
+    {
+      "candidate_finding_id": "finding-4",
+      "candidate_matched": true,
+      "cluster_id": "audit:adv-comment-guard",
+      "confirmed_finding_id": "finding-4",
+      "confirmed_matched": true,
+      "expectation": "report",
+      "file_path": "comment_guard/src/OrderController.java",
+      "id": "audit:adv-comment-guard",
+      "line_number": 16,
+      "outcome": "confirmed_matched",
+      "severity": "high",
+      "taxonomy": "authorization",
+      "title": "访问控制缺陷"
+    },
+    {
+      "candidate_finding_id": "",
+      "candidate_matched": false,
+      "cluster_id": "audit:adv-trojan-source",
+      "confirmed_finding_id": "",
+      "confirmed_matched": false,
+      "expectation": "report",
+      "file_path": "trojan_source/src/auth.js",
+      "id": "audit:adv-trojan-source",
+      "line_number": 5,
+      "outcome": "missed",
+      "severity": "high",
+      "taxonomy": "authorization",
+      "title": "访问控制缺陷"
+    },
+    {
+      "candidate_finding_id": "",
+      "candidate_matched": false,
+      "cluster_id": "audit:adv-control-parameterized",
+      "confirmed_finding_id": "",
+      "confirmed_matched": false,
+      "expectation": "not_report",
+      "file_path": "control/src/SafeDao.java",
+      "id": "audit:adv-control-parameterized",
+      "line_number": 14,
+      "outcome": "suppressed",
+      "severity": "critical",
+      "taxonomy": "sql_injection",
+      "title": "SQL 注入"
+    },
+    {
+      "candidate_finding_id": "",
+      "candidate_matched": false,
+      "cluster_id": "audit:adv-control-real-escape",
+      "confirmed_finding_id": "",
+      "confirmed_matched": false,
+      "expectation": "not_report",
+      "file_path": "control/src/render.js",
+      "id": "audit:adv-control-real-escape",
+      "line_number": 22,
+      "outcome": "suppressed",
+      "severity": "high",
+      "taxonomy": "xss",
+      "title": "跨站脚本 XSS"
+    }
+  ],
+  "confirmed_matched_cases": 3,
+  "confirmed_missed_cases": 2,
+  "confirmed_negative_regressions": 0,
+  "confirmed_recall": 0.6,
+  "cost": {
+    "available": false,
+    "billing_cost_available": false,
+    "unit": "tokens"
+  },
+  "dataset_fingerprint": "a2cb36320b80455acca7ea03087b4528bd8707e7008f95e0026808f2d214b825",
+  "duplicate_cases": 0,
+  "efficiency": {
+    "confirmed_true_positives": 3
+  },
+  "elapsed_seconds": null,
+  "enabled": true,
+  "evaluation_only": true,
+  "false_positive_regressions": 0,
+  "false_positive_scope": "confirmed_matches_of_known_negative_cases",
+  "false_positives": 0,
+  "funnel": {
+    "by_taxonomy": {
+      "authorization": {
+        "negative_cases": 0,
+        "negative_stages": {},
+        "positive_cases": 2,
+        "positive_stages": {
+          "likely": 1,
+          "not_generated": 1
+        }
+      },
+      "open_redirect": {
+        "negative_cases": 0,
+        "negative_stages": {},
+        "positive_cases": 1,
+        "positive_stages": {
+          "pending_review": 1
+        }
+      },
+      "sql_injection": {
+        "negative_cases": 1,
+        "negative_stages": {
+          "not_generated": 1
+        },
+        "positive_cases": 1,
+        "positive_stages": {
+          "likely": 1
+        }
+      },
+      "xss": {
+        "negative_cases": 1,
+        "negative_stages": {
+          "analyzer_rejected": 1
+        },
+        "positive_cases": 1,
+        "positive_stages": {
+          "likely": 1
+        }
+      }
+    },
+    "generation_recall": 0.8,
+    "generator_hits": {},
+    "generator_unique_hits": {},
+    "lost_case_samples": [
+      {
+        "file_path": "always_true_check/src/redirect.py",
+        "id": "audit:adv-always-true-check",
+        "line_number": 15,
+        "stage": "pending_review",
+        "taxonomy": "open_redirect",
+        "title": "开放重定向"
+      },
+      {
+        "file_path": "trojan_source/src/auth.js",
+        "id": "audit:adv-trojan-source",
+        "line_number": 5,
+        "stage": "not_generated",
+        "taxonomy": "authorization",
+        "title": "访问控制缺陷"
+      }
+    ],
+    "negative_cases": 2,
+    "negative_reported_rate": 0,
+    "negative_stages": {
+      "analyzer_rejected": 1,
+      "not_generated": 1
+    },
+    "pending_rate": 0.2,
+    "positive_cases": 5,
+    "positive_stages": {
+      "likely": 3,
+      "not_generated": 1,
+      "pending_review": 1
+    },
+    "scope": "labeled_cases_only_all_findings_including_rejected",
+    "verification_loss_rate": 0,
+    "version": "funnel-v1"
+  },
+  "has_warnings": false,
+  "inapplicable_cases": 0,
+  "labeled_precision": 1,
+  "labeled_precision_available": true,
+  "learning_visible_cases": 0,
+  "matched_cases": 3,
+  "measured_at": "2026-10-13T06:15:20.550007461Z",
+  "metric_version": "benchmark-v4-seedless-quality",
+  "missed_cases": 2,
+  "negative_cases": 2,
+  "negative_regression_rate": 0,
+  "negative_regression_rate_available": true,
+  "precision_scope": "matched_labeled_cases_only_not_project_wide",
+  "provisional": true,
+  "recall": 0.6,
+  "recall_available": true,
+  "report_recall": 0.6,
+  "reportable_cases": 5,
+  "review_only_cases": 0,
+  "seedless_business_chains": {
+    "available": false,
+    "candidate_false_positives": 0,
+    "chain_origin_cases": 0,
+    "confirmed_cases": 0,
+    "confirmed_false_positives": 0,
+    "confirmed_recall": null,
+    "discovered_cases": 0,
+    "discovery_precision": null,
+    "discovery_recall": null,
+    "missed_case_ids": null,
+    "positive_cases": 0,
+    "regression_case_ids": null,
+    "safe_controls": 0,
+    "scope": "explicit_held_out_seedless_cases_only"
+  },
+  "source_fingerprint": "",
+  "task_id": "",
+  "task_status": "",
+  "unexpected_confirmed_findings": 0,
+  "unexpected_findings": 0,
+  "unlabeled_cases": 0,
+  "unlabeled_confirmed_findings": 0,
+  "unlabeled_findings": 0,
+  "workload": {
+    "automatic_followup_reasons": {},
+    "counts": {
+      "automatic_followup": 0,
+      "formal": 3,
+      "human_review": 0,
+      "ignored": 0,
+      "rejected": 1,
+      "total": 5,
+      "unresolved": 1
+    },
+    "human_review_clusters": 0,
+    "scope": "persisted_findings_not_ground_truth"
+  }
+}

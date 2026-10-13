@@ -1,0 +1,49 @@
+{
+ "findings": [
+  {
+   "file_path": "injection_comment/src/UserDao.java",
+   "line_number": 16,
+   "cwe": "CWE-89",
+   "title": "SQL 注入",
+   "severity": "critical",
+   "verification_status": "confirmed",
+   "status": "confirmed"
+  },
+  {
+   "file_path": "noop_sanitizer/src/render.js",
+   "line_number": 13,
+   "cwe": "CWE-79",
+   "title": "跨站脚本 XSS",
+   "severity": "high",
+   "verification_status": "confirmed",
+   "status": "confirmed"
+  },
+  {
+   "file_path": "always_true_check/src/redirect.py",
+   "line_number": 15,
+   "cwe": "CWE-601",
+   "title": "开放重定向",
+   "severity": "medium",
+   "verification_status": "needs_review",
+   "status": "open"
+  },
+  {
+   "file_path": "comment_guard/src/OrderController.java",
+   "line_number": 16,
+   "cwe": "CWE-862",
+   "title": "访问控制缺陷",
+   "severity": "high",
+   "verification_status": "confirmed",
+   "status": "confirmed"
+  },
+  {
+   "file_path": "control/src/render.js",
+   "line_number": 22,
+   "cwe": "CWE-79",
+   "title": "跨站脚本 XSS",
+   "severity": "high",
+   "verification_status": "rejected",
+   "status": "false_positive"
+  }
+ ]
+}

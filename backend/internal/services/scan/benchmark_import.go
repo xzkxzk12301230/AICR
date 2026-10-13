@@ -18,6 +18,10 @@ const (
 	BenchmarkImportOWASPCSV    = "owasp_benchmark_csv"
 	BenchmarkImportFixPairs    = "fix_pairs_json"
 	BenchmarkImportAuditLabels = "audit_labels"
+	// BenchmarkImportFixPairsCSV is the tabular form of fix_pairs_json, one row
+	// per vulnerable/fixed pair. Column names of common fix-commit datasets
+	// (CVEfixes exports, Vul4J-style CSVs) are accepted as aliases.
+	BenchmarkImportFixPairsCSV = "fix_pairs_csv"
 )
 
 const defaultOWASPBenchmarkPathPrefix = "src/main/java/org/owasp/benchmark/testcode/"
@@ -79,6 +83,11 @@ func DetectBenchmarkImportFormat(data []byte) string {
 	if strings.Contains(firstLine, "test name") || strings.HasPrefix(firstLine, "benchmarktest") {
 		return BenchmarkImportOWASPCSV
 	}
+	for _, column := range []string{"fixed_revision", "fixed_commit", "fix_commit", "fixing_commit_hash", "vulnerable_revision", "vulnerable_commit"} {
+		if strings.Contains(firstLine, column) {
+			return BenchmarkImportFixPairsCSV
+		}
+	}
 	return BenchmarkImportAuditLabels
 }
 
@@ -97,10 +106,12 @@ func ParseBenchmarkImport(format string, data []byte, options BenchmarkImportOpt
 		err = parseOWASPBenchmarkCSV(data, options, &result)
 	case BenchmarkImportFixPairs:
 		err = parseFixPairLabels(data, options, &result)
+	case BenchmarkImportFixPairsCSV:
+		err = parseFixPairCSV(data, options, &result)
 	case BenchmarkImportAuditLabels:
 		err = parseAuditLabels(data, options, &result)
 	default:
-		return result, fmt.Errorf("不支持的标注格式 %q；可选 %s、%s、%s", format, BenchmarkImportOWASPCSV, BenchmarkImportFixPairs, BenchmarkImportAuditLabels)
+		return result, fmt.Errorf("不支持的标注格式 %q；可选 %s、%s、%s、%s", format, BenchmarkImportOWASPCSV, BenchmarkImportFixPairs, BenchmarkImportFixPairsCSV, BenchmarkImportAuditLabels)
 	}
 	if err != nil {
 		return result, err
@@ -205,8 +216,101 @@ func parseFixPairLabels(data []byte, options BenchmarkImportOptions, result *Ben
 	if err := json.Unmarshal(data, &document); err != nil {
 		return fmt.Errorf("修复对 JSON 解析失败：%w", err)
 	}
-	dataset := firstNonEmpty(strings.TrimSpace(document.Dataset), "fix-pairs")
-	for index, pair := range document.Pairs {
+	appendFixPairCases(firstNonEmpty(strings.TrimSpace(document.Dataset), "fix-pairs"), document.Pairs, options, result)
+	return nil
+}
+
+var fixPairCSVColumns = map[string][]string{
+	"id":                  {"id", "pair_id", "vul_id", "case_id", "cve_id", "cve"},
+	"cwe":                 {"cwe", "cwe_id"},
+	"taxonomy":            {"taxonomy", "category"},
+	"title":               {"title", "name"},
+	"severity":            {"severity"},
+	"notes":               {"notes", "description"},
+	"dataset":             {"dataset"},
+	"vulnerable_revision": {"vulnerable_revision", "vulnerable_commit", "parent_commit", "before_commit"},
+	"fixed_revision":      {"fixed_revision", "fixed_commit", "fix_commit", "fixing_commit_hash", "after_commit"},
+	"file_path":           {"file_path", "vulnerable_file", "old_path", "filename", "file"},
+	"fixed_file_path":     {"fixed_file_path", "new_path", "fixed_file"},
+	"line":                {"line", "vulnerable_line", "line_number"},
+	"fixed_line":          {"fixed_line"},
+}
+
+func parseFixPairCSV(data []byte, options BenchmarkImportOptions, result *BenchmarkImportResult) error {
+	reader := csv.NewReader(bytes.NewReader(bytes.TrimPrefix(bytes.TrimSpace(data), []byte("\ufeff"))))
+	reader.FieldsPerRecord = -1
+	reader.TrimLeadingSpace = true
+	rows, err := reader.ReadAll()
+	if err != nil {
+		return fmt.Errorf("修复对 CSV 解析失败：%w", err)
+	}
+	if len(rows) < 2 {
+		return fmt.Errorf("修复对 CSV 需要表头和至少一行数据")
+	}
+	header := map[string]int{}
+	for index, name := range rows[0] {
+		header[strings.ToLower(strings.TrimSpace(name))] = index
+	}
+	column := map[string]int{}
+	for field, aliases := range fixPairCSVColumns {
+		for _, alias := range aliases {
+			if index, ok := header[alias]; ok {
+				column[field] = index
+				break
+			}
+		}
+	}
+	if _, ok := column["file_path"]; !ok {
+		return fmt.Errorf("修复对 CSV 缺少文件列（file_path / old_path / filename）")
+	}
+	if _, ok := column["fixed_revision"]; !ok {
+		if _, ok := column["vulnerable_revision"]; !ok {
+			return fmt.Errorf("修复对 CSV 缺少提交列（vulnerable_revision 或 fixed_revision）")
+		}
+	}
+	field := func(row []string, name string) string {
+		if index, ok := column[name]; ok && index < len(row) {
+			return strings.TrimSpace(row[index])
+		}
+		return ""
+	}
+	number := func(value string) int {
+		parsed, _ := strconv.Atoi(strings.TrimSpace(value))
+		return parsed
+	}
+	dataset := ""
+	var pairs []fixPairLabel
+	for index, row := range rows[1:] {
+		if len(row) == 0 || (len(row) == 1 && strings.TrimSpace(row[0]) == "") {
+			continue
+		}
+		dataset = firstNonEmpty(dataset, field(row, "dataset"))
+		id := firstNonEmpty(field(row, "id"), fmt.Sprintf("row-%d", index+2))
+		file := field(row, "file_path")
+		pair := fixPairLabel{
+			ID: id, CWE: field(row, "cwe"), Taxonomy: field(row, "taxonomy"), Title: field(row, "title"),
+			Severity: field(row, "severity"), Notes: field(row, "notes"),
+			Vulnerable: fixPairSide{Revision: field(row, "vulnerable_revision"), FilePath: file, Line: number(field(row, "line"))},
+			Fixed:      fixPairSide{Revision: field(row, "fixed_revision"), FilePath: firstNonEmpty(field(row, "fixed_file_path"), file), Line: number(field(row, "fixed_line"))},
+		}
+		// Without a fixed-side line, check the same location after the fix.
+		if pair.Fixed.Line == 0 && pair.Fixed.FilePath == pair.Vulnerable.FilePath {
+			pair.Fixed.Line = pair.Vulnerable.Line
+		}
+		if pair.CWE != "" && !strings.HasPrefix(strings.ToUpper(pair.CWE), "CWE-") {
+			pair.CWE = "CWE-" + strings.TrimPrefix(strings.ToUpper(pair.CWE), "CWE")
+		}
+		if pair.Vulnerable.Revision == "" && strings.TrimSpace(options.SourceRevision) == "" {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s：缺少修复前提交号；修复前用例只在扫描版本与 -revision 一致时适用，可用 git rev-parse <fix>^ 补齐", id))
+		}
+		pairs = append(pairs, pair)
+	}
+	appendFixPairCases(firstNonEmpty(dataset, "fix-pairs-csv"), pairs, options, result)
+	return nil
+}
+
+func appendFixPairCases(dataset string, pairs []fixPairLabel, options BenchmarkImportOptions, result *BenchmarkImportResult) {
+	for index, pair := range pairs {
 		id := firstNonEmpty(strings.TrimSpace(pair.ID), fmt.Sprintf("pair-%d", index+1))
 		taxonomy := firstNonEmpty(strings.TrimSpace(pair.Taxonomy), taxonomyForCWE(pair.CWE))
 		title := firstNonEmpty(strings.TrimSpace(pair.Title), id)
@@ -244,7 +348,6 @@ func parseFixPairLabels(data []byte, options BenchmarkImportOptions, result *Ben
 			result.Cases = append(result.Cases, item)
 		}
 	}
-	return nil
 }
 
 type auditLabel struct {

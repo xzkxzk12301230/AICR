@@ -41,13 +41,19 @@ type BenchmarkGateThresholds struct {
 	MaxNewConfirmedNegatives int     `json:"max_new_confirmed_negatives"`
 	MaxPendingRateIncrease   float64 `json:"max_pending_rate_increase"`
 	AllowDatasetChange       bool    `json:"allow_dataset_change"`
+	// Stability gates apply only when both runs carry a stability section
+	// (evalgate -repeat-findings). MinStabilityJaccard is absolute; 0 disables.
+	MinStabilityJaccard float64 `json:"min_stability_jaccard"`
+	MaxStabilityDrop    float64 `json:"max_stability_drop"`
+	// MaxTokensPerTPIncrease is relative (0.25 = +25%); 0 disables.
+	MaxTokensPerTPIncrease float64 `json:"max_tokens_per_tp_increase"`
 }
 
 func DefaultBenchmarkGateThresholds() BenchmarkGateThresholds {
 	return BenchmarkGateThresholds{
 		MaxConfirmedRecallDrop: 0.02, MaxCandidateRecallDrop: 0.02, MaxPrecisionDrop: 0.02,
 		MaxTaxonomyRecallDrop: 0.05, MinTaxonomyCases: 5, MaxNewConfirmedNegatives: 0,
-		MaxPendingRateIncrease: 0.05,
+		MaxPendingRateIncrease: 0.05, MaxStabilityDrop: 0.05,
 	}
 }
 
@@ -148,6 +154,36 @@ func EvaluateBenchmarkGate(current, baseline map[string]interface{}, thresholds 
 			result.Violations = append(result.Violations, fmt.Sprintf("类别 %s 正式召回率下降 %.2f 个百分点（%.2f%% → %.2f%%）", name, (beforeRecall-nowRecall)*100, beforeRecall*100, nowRecall*100))
 		}
 	}
+	evaluateStabilityAndCostGate(current, baseline, thresholds, &result)
 	result.Passed = len(result.Violations) == 0
 	return result
+}
+
+func evaluateStabilityAndCostGate(current, baseline map[string]interface{}, thresholds BenchmarkGateThresholds, result *BenchmarkGateResult) {
+	currentStability, _ := current["stability"].(map[string]interface{})
+	baselineStability, _ := baseline["stability"].(map[string]interface{})
+	if value, ok := currentStability["confirmed_jaccard"].(float64); ok {
+		if thresholds.MinStabilityJaccard > 0 && value < thresholds.MinStabilityJaccard {
+			result.Violations = append(result.Violations, fmt.Sprintf("两次扫描的正式发现重合度 %.2f 低于下限 %.2f", value, thresholds.MinStabilityJaccard))
+		}
+		if before, ok := baselineStability["confirmed_jaccard"].(float64); ok {
+			result.Summary["confirmed_jaccard"] = map[string]float64{"baseline": before, "current": value, "delta": value - before}
+			if value-before < -thresholds.MaxStabilityDrop {
+				result.Violations = append(result.Violations, fmt.Sprintf("两次扫描的正式发现重合度由 %.2f 下降到 %.2f", before, value))
+			} else if value-before > 0.0001 {
+				result.Improvements = append(result.Improvements, fmt.Sprintf("正式发现重合度提升 %.2f", value-before))
+			}
+		}
+	}
+	nowCost, _ := benchmarkNested(current, "efficiency", "tokens_per_confirmed_true_positive").(float64)
+	beforeCost, _ := benchmarkNested(baseline, "efficiency", "tokens_per_confirmed_true_positive").(float64)
+	if nowCost > 0 && beforeCost > 0 {
+		result.Summary["tokens_per_confirmed_true_positive"] = map[string]float64{"baseline": beforeCost, "current": nowCost}
+		ratio := nowCost/beforeCost - 1
+		if thresholds.MaxTokensPerTPIncrease > 0 && ratio > thresholds.MaxTokensPerTPIncrease {
+			result.Violations = append(result.Violations, fmt.Sprintf("每个已确认真阳性的 token 消耗上升 %.0f%%（%.0f → %.0f）", ratio*100, beforeCost, nowCost))
+		} else if ratio < -0.0001 {
+			result.Improvements = append(result.Improvements, fmt.Sprintf("每个已确认真阳性的 token 消耗下降 %.0f%%", -ratio*100))
+		}
+	}
 }

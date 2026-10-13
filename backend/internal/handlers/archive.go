@@ -16,10 +16,10 @@ import (
 // aggregate limits so a small compressed upload cannot exhaust disk or memory.
 const (
 	maxProjectArchiveUploadBytes int64 = 10 << 30
-	maxArchiveFiles      int64 = 100000
-	maxArchiveBytes      int64 = 1 << 30 // 1 GiB total extracted data
-	maxArchiveEntryBytes int64 = 10 << 30
-	maxArchiveRatio            = 100
+	maxArchiveFiles              int64 = 100000
+	maxArchiveBytes              int64 = 1 << 30 // 1 GiB total extracted data
+	maxArchiveEntryBytes         int64 = 10 << 30
+	maxArchiveRatio                    = 100
 )
 
 type extractBudget struct {
@@ -66,7 +66,9 @@ func extractZipFile(f *zip.File, destDir string, budget *extractBudget) error {
 	}
 
 	if f.FileInfo().IsDir() {
-		if budget.files >= maxArchiveFiles { return fmt.Errorf("archive contains more than %d entries", maxArchiveFiles) }
+		if budget.files >= maxArchiveFiles {
+			return fmt.Errorf("archive contains more than %d entries", maxArchiveFiles)
+		}
 		budget.files++
 		return os.MkdirAll(path, 0755)
 	}
@@ -141,7 +143,9 @@ func extractTarGz(tarPath, destDir string) error {
 
 		switch header.Typeflag {
 		case tar.TypeDir:
-			if budget.files >= maxArchiveFiles { return fmt.Errorf("archive contains more than %d entries", maxArchiveFiles) }
+			if budget.files >= maxArchiveFiles {
+				return fmt.Errorf("archive contains more than %d entries", maxArchiveFiles)
+			}
 			budget.files++
 			if err := os.MkdirAll(path, 0755); err != nil {
 				return err

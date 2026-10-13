@@ -286,27 +286,27 @@ export default function Findings() {
   const handleUpdateStatus = async (target: any, newStatus: string) => {
     const id = target?.id
     if (!id) return
-	const clusterId = target?.review_cluster_id
-	const clusterSize = Number(target?.review_cluster_size || 0)
-	if (clusterId && clusterSize > 1) {
-	  await new Promise<void>((resolve) => {
-		Modal.confirm({
-		  title: `处理同组 ${clusterSize} 个候选`,
-		  content: '这些候选具有相同根因、依赖或调用链。本次人工结论将应用到整组，并作为后续扫描的最高优先级复核知识。',
-		  okText: '确认整组处理',
-		  cancelText: '取消',
-		  onOk: async () => {
-			await scanAPI.updateReviewCluster(clusterId, newStatus)
-			message.success(`已处理同组 ${clusterSize} 个候选`)
-			setDetail(null)
-			await Promise.all([loadFindings(), loadReviewQueue()])
-			resolve()
-		  },
-		  onCancel: () => resolve(),
-		})
-	  })
-	  return
-	}
+    const clusterId = target?.review_cluster_id
+    const clusterSize = Number(target?.review_cluster_size || 0)
+    if (clusterId && clusterSize > 1) {
+      await new Promise<void>((resolve) => {
+        Modal.confirm({
+          title: `处理同组 ${clusterSize} 个候选`,
+          content: '这些候选具有相同根因、依赖或调用链。本次人工结论将应用到整组，并作为后续扫描的最高优先级复核知识。',
+          okText: '确认整组处理',
+          cancelText: '取消',
+          onOk: async () => {
+            await scanAPI.updateReviewCluster(clusterId, newStatus)
+            message.success(`已处理同组 ${clusterSize} 个候选`)
+            setDetail(null)
+            await Promise.all([loadFindings(), loadReviewQueue()])
+            resolve()
+          },
+          onCancel: () => resolve(),
+        })
+      })
+      return
+    }
     await scanAPI.updateFinding(id, { status: newStatus })
     setFindings((items) => items.map((item) => (item.id === id ? { ...item, status: newStatus } : item)))
     setDetail((item: any) => (item?.id === id ? { ...item, status: newStatus } : item))
@@ -621,7 +621,7 @@ export default function Findings() {
                       <div className="flex flex-wrap gap-1">
                         <SeverityPill severity={item.severity} label={sev.text} />
                         {evidenceGrade(item) && <Tag color={evidence.color} className="m-0">{evidence.text}</Tag>}
-						{Number(item.review_cluster_size || 0) > 1 && <Tag color="geekblue" className="m-0">同组 {item.review_cluster_size} 项</Tag>}
+                        {Number(item.review_cluster_size || 0) > 1 && <Tag color="geekblue" className="m-0">同组 {item.review_cluster_size} 项</Tag>}
                       </div>
                     </button>
                   )

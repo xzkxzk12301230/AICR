@@ -168,6 +168,7 @@ func addBenchmarkQualityMetrics(task *models.ScanTask, cases []models.BenchmarkC
 	metrics["seedless_business_chains"] = benchmarkSeedlessMetrics(task, cases, findings)
 	metrics["cost"] = benchmarkTokenCost(task.LLMUsage)
 	setBenchmarkTiming(metrics, task, time.Now().UTC())
+	setBenchmarkEfficiency(metrics)
 }
 
 // Explicit held-out subgroup, not a claim that every novel finding was missed
@@ -338,6 +339,7 @@ func sealBenchmarkCompletion(db *gorm.DB, task *models.ScanTask) error {
 		return nil
 	}
 	setBenchmarkTiming(metrics, task, time.Now().UTC())
+	setBenchmarkEfficiency(metrics)
 	raw, _ := json.Marshal(metrics)
 	return db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&models.BenchmarkRun{}).Where("id = ?", run.ID).Update("metrics_json", string(raw)).Error; err != nil {

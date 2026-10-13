@@ -72,14 +72,14 @@ type ExecutionResult struct {
 }
 
 type Manager struct {
-	config         Config
-	timeoutMu      sync.RWMutex
-	available      bool
-	availableMu    sync.RWMutex
-	initError      string
+	config      Config
+	timeoutMu   sync.RWMutex
+	available   bool
+	availableMu sync.RWMutex
+	initError   string
 	// execError blocks model-written code execution when its configured
 	// runtime is missing; tool scans keep running.
-	execError string
+	execError      string
 	executionOnce  sync.Once
 	executionSlots chan struct{}
 }
