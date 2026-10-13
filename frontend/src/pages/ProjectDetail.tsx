@@ -4,6 +4,7 @@ import { Alert, Badge, Button, Card, Checkbox, Col, Descriptions, Empty, Form, I
 import { ArrowLeftOutlined, BugOutlined, CheckCircleOutlined, DeleteOutlined, DownloadOutlined, ExperimentOutlined, FireOutlined, PlayCircleOutlined, PlusOutlined, ProjectOutlined, ReloadOutlined, RiseOutlined, SaveOutlined, UploadOutlined } from '@ant-design/icons'
 import PageHeader from '@/components/PageHeader'
 import BenchmarkQuality from '@/components/BenchmarkQuality'
+import SecurityModelPanel from '@/components/SecurityModelPanel'
 import { projectAPI, scanAPI } from '@/lib/api'
 import { useTranslation } from 'react-i18next'
 import { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
@@ -637,6 +638,11 @@ export default function ProjectDetail() {
                 />
               </Card>
             ),
+          },
+          {
+            key: 'security-models',
+            label: '防御学习',
+            children: <SecurityModelPanel projectId={id} />,
           },
           {
             key: 'collaboration',

@@ -2443,8 +2443,12 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	_, finishDefense := startPreparationProgress(db, task, "defense_profile", "项目级防御画像", -1)
 	securityModels := loadSecurityModelLibrary(db, task.ProjectID, rootPath)
 	defenseProfile := buildDefenseProfile(rootPath, files, securityModels)
-	var defenseTriageCounts map[string]int
+	var defenseTriageCounts, pathRuleCounts map[string]int
 	seedFindings, defenseTriageCounts = applyDefenseProfileTriage(rootPath, files, seedFindings, securityModels)
+	seedFindings, pathRuleCounts = applyAnalystPathRules(seedFindings, securityModels)
+	for key, value := range pathRuleCounts {
+		defenseTriageCounts["path_rule_"+key] = value
+	}
 	finishDefense()
 	recordAgentCheckpoint(db, task.ID, "defense_profile", "Project Defense Profile", "verification", len(defenseProfile.Facts), map[string]interface{}{
 		"policy": defenseProfile.Version, "facts": defenseProfile.Facts, "triage": defenseTriageCounts, "security_models": securityModels.Fingerprint(), "model_errors": securityModels.Errors,
@@ -5733,6 +5737,7 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 	// Re-derive claimed flows from the original source before the evidence
 	// contract and persistence (paths are still repository-relative here).
 	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
+	candidates, _ = applyAnalystPathRules(candidates, proofModels)
 	var proofCounts map[string]int
 	candidates, proofCounts = applyChainProofs(codePath, candidates, proofModels)
 	if len(proofCounts) > 0 {

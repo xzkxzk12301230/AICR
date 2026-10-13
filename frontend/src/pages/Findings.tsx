@@ -15,6 +15,7 @@ import PageHeader from '@/components/PageHeader'
 import { SeverityPill, TableToolbar } from '@/components/Pills'
 import FindingDetailModal, { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
 import { CONFIDENCE_TIER_FILTERS, REVIEW_TAG_LABELS, confidenceTierMeta, findingTags } from '@/lib/confidenceTier'
+import FalsePositiveFeedbackModal from '@/components/FalsePositiveFeedbackModal'
 
 const SEVERITY_MAP: any = {
   critical: { color: 'red', text: i18n.t('findings.sev.critical', '严重'), bg: '#fff1f0', border: '#ff4d4f', softBorder: '#ffccc7' },
@@ -173,6 +174,7 @@ export default function Findings() {
   const [scanner, setScanner] = useState<string>('')
   const [category, setCategory] = useState<string>('')
   const [tier, setTier] = useState<string>('reportable')
+  const [feedbackFinding, setFeedbackFinding] = useState<any>(null)
   const [keyword, setKeyword] = useState<string>('')
   const [keywordInput, setKeywordInput] = useState<string>('')
   const [detail, setDetail] = useState<any>(null)
@@ -308,6 +310,7 @@ export default function Findings() {
     await scanAPI.updateFinding(id, { status: newStatus })
     setFindings((items) => items.map((item) => (item.id === id ? { ...item, status: newStatus } : item)))
     setDetail((item: any) => (item?.id === id ? { ...item, status: newStatus } : item))
+    if (newStatus === 'false_positive') setFeedbackFinding(target)
     loadFindings()
     loadReviewQueue()
   }
@@ -680,6 +683,7 @@ export default function Findings() {
           <Form.Item name="cwe" label="CWE"><Input /></Form.Item>
         </Form>
       </Modal>
+      <FalsePositiveFeedbackModal finding={feedbackFinding} onClose={() => setFeedbackFinding(null)} />
       <FindingDetailModal
         finding={detail}
         onClose={() => setDetail(null)}
