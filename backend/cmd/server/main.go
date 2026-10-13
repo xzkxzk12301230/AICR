@@ -106,6 +106,8 @@ func main() {
 			InputEstimated:  usage.InputEstimated,
 			OutputEstimated: usage.OutputEstimated,
 			Stream:          usage.Stream,
+
+			CachedInputTokens: usage.CachedInputTokens,
 		}).Error
 	})
 	defer ai.SetLLMUsageRecorder(nil)

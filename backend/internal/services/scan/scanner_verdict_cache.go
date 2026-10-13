@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"sort"
 	"strings"
 
 	"github.com/aicr/platform/internal/config"
@@ -65,8 +67,46 @@ func automatedVerdictRuleVersion(finding models.Finding) string {
 	return fmt.Sprintf("%s:%x", automatedVerdictContractVersion, digest[:12])
 }
 
+// VerdictCacheScopeEnv selects how far automated verdicts are reused:
+//
+//	source   (default) the same source fingerprint (commit) only;
+//	function the same candidate and byte-identical source of its function and
+//	         of every chain-node function, across commits.
+//
+// The function scope is opt-in: code outside those functions (a global filter,
+// framework configuration) is not part of the key, so an incremental scan can
+// reuse a verdict whose surrounding defenses changed.
+const VerdictCacheScopeEnv = "AICR_VERDICT_CACHE_SCOPE"
+
+func verdictCacheFunctionScope() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv(VerdictCacheScopeEnv)), "function")
+}
+
+// functionScopedSourceFingerprint hashes the complete source of the finding's
+// function and of every chain-node function that carries its source.
+func functionScopedSourceFingerprint(finding models.Finding) (string, bool) {
+	if strings.TrimSpace(finding.FunctionSourceStatus) != "complete" || strings.TrimSpace(finding.FunctionCode) == "" {
+		return "", false
+	}
+	parts := []string{"function-scope-v1", normalizeRelativePath(finding.FilePath), strings.TrimSpace(finding.FunctionCode)}
+	var nodes []string
+	for _, node := range modelChainNodesToAgent(finding.ChainNodes) {
+		if code := strings.TrimSpace(node.FunctionCode); code != "" {
+			nodes = append(nodes, normalizeRelativePath(firstNonEmpty(node.FilePath, finding.FilePath))+"\n"+code)
+		}
+	}
+	sort.Strings(nodes)
+	digest := sha256.Sum256([]byte(strings.Join(append(parts, nodes...), "\x00")))
+	return hex.EncodeToString(digest[:]), true
+}
+
 func exactAutomatedVerdictIdentity(task *models.ScanTask, finding models.Finding) (string, string, string, bool) {
 	sourceFingerprint := scanTaskSourceFingerprint(task)
+	if verdictCacheFunctionScope() {
+		if scoped, ok := functionScopedSourceFingerprint(finding); ok {
+			sourceFingerprint = scoped
+		}
+	}
 	if sourceFingerprint == "" {
 		return "", "", "", false
 	}
@@ -87,21 +127,28 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 		return findings, stats, nil
 	}
 	sourceFingerprint := scanTaskSourceFingerprint(task)
-	if sourceFingerprint == "" {
-		return findings, stats, nil
-	}
+	fingerprints := map[string]bool{}
 	for _, finding := range findings {
-		if _, _, _, ok := exactAutomatedVerdictIdentity(task, finding); ok {
+		if fingerprint, _, _, ok := exactAutomatedVerdictIdentity(task, finding); ok {
 			stats.Eligible++
+			fingerprints[fingerprint] = true
 		}
 	}
+	if len(fingerprints) == 0 {
+		return findings, stats, nil
+	}
+	fingerprintList := make([]string, 0, len(fingerprints))
+	for fingerprint := range fingerprints {
+		fingerprintList = append(fingerprintList, fingerprint)
+	}
+	sort.Strings(fingerprintList)
 
 	var knowledge []models.FindingReviewKnowledge
 	ctx := activeScanContext(task.ID)
 	err := retryScanDatabaseOperation(ctx, task.ID, "load_exact_automated_verdict_cache", func() error {
 		knowledge = nil
 		return scanReferenceSnapshotQuery(db.WithContext(ctx), task).
-			Where("project_id = ? AND active = ? AND source = ? AND source_fingerprint = ?", task.ProjectID, true, "ai_verification", sourceFingerprint).
+			Where("project_id = ? AND active = ? AND source = ? AND source_fingerprint IN ?", task.ProjectID, true, "ai_verification", fingerprintList).
 			Where("candidate_fingerprint <> '' AND rule_version <> '' AND verdict IN ?", []string{"confirmed", "false_positive", "ignored"}).
 			Order("created_at ASC, id ASC").
 			Limit(5000).
@@ -119,10 +166,10 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 	// scans from learning from one another while they are still running.
 	index := make(map[string]models.FindingReviewKnowledge, len(knowledge))
 	for _, item := range knowledge {
-		key := exactVerdictCacheKey(item.CandidateFingerprint, item.RuleVersion)
-		if key == "|" {
+		if item.CandidateFingerprint == "" || item.RuleVersion == "" {
 			continue
 		}
+		key := strings.ToLower(strings.TrimSpace(item.SourceFingerprint)) + "|" + exactVerdictCacheKey(item.CandidateFingerprint, item.RuleVersion)
 		if _, exists := index[key]; !exists {
 			index[key] = item
 		}
@@ -130,11 +177,11 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 
 	result := append([]models.Finding(nil), findings...)
 	for i := range result {
-		_, candidateFingerprint, ruleVersion, ok := exactAutomatedVerdictIdentity(task, result[i])
+		findingSource, candidateFingerprint, ruleVersion, ok := exactAutomatedVerdictIdentity(task, result[i])
 		if !ok {
 			continue
 		}
-		item, exists := index[exactVerdictCacheKey(candidateFingerprint, ruleVersion)]
+		item, exists := index[strings.ToLower(findingSource)+"|"+exactVerdictCacheKey(candidateFingerprint, ruleVersion)]
 		if !exists {
 			continue
 		}
@@ -153,8 +200,8 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 		stats.Matched++
 	}
 	if stats.Matched > 0 {
-		log.Printf("[Scan %s] P2 exact verdict cache matched=%d eligible=%d confirmed=%d rejected=%d source_fingerprint=%s",
-			task.ID, stats.Matched, stats.Eligible, stats.Confirmed, stats.Rejected, sourceFingerprint[:16])
+		log.Printf("[Scan %s] P2 exact verdict cache matched=%d eligible=%d confirmed=%d rejected=%d source_fingerprint=%.16s function_scope=%t",
+			task.ID, stats.Matched, stats.Eligible, stats.Confirmed, stats.Rejected, sourceFingerprint, verdictCacheFunctionScope())
 	}
 	return result, stats, nil
 }
@@ -167,7 +214,7 @@ func applyExactAutomatedVerdictRecord(finding models.Finding, item models.Findin
 	finding = ApplyFindingLearningDecisionMetadata(finding, item.Verdict, signal)
 	finding = restoreExactVerdictEvidence(finding, item)
 	finding.VerificationMethod = "exact_verdict_cache"
-	note := fmt.Sprintf("命中同源码精确判定缓存：源码指纹、候选指纹和规则版本均一致；历史结论=%s。", item.Verdict)
+	note := fmt.Sprintf("命中同源码精确判定缓存：源码指纹（启用 %s=function 时为函数源码指纹）、候选指纹和规则版本均一致；历史结论=%s。", VerdictCacheScopeEnv, item.Verdict)
 	finding.VerificationReason = appendTextBlock(finding.VerificationReason, note)
 	switch item.Verdict {
 	case "confirmed":

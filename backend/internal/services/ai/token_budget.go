@@ -271,7 +271,7 @@ func (a *budgetedAdapter) Chat(ctx context.Context, messages []Message) (string,
 	}
 	log.Printf("[LLM budget] provider=%s estimated_input_tokens=%d max_input_tokens=%d context_window=%d max_output_tokens=%d", a.Name(), estimated, budget.MaxInput, budget.ContextWindow, budget.MaxOutput)
 	outbound, redaction := prepareOutboundMessages(messages)
-	response, err := a.base.Chat(ctx, outbound)
+	response, err := a.base.Chat(withCachedTokenSlot(ctx), outbound)
 	if err != nil && IsContextOverflow(err) {
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget, Cause: err}
 	}
@@ -285,7 +285,7 @@ func (a *budgetedAdapter) ChatStream(ctx context.Context, messages []Message, on
 	}
 	outbound, redaction := prepareOutboundMessages(messages)
 	restorer := &streamingRestorer{redaction: redaction, emit: onChunk}
-	err := a.base.ChatStream(ctx, outbound, restorer.write)
+	err := a.base.ChatStream(withCachedTokenSlot(ctx), outbound, restorer.write)
 	restorer.flush()
 	if err != nil && IsContextOverflow(err) {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget, Cause: err}
@@ -299,6 +299,9 @@ func prepareOutboundMessages(messages []Message) ([]Message, *SecretRedaction) {
 	var redaction *SecretRedaction
 	if configpkg.Config == nil || configpkg.Config.LLMRedactSecrets {
 		messages, redaction = RedactMessages(messages)
+	}
+	if stableInstructionHoistingEnabled() {
+		messages = hoistStableInstructions(messages)
 	}
 	return applyUntrustedSourcePolicy(messages, redaction.Count()), redaction
 }

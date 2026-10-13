@@ -47,6 +47,7 @@ func attachTaskLLMUsage(db *gorm.DB, tasks ...*models.ScanTask) error {
 			COALESCE(SUM(output_tokens), 0) AS output_tokens,
 			COALESCE(SUM(CASE WHEN input_estimated THEN input_tokens ELSE 0 END), 0) AS estimated_input_tokens,
 			COALESCE(SUM(CASE WHEN output_estimated THEN output_tokens ELSE 0 END), 0) AS estimated_output_tokens,
+			COALESCE(SUM(cached_input_tokens), 0) AS cached_input_tokens,
 			COUNT(*) AS requests`).
 		Where("task_id IN ?", ids).Group("task_id").Scan(&rows).Error; err != nil {
 		return err

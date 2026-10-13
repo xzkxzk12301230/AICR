@@ -118,6 +118,7 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 	if reasoningPresent {
 		reasoningEstimate = reasoningTokens
 	}
+	noteCachedInputTokens(ctx, usage.cachedTokens())
 	recordLLMTokenUsageWithReasoning(ctx, a.Name(), a.model, messages, message.Content, usage.PromptTokens, usage.CompletionTokens, reasoningEstimate, false)
 	switch strings.ToLower(finish) {
 	case "length":

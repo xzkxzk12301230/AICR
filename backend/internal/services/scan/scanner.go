@@ -2676,7 +2676,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 
 	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
 	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
-	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile)
+	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile).withCalleeSummaries(securityModels)
 	input := ai.AgentInput{
 		// The physical workspace contains the task UUID. It is not usable by the
 		// remote model and made otherwise identical paired scans receive

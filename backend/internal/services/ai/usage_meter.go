@@ -22,6 +22,44 @@ type LLMTokenUsage struct {
 	InputEstimated  bool
 	OutputEstimated bool
 	Stream          bool
+	// CachedInputTokens is the part of InputTokens the provider served from
+	// its prompt cache (0 when not reported).
+	CachedInputTokens int64
+}
+
+type cachedTokenSlotKey struct{}
+
+type cachedTokenSlot struct {
+	mu     sync.Mutex
+	tokens int64
+}
+
+// withCachedTokenSlot gives one outbound request a place where the provider
+// adapter can report prompt-cache hits for the usage meter.
+func withCachedTokenSlot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, cachedTokenSlotKey{}, &cachedTokenSlot{})
+}
+
+func noteCachedInputTokens(ctx context.Context, tokens int) {
+	if tokens <= 0 {
+		return
+	}
+	if slot, ok := ctx.Value(cachedTokenSlotKey{}).(*cachedTokenSlot); ok {
+		slot.mu.Lock()
+		if int64(tokens) > slot.tokens {
+			slot.tokens = int64(tokens)
+		}
+		slot.mu.Unlock()
+	}
+}
+
+func cachedInputTokens(ctx context.Context) int64 {
+	if slot, ok := ctx.Value(cachedTokenSlotKey{}).(*cachedTokenSlot); ok {
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		return slot.tokens
+	}
+	return 0
 }
 
 var llmUsageSink struct {
@@ -45,6 +83,8 @@ func buildLLMTokenUsage(ctx context.Context, provider, model string, messages []
 		Provider:   strings.TrimSpace(provider),
 		Model:      strings.TrimSpace(model),
 		Stream:     stream,
+
+		CachedInputTokens: cachedInputTokens(ctx),
 	}
 	if input > 0 {
 		entry.InputTokens = int64(input)

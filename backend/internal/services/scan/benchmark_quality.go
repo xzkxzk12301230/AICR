@@ -291,6 +291,17 @@ func benchmarkTokenCost(usage *models.LLMUsageSummary) map[string]interface{} {
 	result["requests"] = usage.Requests
 	result["estimated_input_tokens"] = usage.EstimatedInputTokens
 	result["estimated_output_tokens"] = usage.EstimatedOutputTokens
+	result["cached_input_tokens"] = usage.CachedInputTokens
+	if usage.InputTokens > 0 {
+		result["cache_hit_rate"] = float64(usage.CachedInputTokens) / float64(usage.InputTokens)
+	}
+	if len(usage.ByStage) > 0 {
+		stages := map[string]interface{}{}
+		for stage, summary := range usage.ByStage {
+			stages[stage] = map[string]interface{}{"input_tokens": summary.InputTokens, "output_tokens": summary.OutputTokens, "cached_input_tokens": summary.CachedInputTokens, "requests": summary.Requests}
+		}
+		result["by_stage"] = stages
+	}
 	return result
 }
 
@@ -310,11 +321,23 @@ func setBenchmarkTiming(metrics map[string]interface{}, task *models.ScanTask, n
 	metrics["measured_at"] = now.Format(time.RFC3339Nano)
 }
 
+const benchmarkUsageColumns = `COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(CASE WHEN input_estimated THEN input_tokens ELSE 0 END),0) AS estimated_input_tokens, COALESCE(SUM(CASE WHEN output_estimated THEN output_tokens ELSE 0 END),0) AS estimated_output_tokens, COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens, COUNT(*) AS requests`
+
 func loadBenchmarkTokenUsage(db *gorm.DB, task *models.ScanTask) error {
 	var usage models.LLMUsageSummary
-	err := db.Model(&models.LLMUsageEvent{}).Select(`COALESCE(SUM(input_tokens),0) AS input_tokens, COALESCE(SUM(output_tokens),0) AS output_tokens, COALESCE(SUM(CASE WHEN input_estimated THEN input_tokens ELSE 0 END),0) AS estimated_input_tokens, COALESCE(SUM(CASE WHEN output_estimated THEN output_tokens ELSE 0 END),0) AS estimated_output_tokens, COUNT(*) AS requests`).Where("task_id = ?", task.ID).Scan(&usage).Error
+	err := db.Model(&models.LLMUsageEvent{}).Select(benchmarkUsageColumns).Where("task_id = ?", task.ID).Scan(&usage).Error
 	if err != nil {
 		return err
+	}
+	var stages []struct {
+		Stage string `gorm:"column:stage"`
+		models.LLMUsageSummary
+	}
+	if usage.Requests > 0 && db.Model(&models.LLMUsageEvent{}).Select("stage, "+benchmarkUsageColumns).Where("task_id = ?", task.ID).Group("stage").Scan(&stages).Error == nil {
+		usage.ByStage = map[string]models.LLMUsageSummary{}
+		for _, row := range stages {
+			usage.ByStage[firstNonEmpty(row.Stage, "unattributed")] = row.LLMUsageSummary
+		}
 	}
 	if usage.Requests > 0 {
 		task.LLMUsage = &usage

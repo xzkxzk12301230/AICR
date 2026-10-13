@@ -17,6 +17,8 @@ type LLMUsageEvent struct {
 	InputEstimated  bool      `gorm:"not null;default:false" json:"input_estimated"`
 	OutputEstimated bool      `gorm:"not null;default:false" json:"output_estimated"`
 	Stream          bool      `gorm:"not null;default:false" json:"stream"`
+	// CachedInputTokens: part of InputTokens served from the provider's prompt cache.
+	CachedInputTokens int64 `gorm:"not null;default:0" json:"cached_input_tokens"`
 }
 
 func (LLMUsageEvent) TableName() string { return "llm_usage_events" }
@@ -28,5 +30,9 @@ type LLMUsageSummary struct {
 	OutputTokens          int64 `json:"output_tokens"`
 	EstimatedInputTokens  int64 `json:"estimated_input_tokens"`
 	EstimatedOutputTokens int64 `json:"estimated_output_tokens"`
+	CachedInputTokens     int64 `json:"cached_input_tokens"`
 	Requests              int64 `json:"requests"`
+	// ByStage breaks the totals down by pipeline stage (scanner, analyzer,
+	// confirmer, ...) to decide which stage a cheaper model can serve.
+	ByStage map[string]LLMUsageSummary `gorm:"-" json:"by_stage,omitempty"`
 }
