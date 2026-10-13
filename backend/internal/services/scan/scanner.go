@@ -2445,6 +2445,12 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	_, finishDefense := startPreparationProgress(db, task, "defense_profile", "项目级防御画像", -1)
 	securityModels := loadSecurityModelLibrary(db, task.ProjectID, rootPath)
 	defenseProfile := buildDefenseProfile(rootPath, files, securityModels)
+	if coverage, notice := languageCoverage(rootPath, files); len(coverage) > 0 {
+		recordAgentCheckpoint(db, task.ID, "language_coverage", "Language Support Coverage", "preparation", len(coverage), map[string]interface{}{"languages": coverage})
+		if notice != "" {
+			recordScanNotice(db, task, notice)
+		}
+	}
 	var defenseTriageCounts, pathRuleCounts map[string]int
 	seedFindings, defenseTriageCounts = applyDefenseProfileTriage(rootPath, files, seedFindings, securityModels)
 	seedFindings, pathRuleCounts = applyAnalystPathRules(seedFindings, securityModels)

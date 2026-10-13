@@ -402,8 +402,18 @@ func securityModelLanguage(filePath string) string {
 		return "php"
 	case ".cs":
 		return "csharp"
-	case ".rb", ".erb":
+	case ".rb", ".erb", ".rake":
 		return "ruby"
+	case ".c", ".h":
+		return "c"
+	case ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".hxx":
+		return "cpp"
+	case ".rs":
+		return "rust"
+	case ".scala":
+		return "scala"
+	case ".swift":
+		return "swift"
 	case ".xml":
 		return "xml"
 	case ".html", ".htm", ".ftl", ".ftlh", ".twig", ".jinja", ".jinja2", ".j2", ".tmpl", ".gohtml":
@@ -625,6 +635,10 @@ func securityModelSinkPresentation(category string) (risk, severity, cwe, title 
 		return "Log Injection", "low", "CWE-117", "Log write sink"
 	case "response_splitting":
 		return "HTTP Response Splitting", "medium", "CWE-113", "Response header sink"
+	case "buffer_overflow":
+		return "Buffer Overflow", "high", "CWE-120", "Unbounded memory copy"
+	case "format_string":
+		return "Format String", "high", "CWE-134", "Non-literal format string"
 	}
 	return "", "", "", ""
 }

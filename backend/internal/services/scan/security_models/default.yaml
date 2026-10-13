@@ -8,7 +8,7 @@
 #
 # Patterns are RE2 regular expressions matched per source line (case
 # sensitive unless prefixed with (?i)). languages: java, kotlin, go, python,
-# javascript, php, csharp, ruby, xml, template (empty = any).
+# javascript, php, csharp, ruby, c, cpp, rust, xml, template (empty = any).
 version: 1
 
 sources:
@@ -67,6 +67,31 @@ sources:
   - id: process-environment
     kind: environment
     pattern: '\b(System\.getenv|os\.Getenv|os\.environ|process\.env|getenv)\b'
+
+  - id: rails-params
+    languages: [ruby]
+    kind: http_parameter
+    pattern: '\b(params|cookies|request\.(params|query_parameters|request_parameters|headers|body|raw_post|path|url|referer))\b'
+  - id: sinatra-rack-request
+    languages: [ruby]
+    kind: http_parameter
+    pattern: '\b(request\.(params|body|env)|env\[[''"](QUERY_STRING|PATH_INFO|HTTP_\w+)[''"]\])'
+  - id: aspnet-request-members
+    languages: [csharp]
+    kind: http_parameter
+    pattern: '\b(HttpContext\.Request|Request\.(QueryString|Params|RouteValues|Body|Path|ServerVariables))\b'
+  - id: c-process-input
+    languages: [c, cpp]
+    kind: process_input
+    pattern: '\b(argv\s*\[|getenv\s*\(|fgets\s*\(|gets\s*\(|scanf\s*\(|fscanf\s*\(|recv\s*\(|recvfrom\s*\(|read\s*\(\s*(sock|fd|conn|client)|std::cin\b|getline\s*\()'
+  - id: rust-web-extractors
+    languages: [rust]
+    kind: http_parameter
+    pattern: '\b(web::(Query|Path|Json|Form)|extract::(Query|Path|Json|Form)|Query<|Path<|Json<|Form<|HttpRequest)\b'
+  - id: rust-process-input
+    languages: [rust]
+    kind: process_input
+    pattern: '\b(std::env::args|env::args|std::env::var|env::var|stdin\(\)\.read_line)\b'
 
 sinks:
   - id: jdbc-statement
@@ -279,6 +304,99 @@ sinks:
     category: response_splitting
     pattern: '\b(response|resp)\.(setHeader|addHeader|addCookie)\s*\('
 
+  - id: rails-raw-sql
+    languages: [ruby]
+    category: sql_injection
+    pattern: '\.(where|order|group|having|joins|select|pluck|find_by_sql|count_by_sql|exists\?|from|lock)\s*\(?\s*"[^"]*#\{|\b(find_by_sql|execute|exec_query|select_all|select_value)\s*\('
+  - id: ruby-command
+    languages: [ruby]
+    category: command_injection
+    pattern: '(\b(system|exec|spawn|IO\.popen|Open3\.(capture2e?|capture3|popen2e?|popen3|pipeline\w*)|Kernel\.(system|exec|spawn))\s*\(?|`[^`]*#\{|%x[\(\[\{])'
+  - id: ruby-code-eval
+    languages: [ruby]
+    category: code_injection
+    pattern: '\b(eval|instance_eval|class_eval|module_eval|send|public_send|constantize|safe_constantize)\s*\(?\s*(params|request|@?\w+)'
+  - id: ruby-file-access
+    languages: [ruby]
+    category: path_traversal
+    pattern: '\b(File\.(open|read|write|new|readlines|delete|unlink)|IO\.(read|readlines)|send_file|send_data|Pathname\.new)\s*\(?'
+  - id: rails-unescaped-output
+    languages: [ruby, template]
+    category: xss
+    pattern: '(\.html_safe\b|\braw\s*\(|render\s+(inline|html):|<%==)'
+  - id: rails-redirect
+    languages: [ruby]
+    category: open_redirect
+    pattern: '\bredirect_to\s*\(?\s*(params|request|@?\w+\[)'
+  - id: ruby-deserialization
+    languages: [ruby]
+    category: deserialization
+    pattern: '\b(Marshal\.load|YAML\.load|YAML\.unsafe_load|Psych\.load|Oj\.load)\s*\('
+  - id: ruby-outbound-request
+    languages: [ruby]
+    category: ssrf
+    pattern: '\b(Net::HTTP\.(get|get_response|post|start)|URI\.open|open\s*\(\s*(params|url|uri)|HTTParty\.(get|post)|Faraday\.(get|post|new)|RestClient\.(get|post))\b'
+  - id: csharp-raw-sql
+    languages: [csharp]
+    category: sql_injection
+    pattern: '(\bnew\s+(SqlCommand|NpgsqlCommand|MySqlCommand|OracleCommand|SQLiteCommand)\s*\(|\.(ExecuteSqlRaw|ExecuteSqlRawAsync|FromSqlRaw|SqlQueryRaw)\s*\(|\.CommandText\s*=)'
+  - id: csharp-process
+    languages: [csharp]
+    category: command_injection
+    pattern: '\b(Process\.Start|ProcessStartInfo)\s*\('
+  - id: csharp-file-access
+    languages: [csharp]
+    category: path_traversal
+    pattern: '\b(File\.(ReadAllText|ReadAllBytes|ReadAllLines|OpenRead|Open|WriteAllText|Delete)|PhysicalFile|new\s+FileStream|Path\.Combine)\s*\('
+  - id: csharp-outbound-request
+    languages: [csharp]
+    category: ssrf
+    pattern: '\b(\w*[Hh]ttpClient\.(GetAsync|PostAsync|SendAsync|GetStringAsync|GetStreamAsync)|WebRequest\.Create|new\s+WebClient)\b'
+  - id: csharp-unescaped-output
+    languages: [csharp, template]
+    category: xss
+    pattern: '(\bHtml\.Raw\s*\(|new\s+HtmlString\s*\(|MarkupString\b)'
+  - id: csharp-deserialization
+    languages: [csharp]
+    category: deserialization
+    pattern: '\b(BinaryFormatter|NetDataContractSerializer|SoapFormatter|LosFormatter|ObjectStateFormatter|JavaScriptSerializer\s*\(\s*new\s+SimpleTypeResolver|TypeNameHandling\.(All|Auto|Objects))\b'
+  - id: csharp-redirect
+    languages: [csharp]
+    category: open_redirect
+    pattern: '\b(Redirect|RedirectPermanent|Response\.Redirect)\s*\('
+  - id: c-command
+    languages: [c, cpp]
+    category: command_injection
+    pattern: '\b(system|popen|execl|execlp|execle|execv|execvp|execvpe|_popen|_wsystem|ShellExecute\w*|WinExec|CreateProcess\w*)\s*\('
+  - id: c-unbounded-copy
+    languages: [c, cpp]
+    category: buffer_overflow
+    pattern: '\b(strcpy|strcat|wcscpy|wcscat|sprintf|vsprintf|gets|stpcpy|lstrcpy\w*|StrCpy\w*)\s*\('
+  - id: c-format-string
+    languages: [c, cpp]
+    category: format_string
+    pattern: '\b(printf|vprintf|syslog|err|warn)\s*\(\s*[A-Za-z_][\w\->.\[\]]*\s*\)|\b(fprintf|vfprintf|dprintf|wprintf)\s*\(\s*[^,]+,\s*[A-Za-z_][\w\->.\[\]]*\s*\)|\b(snprintf|vsnprintf)\s*\([^,]+,[^,]+,\s*[A-Za-z_][\w\->.\[\]]*\s*\)'
+  - id: c-file-access
+    languages: [c, cpp]
+    category: path_traversal
+    pattern: '\b(fopen|open|openat|freopen|std::ifstream|std::ofstream|std::fstream)\s*[\(<]'
+  - id: rust-command
+    languages: [rust]
+    category: command_injection
+    pattern: '\b(Command::new|process::Command::new)\s*\('
+  - id: rust-raw-sql
+    languages: [rust]
+    category: sql_injection
+    pattern: '\b(sqlx::query|query_as|sql_query|execute|query)\s*\(\s*&?format!\s*\('
+  - id: rust-file-access
+    languages: [rust]
+    category: path_traversal
+    pattern: '\b(File::open|File::create|fs::read_to_string|fs::read|fs::write|fs::remove_file|NamedFile::open)\s*\('
+  - id: rust-outbound-request
+    languages: [rust]
+    category: ssrf
+    pattern: '\b(reqwest::get|reqwest::blocking::get|Client::new\(\)\.(get|post)|\.get\s*\(\s*&?format!)'
+
 sanitizers:
   - id: numeric-coercion-java
     languages: [java, kotlin]
@@ -333,6 +451,47 @@ sanitizers:
   - id: xxe-hardening
     categories: [xxe]
     pattern: '(disallow-doctype-decl|FEATURE_SECURE_PROCESSING|external-general-entities"\s*,\s*false|setExpandEntityReferences\s*\(\s*false|IS_SUPPORTING_EXTERNAL_ENTITIES\s*,\s*false|ACCESS_EXTERNAL_DTD|defusedxml|resolve_entities\s*=\s*False)'
+
+  - id: rails-sql-sanitize
+    languages: [ruby]
+    categories: [sql_injection]
+    pattern: '\b(sanitize_sql\w*|quote|connection\.quote|Arel\.sql)\s*\('
+  - id: ruby-shell-escape
+    languages: [ruby]
+    categories: [command_injection]
+    pattern: '\b(Shellwords\.(escape|shellescape|join)|shellescape)\b'
+  - id: ruby-html-escape
+    languages: [ruby]
+    categories: [xss]
+    pattern: '\b(ERB::Util\.(h|html_escape)|CGI\.escapeHTML|sanitize|strip_tags|h)\s*\('
+  - id: csharp-encoders
+    languages: [csharp]
+    categories: [xss]
+    pattern: '\b(HtmlEncoder\.Default\.Encode|HttpUtility\.HtmlEncode|WebUtility\.HtmlEncode|AntiXssEncoder\.HtmlEncode)\s*\('
+  - id: csharp-path-normalize
+    languages: [csharp]
+    categories: [path_traversal]
+    pattern: '\b(Path\.GetFileName|Path\.GetFullPath)\s*\('
+  - id: csharp-local-url
+    languages: [csharp]
+    categories: [open_redirect]
+    pattern: '\b(Url\.IsLocalUrl|LocalRedirect)\s*\('
+  - id: numeric-coercion-csharp
+    languages: [csharp]
+    categories: [sql_injection, command_injection, path_traversal, xss]
+    pattern: '\b(int|long|Guid|decimal|double)\.(Parse|TryParse)\s*\(|\bConvert\.To(Int32|Int64|Decimal|Double)\s*\('
+  - id: c-bounded-copy
+    languages: [c, cpp]
+    categories: [buffer_overflow]
+    pattern: '\b(strlcpy|strlcat|strncpy_s|strcpy_s|strcat_s|snprintf|std::string)\b'
+  - id: rust-path-normalize
+    languages: [rust]
+    categories: [path_traversal]
+    pattern: '\b(file_name\(\)|canonicalize\(\))'
+  - id: numeric-coercion-rust
+    languages: [rust]
+    categories: [sql_injection, command_injection, path_traversal]
+    pattern: '\.parse::<(i8|i16|i32|i64|u8|u16|u32|u64|usize|isize|Uuid)>\s*\('
 
 defenses:
   - id: spring-security
