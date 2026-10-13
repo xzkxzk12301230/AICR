@@ -274,8 +274,8 @@ func verificationSourceCoverageComplete(input AgentInput) bool {
 }
 
 func verificationSourceCoverageCompleteForFinding(input AgentInput, finding FindingInput) bool {
-	if finding.EvidenceRecovery != nil && finding.EvidenceRecovery.Blocked {
-		return false
+	if finding.EvidenceRecovery != nil && (finding.EvidenceRecovery.Blocked || finding.EvidenceRecovery.StopReason == EvidenceStopSourceNotInScan) {
+		return false // required source is not in this scan: not a local unproven result
 	}
 	if finding.RepositoryEvidence != nil && !finding.RepositoryEvidence.Complete {
 		return false

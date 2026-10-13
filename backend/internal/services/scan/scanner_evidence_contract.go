@@ -49,6 +49,9 @@ func (policy findingEvidencePolicy) autoRejectUnprovenForFinding(finding models.
 	if findingHasAutomatedVerificationFailure(finding) {
 		return false
 	}
+	if len(findingSourceNotInScanFiles(finding)) > 0 {
+		return false // the deciding source was never part of this scan
+	}
 	if !policy.CandidateScopedCoverage || policy.SourceScopeComplete {
 		return true
 	}
@@ -94,6 +97,23 @@ func findingHasAutomatedVerificationFailure(finding models.Finding) bool {
 		"analyzer llm 请求失败", "analyzer 批次执行失败", "analyzer 未返回该候选项",
 		"确认 agent 请求失败", "confirmer 并行执行失败", "confirmer 未返回判定结果",
 		"确认 agent 的判定输出无效")
+}
+
+// findingSourceNotInScanFiles returns the files a recovery trace verified as
+// absent from the scanned source (the module has no files of that type). It
+// reads the host trace, not model-written missing_evidence labels.
+func findingSourceNotInScanFiles(finding models.Finding) []string {
+	trace := recoveryTraceFromMetadata(finding.FindingMetadata)
+	if trace == nil || trace.StopReason != ai.EvidenceStopSourceNotInScan || len(trace.Steps) == 0 {
+		return nil
+	}
+	var files []string
+	for _, gap := range trace.Steps[len(trace.Steps)-1].Missing {
+		if file, ok := strings.CutPrefix(gap, ai.EvidenceStopSourceNotInScan+":"); ok && strings.TrimSpace(file) != "" {
+			files = appendUniqueString(files, strings.TrimSpace(file))
+		}
+	}
+	return files
 }
 
 func findingLocalEvidencePaths(finding models.Finding) []string {
@@ -151,6 +171,9 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 			} else if findingHasAutomatedVerificationFailure(findings[i]) {
 				decision.Reason = appendTextBlock(decision.Reason, "自动验证尚未闭合："+automatedEvidenceGapLabel(findings[i])+"。该状态不是漏洞确认或误报结论。")
 				decision.Missing = appendUniqueString(decision.Missing, "automated_verification_incomplete")
+			} else if files := findingSourceNotInScanFiles(findings[i]); len(files) > 0 {
+				decision.Reason = appendTextBlock(decision.Reason, "候选所需源码不在本次扫描源码中："+strings.Join(files, "、")+"；补充该部分源码后重新扫描即可自动验证。该状态不是漏洞确认或误报结论。")
+				decision.Missing = appendUniqueString(decision.Missing, "candidate-scoped uncovered source")
 			} else {
 				decision.Reason = appendTextBlock(decision.Reason, "候选证据涉及未覆盖源码范围，仅保留该候选等待复核，不影响其他已覆盖候选自动收敛。")
 				decision.Missing = append(decision.Missing, "candidate-scoped uncovered source")

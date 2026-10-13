@@ -351,6 +351,11 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				result.Complete = false
 				result.Missing = appendUniqueString(result.Missing, "outside_scan_selection:"+path)
 				result.Feedback = appendUniqueString(result.Feedback, "所请求路径未在扫描清单中找到（可能不存在或被排除，不能据此判断安全）："+path+"。请使用真实声明或模块配置补证，不要继续猜测文件名。")
+				if r.sourceTreeAbsent(path) {
+					// Rerunning cannot retrieve source the upload does not contain.
+					result.Missing = appendUniqueString(result.Missing, "source_not_in_scan:"+path)
+					result.Feedback = appendUniqueString(result.Feedback, "所请求文件所在模块在本次扫描源码中没有任何同类型（"+strings.ToLower(filepath.Ext(path))+"）源码，上传内容不包含这部分代码："+path+"。请把依赖它的事实保留为未知并说明缺少的源码，不要继续请求或猜测文件名。")
+				}
 				if nearby := r.nearestSelectedPaths(path, request.Symbol, 8); len(nearby) > 0 {
 					result.Feedback = appendUniqueString(result.Feedback, "扫描清单中与 "+path+" 最接近的真实文件："+strings.Join(nearby, "、")+"。仅用于重新选择检索目标；它们不是缺失文件的替代证明，也不证明调用关系或防护有效。")
 				}

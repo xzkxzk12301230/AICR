@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/aicr/platform/internal/models"
@@ -228,6 +229,29 @@ func recordUnfinishedEvidenceWarning(db *gorm.DB, task *models.ScanTask, candida
 	}
 	if blockedEvidence > 0 {
 		recordScanWarning(db, task, fmt.Sprintf("%d 个候选的自动补证尚未完成：%s。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。", blockedEvidence, automatedEvidenceGapSummary(candidates)))
+	}
+	// Source the upload never contained cannot be retrieved by a rerun; say
+	// what is missing instead of reporting an unfinished automated stage.
+	sourceGaps, missingFiles := 0, []string{}
+	for _, candidate := range candidates {
+		if normalizeAgentVerificationStatus(candidate.VerificationStatus) != "needs_review" {
+			continue
+		}
+		if files := findingSourceNotInScanFiles(candidate); len(files) > 0 {
+			sourceGaps++
+			for _, file := range files {
+				missingFiles = appendUniqueString(missingFiles, file)
+			}
+		}
+	}
+	if sourceGaps > 0 {
+		sort.Strings(missingFiles)
+		shown := missingFiles[:min(3, len(missingFiles))]
+		more := ""
+		if len(missingFiles) > len(shown) {
+			more = fmt.Sprintf(" 等 %d 个文件", len(missingFiles))
+		}
+		recordScanNotice(db, task, fmt.Sprintf("%d 个候选依赖本次扫描源码中不存在的文件（%s%s）：所在模块没有该类型源码，重跑无法补齐。请补充上传这部分源码后重新扫描；这些候选保留为待复核，不是已确认漏洞，也不按误报处理。", sourceGaps, strings.Join(shown, "、"), more))
 	}
 }
 
