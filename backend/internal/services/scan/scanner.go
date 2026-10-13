@@ -2642,6 +2642,8 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	scannerCompletedInputs, scannerResumeFindings := restoreScannerBatchCheckpoints(db, task.ID)
 
 	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
+	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
+	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile)
 	input := ai.AgentInput{
 		// The physical workspace contains the task UUID. It is not usable by the
 		// remote model and made otherwise identical paired scans receive
@@ -2655,8 +2657,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		ScannerCompletedInputs: scannerCompletedInputs,
 		ScannerResumeFindings:  scannerResumeFindings,
 		WorkerLimit:            runtime.PerTaskBurst,
-		PrepareFindingEvidence: semanticIndex.prepareFindingsObserved(db, task),
-		ResolveFindingEvidence: newRepositoryEvidenceResolver(rootPath, files, semanticIndex).resolve,
+		// Index-owned evidence first (it rebuilds RepositoryEvidence), then the
+		// deterministic prefetch merges predictable references on top.
+		PrepareFindingEvidence: composeFindingEvidencePreparers(semanticIndex.prepareFindingsObserved(db, task), prefetcher.prefetch),
+		ResolveFindingEvidence: evidenceResolver.resolve,
 		EvidenceRecoveryBudget: ai.NewCandidateEvidenceRecoveryBudget(6),
 		EvidenceRecoveryProgress: func(event ai.EvidenceRecoveryEvent) {
 			recordAgentCheckpoint(db, task.ID, "verification", "Evidence Recovery", "evidence_recovery", len(event.Trace.Steps), map[string]interface{}{"finding_id": event.CandidateID, "file_path": event.FilePath, "trace": event.Trace})
@@ -2717,6 +2721,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			recordAgentCheckpoint(db, task.ID, firstNonEmpty(event.Agent, "orchestrator"), firstNonEmpty(event.Agent, "Agent Orchestrator"), "analysis", event.Iter, map[string]interface{}{"event_type": event.Type, "message": eventMessage, "findings": event.Findings, "agent_iteration": event.Iter, "next_agent": event.NextAgent, "snapshot": snapshot})
 		}
 	})
+	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
 	responseReuse := responseReuseObserver.Snapshot()
 	log.Printf("[Scan %s] Scanner exact-response reuse enabled=%t cache_hits=%d coalesced_waiters=%d truncated_reuses=%d",
 		task.ID, responseReuseEnabled, responseReuse.CacheHits, responseReuse.CoalescedWaiters, responseReuse.TruncatedReuses)

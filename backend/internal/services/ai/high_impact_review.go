@@ -23,10 +23,10 @@ import (
 const HighImpactReviewPolicy = "high-impact-review-v1"
 
 const (
-	TagAdversarialReviewed     = "adversarial_reviewed"
-	TagAdversarialRefuted      = "adversarial_refuted"
-	TagSecondOpinionAgreed     = "second_opinion_agreed"
-	TagSecondOpinionDisagreed  = "second_opinion_disagreed"
+	TagAdversarialReviewed      = "adversarial_reviewed"
+	TagAdversarialRefuted       = "adversarial_refuted"
+	TagSecondOpinionAgreed      = "second_opinion_agreed"
+	TagSecondOpinionDisagreed   = "second_opinion_disagreed"
 	TagSecondOpinionUnavailable = "second_opinion_unavailable"
 )
 

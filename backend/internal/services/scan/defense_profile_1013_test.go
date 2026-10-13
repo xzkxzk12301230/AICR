@@ -12,8 +12,8 @@ import (
 func defenseFixture(t *testing.T) (string, []string) {
 	root := t.TempDir()
 	files := writeTree(t, root, map[string]string{
-		"src/main/java/app/SecurityConfig.java": "@EnableWebSecurity\npublic class SecurityConfig {\n  SecurityFilterChain chain(HttpSecurity http) {\n    http.csrf().disable();\n    return http.build();\n  }\n}\n",
-		"src/main/java/app/XssFilter.java":       "public class XssFilter implements Filter {}\n",
+		"src/main/java/app/SecurityConfig.java":    "@EnableWebSecurity\npublic class SecurityConfig {\n  SecurityFilterChain chain(HttpSecurity http) {\n    http.csrf().disable();\n    return http.build();\n  }\n}\n",
+		"src/main/java/app/XssFilter.java":         "public class XssFilter implements Filter {}\n",
 		"src/main/resources/templates/search.html": "<html>\n<p th:text=\"${q}\">x</p>\n</html>\n",
 		"src/main/resources/templates/raw.html":    "<html>\n<div th:utext=\"${content}\"></div>\n</html>\n",
 		"src/main/resources/mapper/UserMapper.xml": "<select id=\"q\">select * from t where id = #{id} order by ${sort}</select>\n",
