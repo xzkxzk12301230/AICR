@@ -12,7 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aicr/platform/internal/middleware"
 	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/scan"
 	cryptoutil "github.com/aicr/platform/pkg/crypto"
 	"github.com/gin-gonic/gin"
 )
@@ -91,8 +93,23 @@ func (h *Handler) PublishFixProposal(c *gin.Context) {
 	var req struct {
 		BaseBranch string `json:"base_branch"`
 		Title      string `json:"title"`
+		// AcknowledgeUnverified publishes a fix the re-check could not verify;
+		// the reviewer's id is recorded with the verification.
+		AcknowledgeUnverified bool `json:"acknowledge_unverified"`
 	}
 	_ = c.ShouldBindJSON(&req)
+	if proposal.VerificationStatus != scan.FixVerified {
+		verification := h.fixProposalVerification(c.Request.Context(), &proposal, middleware.GetUserID(c), true)
+		if verification.Status != scan.FixVerified {
+			if !req.AcknowledgeUnverified || verification.Status == scan.FixRejected {
+				h.storeFixVerification(&proposal, verification)
+				c.JSON(409, gin.H{"error": "fix_not_verified", "verification": verification, "reasons": verification.Reasons()})
+				return
+			}
+			verification.Acknowledged = middleware.GetUserID(c)
+		}
+		h.storeFixVerification(&proposal, verification)
+	}
 	if req.BaseBranch == "" {
 		req.BaseBranch = firstNonEmpty(project.RepoBranch, "main")
 	}

@@ -1,8 +1,9 @@
 package scan
 
 import (
-	"github.com/aicr/platform/internal/models"
 	"testing"
+
+	"github.com/aicr/platform/internal/models"
 )
 
 func TestBootstrapPasswordHashIsConcreteCredentialEvidence(t *testing.T) {

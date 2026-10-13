@@ -1,0 +1,1126 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+)
+
+// AnalyzerAgent 分析 Agent
+type AnalyzerAgent struct {
+	llm LLMAdapter
+}
+
+type analyzerParallelBatchResult struct {
+	output *AgentOutput
+	err    error
+}
+
+func (a *AnalyzerAgent) Type() AgentType { return AgentAnalyzer }
+
+func (a *AnalyzerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOutput, error) {
+	input = prepareRepositoryFindingEvidence(ctx, input)
+	requestMetadata := llmRequestMetadata(ctx)
+	requestMetadata.Stage = string(AgentAnalyzer)
+	requestMetadata.InputCount = len(input.Findings)
+	ctx = WithLLMRequestMetadata(ctx, requestMetadata)
+	if len(input.Findings) == 0 {
+		return &AgentOutput{NextAgent: AgentReporter, Summary: "无发现需要分析"}, nil
+	}
+	input.Findings = ensureFindingCandidateIDs(input.Findings)
+	reviewable, bypassed := partitionLLMChainAnalysisFindings(input.Findings)
+	if len(bypassed) > 0 {
+		if len(reviewable) == 0 {
+			return &AgentOutput{
+				Findings:  bypassed,
+				NextAgent: AgentConfirmer,
+				Summary:   fmt.Sprintf("分析完成，保留 %d 个确定性工具结果，跳过不适用的源码传播链复核", len(bypassed)),
+				Metadata: map[string]interface{}{
+					"dependency_findings_bypassed":         len(bypassed),
+					"deterministic_tool_findings_bypassed": len(bypassed),
+				},
+			}, nil
+		}
+		reviewInput := input
+		reviewInput.Findings = reviewable
+		output, err := a.Execute(ctx, reviewInput)
+		if err != nil {
+			return nil, err
+		}
+		output.Findings = mergeAnalyzedAndBypassedFindings(input.Findings, output.Findings)
+		if output.Metadata == nil {
+			output.Metadata = map[string]interface{}{}
+		}
+		output.Metadata["dependency_findings_bypassed"] = len(bypassed)
+		output.Metadata["deterministic_tool_findings_bypassed"] = len(bypassed)
+		output.Summary = fmt.Sprintf("%s；保留 %d 个确定性工具结果，未执行不适用的源码传播链复核", output.Summary, len(bypassed))
+		return output, nil
+	}
+	batches := analyzerFindingBatches(a.llm, input)
+	if len(batches) > 1 {
+		confirmed := make([]FindingInput, 0, len(input.Findings))
+		tighteningCounts := map[string]int{}
+		recoveryCounts := map[string]int{}
+		var batchErrors []string
+		failedBatches := 0
+		results, parallelErr := a.executeBatches(ctx, input, batches)
+		if parallelErr != nil {
+			return nil, parallelErr
+		}
+		for index, result := range results {
+			batch := batches[index]
+			output, err := result.output, result.err
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil, err
+				}
+				batchErrors = append(batchErrors, err.Error())
+				failedBatches++
+				confirmed = append(confirmed, findingsNeedingReview(batch, "Analyzer 批次执行失败："+err.Error())...)
+				continue
+			}
+			if partial, failed := agentOutputPartial(output); partial {
+				failedBatches += failed
+				batchErrors = append(batchErrors, agentOutputPartialReasons(output)...)
+			}
+			mergeVerificationTighteningCounts(tighteningCounts, output.Metadata)
+			mergeAnalyzerRecoveryCounts(recoveryCounts, output.Metadata)
+			confirmed = append(confirmed, output.Findings...)
+		}
+		summary := fmt.Sprintf("分析完成，分批验证 %d 个发现（%s）", len(confirmed), agentVerificationSummary(confirmed))
+		if tightened := formatVerificationTighteningCounts(tighteningCounts); tightened != "" {
+			summary += "；P2 判定收紧：" + tightened
+		}
+		metadata := attachVerificationTighteningMetadata(nil, tighteningCounts, input)
+		metadata = attachAnalyzerRecoveryMetadata(metadata, recoveryCounts)
+		if len(batchErrors) > 0 {
+			summary += "；" + summarizeAgentBatchErrors("analyzer", batchErrors)
+			metadata["partial"] = true
+			metadata["failed_batches"] = failedBatches
+			metadata["partial_reasons"] = append([]string(nil), batchErrors...)
+		}
+		return &AgentOutput{Findings: confirmed, NextAgent: AgentConfirmer, Summary: summary, Metadata: metadata}, nil
+	}
+	candidateFindings := append([]FindingInput(nil), input.Findings...)
+	if len(input.Findings) == 1 {
+		return a.executeSingleFindingAnalysis(ctx, input, candidateFindings[0])
+	}
+
+	// 深度分析每个发现，减少误报
+	// Analyzer responses are bounded by the provider's output budget, not only
+	// by its (often much larger) context window.  Sending ten evidence-heavy
+	// findings to models with an 8K output ceiling repeatedly produced a single
+	// decision and then forced one slow retry per omitted candidate.  The batch
+	// builder below caps cardinality from MaxOutput; compact the prompt copy as
+	// well while retaining candidateFindings as the immutable evidence source.
+	promptFindings := make([]FindingInput, len(input.Findings))
+	perFindingBudget := max(1200, min(6000, AdapterPromptBudget(a.llm).MaxInput/max(2, len(input.Findings)*2)))
+	for index := range input.Findings {
+		promptFindings[index] = compactFindingForBudget(input.Findings[index], perFindingBudget)
+	}
+	findingsJSON, _ := json.Marshal(promptFindings)
+	prompt := fmt.Sprintf(`You are a strict code security chain analyzer.
+Use a SAFE-first triad rule for every finding:
+1. Reachability: the reported source can reach the reported sink on a real execution path.
+2. Controllability: attacker/user-controlled input influences the dangerous value.
+3. Missing defense: sanitization, validation, authorization, framework defaults, or other global defenses are absent or bypassable.
+
+Additional rejection rules for false positives:
+- Determine actual execution role before rejecting: mixed templates, Mapper XML and active configuration may affect SQL/commands/security.
+- Any vulnerability where the "source" is not actual external user input (e.g., static HTML text, CSS class names) → reject
+- Any vulnerability where the "sink" is not an actual dangerous function (e.g., CSS file reference, HTML tag) → reject
+- If the file is a static template with no server-side code execution, only XSS/template injection is valid
+- Semgrep, Bandit, and gosec findings are heuristic static-tool candidates. Inspect the named rule and exact function code independently; do not trust the tool verdict by default.
+- For those static-tool candidates, return confirmed or rejected whenever the supplied function code proves or disproves reachability, controllability, and defenses. Use needs_review only when a required caller, callee, configuration, or framework defense is genuinely absent from the supplied evidence, and name that missing evidence precisely.
+
+Only mark verification_status as "confirmed" when all three points are supported by concrete evidence.
+If any point is disproven, set verification_status to "rejected".
+If evidence is incomplete, keep the finding but set verification_status to "needs_review"; do not invent missing facts.
+
+	Return JSON only. For each existing finding return a compact verification update with:
+	finding_id, verification_status, verification_reason, missing_evidence, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, data_flow, suggestion, confidence, chain_nodes.
+	Return exactly one result for every input finding_id, in any order. Copy finding_id exactly; never omit, duplicate, invent, split, or merge candidate IDs.
+	Do not return description, function_code, fix_code, poc, or full source functions in this verification stage. AICR generates remediation and verification material after the candidate survives evidence validation.
+chain_nodes must be an array of {role,name,file_path,line,evidence}; use roles such as source, propagation, sink, defense.
+
+data_flow must follow this exact format describing the complete taint propagation path, each step MUST include actual code statement, not just text descriptions:
+  Source(污点参数): external input source with actual code statement and line number, e.g. req.Query("id") in getUser (line 45)
+  → Propagation(传播函数): intermediate steps with actual code statement and line number, e.g. id := req.Query("id") in getUser (line 46)
+  → Sink(执行函数): dangerous function with actual code statement and line number, e.g. db.Query("SELECT * FROM users WHERE id=" + id) in getUser (line 48)
+  Example: Source: req.Query("id") in getUser (line 45) → Propagation: id := req.Query("id") in getUser (line 46) → Sink: db.Query("SELECT * FROM users WHERE id=" + id) in getUser (line 48)
+  IMPORTANT: Each step MUST include the actual code statement from the source code (function calls, variable assignments, etc.). Do NOT write pure text descriptions like "HTTP request parameter" without code.
+
+	发现列表:
+%s
+
+Return a JSON array.`, string(findingsJSON))
+	if findingsUseLogicEvidence(input.Findings) {
+		prompt += "\n\n" + businessLogicVerificationInstruction()
+	}
+	if findingsUseIntrinsicEvidence(input.Findings) {
+		prompt += "\n\n" + intrinsicVerificationInstruction()
+	}
+	prompt = renderAgentPrompt(input, "prompt.analyzer", prompt, map[string]string{
+		"project_path":        input.ProjectPath,
+		"findings_json":       string(findingsJSON),
+		"audit_info":          strings.TrimSpace(input.Context["audit_info"]),
+		"framework_profile":   strings.TrimSpace(input.Context["framework_profile"]),
+		"recon_plan":          strings.TrimSpace(input.Context["recon_plan"]),
+		"knowledge_context":   strings.TrimSpace(input.Context["knowledge_context"]),
+		"change_risk_profile": strings.TrimSpace(input.Context["change_risk_profile"]),
+	})
+	prompt += fmt.Sprintf("\n\nAICR BATCH OUTPUT CONTRACT: return exactly %d JSON array items, one for each supplied finding_id. Each item must copy its finding_id exactly and contain only the mutable verification fields. Missing, duplicate, unknown, or invalid IDs are treated as incomplete and automatically re-verified one candidate at a time.", len(candidateFindings))
+	prompt += "\n" + verificationDecisionFieldContract
+	for _, finding := range input.Findings {
+		if findingUsesDisclosureReview(finding) {
+			prompt += "\n" + disclosureVerificationInstruction
+			break
+		}
+	}
+	if findingsUseLogicEvidence(input.Findings) && !strings.Contains(prompt, businessLogicVerificationInstruction()) {
+		prompt += "\n" + businessLogicVerificationInstruction()
+	}
+	if findingsUseIntrinsicEvidence(input.Findings) && !strings.Contains(prompt, intrinsicVerificationInstruction()) {
+		prompt += "\n" + intrinsicVerificationInstruction()
+	}
+	prompt = appendAgentAuditInfo(prompt, input)
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
+
+	messages := []Message{
+		{Role: "system", Content: "你是 AICR 安全审计系统的分析 Agent，负责验证和深度分析漏洞。"},
+		{Role: "user", Content: prompt},
+	}
+	promptBudget := AdapterPromptBudget(a.llm)
+	if EstimateMessageTokens(messages) > promptBudget.MaxInput {
+		if len(input.Findings) > 1 {
+			mid := len(input.Findings) / 2
+			leftInput, rightInput := input, input
+			leftInput.Findings = append([]FindingInput(nil), input.Findings[:mid]...)
+			rightInput.Findings = append([]FindingInput(nil), input.Findings[mid:]...)
+			left, leftErr := a.Execute(ctx, leftInput)
+			if leftErr != nil {
+				return nil, leftErr
+			}
+			right, rightErr := a.Execute(ctx, rightInput)
+			if rightErr != nil {
+				return nil, rightErr
+			}
+			confirmed := append(left.Findings, right.Findings...)
+			metadata := mergedAgentPartialMetadata(left, right)
+			baseSummary := fmt.Sprintf("分析完成，预检后自动分批验证 %d 个发现", len(confirmed))
+			return &AgentOutput{
+				Findings: confirmed, NextAgent: AgentConfirmer,
+				Summary:  agentPartialSummary(baseSummary, "analyzer", metadata),
+				Metadata: metadata,
+			}, nil
+		}
+		messages = CompactMessagesToBudget(messages, promptBudget.MaxInput*8/10)
+	}
+	resp, err, truncated := chatWithTransientRetryObserved(ctx, a.llm, messages)
+	if (IsContextOverflow(err) || truncated) && len(input.Findings) > 1 {
+		mid := len(input.Findings) / 2
+		leftInput, rightInput := input, input
+		leftInput.Findings = append([]FindingInput(nil), input.Findings[:mid]...)
+		rightInput.Findings = append([]FindingInput(nil), input.Findings[mid:]...)
+		left, leftErr := a.Execute(ctx, leftInput)
+		if leftErr != nil {
+			return nil, leftErr
+		}
+		right, rightErr := a.Execute(ctx, rightInput)
+		if rightErr != nil {
+			return nil, rightErr
+		}
+		confirmed := append(left.Findings, right.Findings...)
+		metadata := mergedAgentPartialMetadata(left, right)
+		baseSummary := fmt.Sprintf("分析完成，溢出后自动分批验证 %d 个发现", len(confirmed))
+		return &AgentOutput{
+			Findings: confirmed, NextAgent: AgentConfirmer,
+			Summary:  agentPartialSummary(baseSummary, "analyzer", metadata),
+			Metadata: metadata,
+		}, nil
+	}
+	if IsContextOverflow(err) {
+		messages = CompactMessagesToBudget(messages, AdapterPromptBudget(a.llm).MaxInput*8/10)
+		resp, err, truncated = chatWithTransientRetryObserved(ctx, a.llm, messages)
+	}
+	if err != nil {
+		if IsFatalLLMProviderError(err) {
+			return nil, fmt.Errorf("Analyzer Agent 检测到 LLM 认证或授权失败，已终止扫描：%w", err)
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("analyzer LLM request failed: %w", err)
+		}
+		reason := "Analyzer LLM 请求失败：" + err.Error()
+		return &AgentOutput{
+			Findings: markAnalyzerRequestFailed(findingsNeedingReview(candidateFindings, reason)), NextAgent: AgentConfirmer,
+			Summary:  reason + "；已保留候选项等待人工复核。",
+			Metadata: map[string]interface{}{"partial": true, "failed_batches": 1, "partial_reasons": []string{reason}},
+		}, nil
+	}
+	if truncated {
+		reason := "Analyzer LLM 输出被截断；未采纳不完整结论，已保留原始候选项等待人工复核。"
+		return &AgentOutput{
+			Findings: findingsNeedingReview(candidateFindings, reason), NextAgent: AgentConfirmer,
+			Summary:  reason,
+			Metadata: map[string]interface{}{"partial": true, "failed_batches": 1, "partial_reasons": []string{reason}},
+		}, nil
+	}
+
+	// Analyzer may refine candidates, but it must never add, split, or relocate them.
+	validationInput := withImmutableFindingEvidence(input, candidateFindings)
+	decisions := parseBatchFindingVerificationDecisions(resp)
+	if input.ResolveFindingEvidence != nil {
+		positions := map[string]int{}
+		for i, f := range candidateFindings {
+			positions[strings.ToLower(f.CandidateID)] = i
+		}
+		seenDecisions := map[string]bool{}
+		for i := range decisions {
+			key := strings.ToLower(decisions[i].CandidateID)
+			pos, exists := positions[key]
+			if !exists || seenDecisions[key] {
+				continue
+			}
+			seenDecisions[key] = true
+			updated, decision, _, recoveryErr := recoverVerificationEvidence(ctx, a.llm, input, candidateFindings[pos], decisions[i], AgentAnalyzer, promptFindings[pos])
+			if recoveryErr != nil {
+				return nil, recoveryErr
+			}
+			decision.CandidateID = candidateFindings[pos].CandidateID
+			candidateFindings[pos] = updated
+			decisions[i] = decision
+		}
+		validationInput = withImmutableFindingEvidence(input, candidateFindings)
+	}
+	incoming := validatedBatchVerificationUpdates(candidateFindings, decisions, validationInput)
+	if len(decisions) == 0 {
+		// Backward compatibility for custom Analyzer templates which still return
+		// complete finding objects. New prompts use the finding_id decision contract.
+		incoming = parseValidatedFindings(ctx, a.llm, messages, resp, validationInput)
+	}
+	reconciled := reconcileVerificationFindingsDetailed(candidateFindings, incoming)
+	confirmed, recoveryCounts, retryErr := a.retryIncompleteBatchFindings(ctx, validationInput, reconciled)
+	if retryErr != nil {
+		return nil, retryErr
+	}
+	validationInput = withImmutableFindingEvidence(validationInput, confirmed)
+	confirmed, tighteningCounts := tightenFindingInputsForCoverage(confirmed, validationInput)
+
+	summary := fmt.Sprintf("分析完成，验证 %d 个发现（%s）", len(confirmed), agentVerificationSummary(confirmed))
+	if tightened := formatVerificationTighteningCounts(tighteningCounts); tightened != "" {
+		summary += "；P2 判定收紧：" + tightened
+	}
+	if recovered := recoveryCounts["batch_retry_recovered"]; recovered > 0 {
+		summary += fmt.Sprintf("；P1 单候选补审恢复 %d 个批量漏项/不完整结论", recovered)
+	}
+	return &AgentOutput{
+		Findings:  confirmed,
+		NextAgent: AgentConfirmer,
+		Summary:   summary,
+		Metadata:  attachAnalyzerRecoveryMetadata(attachVerificationTighteningMetadata(nil, tighteningCounts, validationInput), recoveryCounts),
+	}, nil
+}
+
+func (a *AnalyzerAgent) executeBatches(ctx context.Context, input AgentInput, batches [][]FindingInput) ([]analyzerParallelBatchResult, error) {
+	results := make([]analyzerParallelBatchResult, len(batches))
+	workers := min(max(1, input.WorkerLimit), len(batches))
+	// A WorkerLimit of zero is the compatibility mode used by existing callers
+	// and tests; it intentionally preserves the original serial execution.
+	if input.WorkerLimit <= 1 {
+		workers = 1
+	}
+	jobs := make(chan int)
+	var progressMu sync.Mutex
+	completedInputs := 0
+	failedInputs := 0
+	activeUnits := 0
+	findingsTotal := 0
+	var wait sync.WaitGroup
+	wait.Add(workers)
+	for worker := 0; worker < workers; worker++ {
+		go func() {
+			defer wait.Done()
+			for index := range jobs {
+				if input.Progress != nil {
+					progressMu.Lock()
+					activeUnits++
+					input.Progress(AgentProgress{
+						Agent: AgentAnalyzer, UnitID: fmt.Sprintf("a%03d", index+1), UnitIndex: index + 1, UnitTotal: len(batches),
+						Status: "running", PlannedInputs: len(input.Findings), CompletedInputs: completedInputs,
+						FailedInputs: failedInputs, ActiveUnits: activeUnits, FindingsTotal: findingsTotal,
+						Message: "analyzer candidate batch started",
+					})
+					progressMu.Unlock()
+				}
+				batchInput := input
+				batchInput.Findings = batches[index]
+				batchInput.WorkerLimit = 1
+				batchCtx := WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: fmt.Sprintf("a%03d", index+1), InputCount: len(batches[index])})
+				results[index].output, results[index].err = a.Execute(batchCtx, batchInput)
+				if input.Progress != nil {
+					progressMu.Lock()
+					activeUnits--
+					status := "completed"
+					message := "analyzer candidate batch completed"
+					if results[index].err != nil || results[index].output == nil {
+						status = "failed"
+						message = "analyzer candidate batch failed"
+						failedInputs += len(batches[index])
+					} else {
+						completedInputs += len(batches[index])
+						findingsTotal += len(results[index].output.Findings)
+					}
+					input.Progress(AgentProgress{
+						Agent: AgentAnalyzer, UnitID: fmt.Sprintf("a%03d", index+1), UnitIndex: index + 1, UnitTotal: len(batches),
+						Status: status, PlannedInputs: len(input.Findings), CompletedInputs: completedInputs,
+						FailedInputs: failedInputs, ActiveUnits: activeUnits, FindingsTotal: findingsTotal, Message: message,
+					})
+					progressMu.Unlock()
+				}
+			}
+		}()
+	}
+	for index := range batches {
+		select {
+		case jobs <- index:
+		case <-ctx.Done():
+			close(jobs)
+			wait.Wait()
+			return nil, ctx.Err()
+		}
+	}
+	close(jobs)
+	wait.Wait()
+	return results, nil
+}
+
+var analyzerRecoveryMetadataKeys = []string{
+	"batch_contract_expected",
+	"batch_contract_returned",
+	"batch_contract_missing",
+	"batch_retry_attempted",
+	"batch_retry_recovered",
+	"batch_retry_failed",
+	"batch_retry_external_preserved",
+}
+
+func findingInputHasExternalEvidenceGap(finding FindingInput) bool {
+	return verificationDecisionHasExternalGap(findingVerificationDecision{MissingEvidence: finding.MissingEvidence})
+}
+
+func (a *AnalyzerAgent) retryIncompleteBatchFindings(ctx context.Context, input AgentInput, reconciled verificationReconcileResult) ([]FindingInput, map[string]int, error) {
+	result := append([]FindingInput(nil), reconciled.Findings...)
+	counts := map[string]int{
+		"batch_contract_expected": len(result),
+		"batch_contract_returned": reconciled.Updated,
+		"batch_contract_missing":  len(reconciled.Missing),
+	}
+	missingIDs := make(map[string]bool, len(reconciled.Missing))
+	for _, finding := range reconciled.Missing {
+		missingIDs[strings.ToLower(strings.TrimSpace(finding.CandidateID))] = true
+	}
+	for index := range result {
+		candidateID := strings.ToLower(strings.TrimSpace(result[index].CandidateID))
+		status := normalizeVerificationStatus(result[index].VerificationStatus)
+		incomplete := missingIDs[candidateID] || (status != "confirmed" && status != "rejected")
+		if !incomplete {
+			continue
+		}
+		if findingInputHasExternalEvidenceGap(result[index]) {
+			counts["batch_retry_external_preserved"]++
+			continue
+		}
+		counts["batch_retry_attempted"]++
+		retryInput := input
+		retryInput.Findings = []FindingInput{result[index]}
+		output, err := a.executeSingleFindingAnalysis(ctx, retryInput, result[index])
+		if err != nil {
+			return nil, counts, err
+		}
+		if output == nil || len(output.Findings) != 1 {
+			counts["batch_retry_failed"]++
+			continue
+		}
+		result[index] = mergeTrustedVerificationResult(result[index], output.Findings[0])
+		switch normalizeVerificationStatus(result[index].VerificationStatus) {
+		case "confirmed", "rejected":
+			counts["batch_retry_recovered"]++
+		case "needs_review":
+			if findingInputHasExternalEvidenceGap(result[index]) {
+				counts["batch_retry_external_preserved"]++
+			} else {
+				counts["batch_retry_failed"]++
+			}
+		default:
+			counts["batch_retry_failed"]++
+		}
+	}
+	return result, counts, nil
+}
+
+func attachAnalyzerRecoveryMetadata(metadata map[string]interface{}, counts map[string]int) map[string]interface{} {
+	if metadata == nil {
+		metadata = map[string]interface{}{}
+	}
+	for _, key := range analyzerRecoveryMetadataKeys {
+		if count := counts[key]; count > 0 {
+			metadata[key] = count
+		}
+	}
+	return metadata
+}
+
+func mergeAnalyzerRecoveryCounts(target map[string]int, metadata map[string]interface{}) {
+	if target == nil || metadata == nil {
+		return
+	}
+	for _, key := range analyzerRecoveryMetadataKeys {
+		switch value := metadata[key].(type) {
+		case int:
+			target[key] += value
+		case float64:
+			target[key] += int(value)
+		}
+	}
+}
+
+func (a *AnalyzerAgent) executeSingleFindingAnalysis(ctx context.Context, input AgentInput, finding FindingInput) (*AgentOutput, error) {
+	unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
+	ctx = WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: unitID, InputCount: 1, BatchLimit: 1})
+	promptFinding := compactFindingForBudget(finding, AdapterPromptBudget(a.llm).MaxInput/2)
+	findingJSON, _ := json.Marshal(promptFinding)
+	prompt := fmt.Sprintf(`You are a strict code-security verifier. Review exactly one existing candidate with the SAFE-first triad:
+1. Reachability: the reported source reaches the sink on a real execution path.
+2. Controllability: attacker/user input influences the dangerous value.
+3. Missing defense: validation, sanitization, authorization, framework defaults, or global defenses are absent or bypassable.
+
+Semgrep, Bandit, and gosec results are heuristic candidates. Independently inspect the exact rule and supplied code. Return "confirmed" or "rejected" when the supplied evidence proves or disproves the triad. Use "needs_review" only when required evidence is genuinely absent, and name the missing caller, callee, configuration, or defense precisely.
+
+Return one JSON object only. Do not repeat file_path, line_number, title, description, function_code, or other immutable input fields. The only permitted keys are:
+	{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","data_flow":"source-to-sink statements with original line numbers","suggestion":"concise remediation","confidence":0.0,"chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
+
+	Keep verification_reason under 400 characters, data_flow under 1200 characters, suggestion under 500 characters, and chain_nodes to at most 12 nodes. Do not return fix_code, poc, or full source functions. Never invent missing code. %s
+
+Finding:
+%s`, findingLanguageInstruction(input), string(findingJSON))
+	if findingUsesLogicEvidence(finding) {
+		prompt += "\n\n" + businessLogicVerificationInstruction()
+	}
+	if findingUsesIntrinsicEvidence(finding) {
+		prompt += "\n\n" + intrinsicVerificationInstruction()
+	}
+	if input.Context != nil {
+		if template := strings.TrimSpace(input.Context["prompt.analyzer"]); template != "" {
+			prompt = renderPromptTemplate(template, map[string]string{
+				"project_path":        input.ProjectPath,
+				"findings_json":       string(findingJSON),
+				"audit_info":          strings.TrimSpace(input.Context["audit_info"]),
+				"framework_profile":   strings.TrimSpace(input.Context["framework_profile"]),
+				"recon_plan":          strings.TrimSpace(input.Context["recon_plan"]),
+				"knowledge_context":   strings.TrimSpace(input.Context["knowledge_context"]),
+				"change_risk_profile": strings.TrimSpace(input.Context["change_risk_profile"]),
+			})
+			prompt += "\n\nAICR FINAL OUTPUT CONTRACT: return exactly one JSON object containing only verification_status, verification_reason, missing_evidence, evidence_requests, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, data_flow, suggestion, confidence, and chain_nodes. For missing local source, use an exact evidence_requests entry; do not relabel it as cross_repository or runtime_configuration. Do not return fix_code, poc, full source functions, or echo the original finding. " + findingLanguageInstruction(input)
+		}
+	}
+	if !strings.Contains(prompt, string(findingJSON)) {
+		prompt += "\n\nImmutable candidate and repository evidence:\n" + string(findingJSON)
+	}
+	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(input)
+	prompt = appendAgentAuditInfo(prompt, input)
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
+	messages := []Message{
+		{Role: "system", Content: "You are AICR's strict security verification Agent. Return exactly one concise JSON object."},
+		{Role: "user", Content: verificationPromptForFinding(prompt, finding)},
+	}
+	ctx = withVerificationJSON(ctx)
+	promptBudget := AdapterPromptBudget(a.llm)
+	if EstimateMessageTokens(messages) > promptBudget.MaxInput {
+		messages = CompactMessagesToBudget(messages, promptBudget.MaxInput*8/10)
+	}
+	resp, err, truncated := chatWithTransientRetryObserved(ctx, a.llm, messages)
+	if err != nil {
+		if IsFatalLLMProviderError(err) {
+			return nil, fmt.Errorf("Analyzer Agent 检测到 LLM 认证或授权失败，已终止扫描：%w", err)
+		}
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("analyzer LLM request failed: %w", err)
+		}
+		reason := "Analyzer LLM 请求失败：" + err.Error()
+		return singleFindingAnalysisFailure(finding, reason, "request_error"), nil
+	}
+	decision, ok := parseFindingVerificationDecision(resp)
+	decisionRepaired := false
+	decisionTruncationRecovered := truncated && ok
+	if !ok {
+		var repairFailure string
+		var repairErr error
+		decision, ok, repairFailure, repairErr = retryVerificationDecisionWithSource(ctx, a.llm, messages, resp)
+		if repairErr != nil {
+			return nil, repairErr
+		}
+		if !ok {
+			return singleFindingAnalysisFailure(
+				finding,
+				"Analyzer LLM 判定输出无效；"+verificationRepairFailureDescription(repairFailure)+"；已保留原始候选项，需重跑未完成的自动验证阶段。",
+				firstNonEmpty(repairFailure, "invalid_decision"),
+			), nil
+		}
+		decisionRepaired = true
+		decisionTruncationRecovered = truncated
+	}
+	// Do not manufacture a framework-specific missing-evidence checklist when
+	// the model supplied none. Recovery starts from the actual candidate source.
+	// Legacy callers without the local resolver still use supplied-input lookup.
+	if input.ResolveFindingEvidence == nil && decision.VerificationStatus == "needs_review" && len(decision.MissingEvidence) == 0 && findingUsesLogicEvidence(finding) {
+		decision.MissingEvidence = defaultLogicMissingEvidence(finding)
+	}
+	evidenceClosureAttempted := false
+	evidenceClosureInputs := 0
+	evidenceClosureFailure := ""
+	validationInput := withImmutableFindingEvidence(input, []FindingInput{finding})
+	if input.ResolveFindingEvidence != nil {
+		var recoveryErr error
+		finding, decision, validationInput, recoveryErr = recoverVerificationEvidence(ctx, a.llm, input, finding, decision, AgentAnalyzer)
+		if recoveryErr != nil {
+			return nil, recoveryErr
+		}
+	} else if decision.VerificationStatus == "needs_review" && len(decision.MissingEvidence) > 0 {
+		targeted := targetedMissingEvidenceInputs(input, finding, decision.MissingEvidence, AdapterPromptBudget(a.llm).MaxInput/3)
+		if len(targeted) > 0 {
+			evidenceClosureAttempted = true
+			evidenceClosureInputs = len(targeted)
+			validationInput.Files = append(validationInput.Files, targeted...)
+			if second, ok, failure := executeMissingEvidenceReverification(ctx, a.llm, input, finding, decision, targeted); ok {
+				decision = mergeFindingVerificationDecisions(decision, second)
+			} else {
+				evidenceClosureFailure = failure
+			}
+		}
+	}
+	var tighteningOutcome string
+	decision, tighteningOutcome = tightenVerificationDecisionForCoverage(finding, decision, validationInput)
+	verified := applyFindingVerificationDecision(finding, decision, validationInput, true)
+	normalized, validationErrors := validateFindingInputs([]FindingInput{verified}, validationInput)
+	if len(normalized) == 0 {
+		reason := "Analyzer 验证输出未通过证据约束。"
+		if len(validationErrors) > 0 {
+			reason += " " + strings.Join(validationErrors, "; ")
+		}
+		return singleFindingAnalysisFailure(finding, reason, "invalid_evidence"), nil
+	}
+	verified = mergeVerificationUpdate(finding, normalized[0])
+	tighteningCounts := map[string]int{}
+	if tighteningOutcome != "" && tighteningOutcome != "unchanged" && tighteningOutcome != "not_applicable" {
+		tighteningCounts[tighteningOutcome] = 1
+	}
+	metadata := attachVerificationTighteningMetadata(map[string]interface{}{"single_finding_contract": true}, tighteningCounts, validationInput)
+	if strings.Contains(tighteningOutcome, "downgraded") {
+		metadata["decision_downgraded"] = true
+	}
+	if decisionRepaired {
+		metadata["decision_format_repaired"] = true
+	}
+	if decisionTruncationRecovered {
+		metadata["decision_truncation_recovered"] = true
+	}
+	if evidenceClosureAttempted {
+		metadata["evidence_closure_attempted"] = true
+		metadata["evidence_closure_inputs"] = evidenceClosureInputs
+		metadata["evidence_closure_remaining"] = len(decision.MissingEvidence)
+		if evidenceClosureFailure != "" {
+			metadata["evidence_closure_failure"] = evidenceClosureFailure
+		}
+	}
+	if len(validationErrors) > 0 && normalizeVerificationStatus(verified.VerificationStatus) == "confirmed" {
+		verified.VerificationStatus = "needs_review"
+		verified.Status = "open"
+		// A malformed confirmation is an unfinished verification, not evidence
+		// of safety. Preserve it through the sink gate and route it to rerun.
+		appendFindingMissingEvidenceKey(&verified, "automated_verification_incomplete")
+		verified.VerificationReason = strings.TrimSpace(firstNonEmpty(
+			verified.VerificationReason,
+			"模型证据结构不完整，需人工复核。",
+		) + " 证据结构校验：" + strings.Join(validationErrors, "; "))
+		metadata["decision_downgraded"] = true
+		metadata["validation_errors"] = validationErrors
+	}
+	summary := fmt.Sprintf("分析完成，验证 1 个发现（%s）", agentVerificationSummary([]FindingInput{verified}))
+	if tightened := formatVerificationTighteningCounts(tighteningCounts); tightened != "" {
+		summary += "；P2 判定收紧：" + tightened
+	}
+	return &AgentOutput{
+		Findings:  []FindingInput{verified},
+		NextAgent: AgentConfirmer,
+		Summary:   summary,
+		Metadata:  metadata,
+	}, nil
+}
+
+// A candidate that already carries a discovery reason keeps it, so the
+// request failure must be recorded as a structured key or the task summary
+// cannot tell an outage from an unfinished model verification.
+func markAnalyzerRequestFailed(findings []FindingInput) []FindingInput {
+	for i := range findings {
+		if normalizeVerificationStatus(findings[i].VerificationStatus) == "needs_review" {
+			appendFindingMissingEvidenceKey(&findings[i], "analyzer_request_failed")
+		}
+	}
+	return findings
+}
+
+func singleFindingAnalysisFailure(finding FindingInput, reason, category string) *AgentOutput {
+	findings := findingsNeedingReview([]FindingInput{finding}, reason)
+	if category == "request_error" {
+		findings = markAnalyzerRequestFailed(findings)
+	}
+	return &AgentOutput{
+		Findings:  findings,
+		NextAgent: AgentConfirmer,
+		Summary:   reason,
+		Metadata: map[string]interface{}{
+			"partial":          true,
+			"failed_batches":   1,
+			"failure_category": category,
+			"partial_reasons":  []string{reason},
+		},
+	}
+}
+
+type scoredEvidenceInput struct {
+	value string
+	score int
+	index int
+}
+
+func targetedMissingEvidenceInputs(input AgentInput, finding FindingInput, missing []string, tokenBudget int) []string {
+	if tokenBudget < 512 {
+		return nil
+	}
+	keywords := missingEvidenceKeywords(finding, missing)
+	scored := make([]scoredEvidenceInput, 0, len(input.Files))
+	for index, value := range input.Files {
+		lower := strings.ToLower(value)
+		score := 0
+		for keyword, weight := range keywords {
+			if keyword != "" && strings.Contains(lower, keyword) {
+				score += weight
+			}
+		}
+		if score > 0 {
+			scored = append(scored, scoredEvidenceInput{value: value, score: score, index: index})
+		}
+	}
+	sort.SliceStable(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].index < scored[j].index
+	})
+	result := make([]string, 0, 8)
+	used := 0
+	for _, candidate := range scored {
+		tokens := EstimateTextTokens(candidate.value)
+		if len(result) >= 5 || (len(result) > 0 && used+tokens > tokenBudget*2/3) {
+			continue
+		}
+		result = append(result, candidate.value)
+		used += tokens
+	}
+	remainingBudget := tokenBudget - used
+	if remainingBudget >= 256 && len(result) < 8 {
+		result = append(result, repositoryMissingEvidenceInputs(input, keywords, remainingBudget, 8-len(result))...)
+	}
+	return result
+}
+
+type repositoryEvidenceCandidate struct {
+	path  string
+	score int
+	index int
+}
+
+func repositoryMissingEvidenceInputs(input AgentInput, keywords map[string]int, tokenBudget, limit int) []string {
+	if strings.TrimSpace(input.WorkspacePath) == "" || len(input.FilePaths) == 0 || tokenBudget < 256 || limit <= 0 {
+		return nil
+	}
+	alreadyIncluded := agentAllowedFilePaths(input)
+	candidates := make([]repositoryEvidenceCandidate, 0)
+	for index, filePath := range agentReconFileList(input, 0) {
+		cleaned := cleanValidatedAgentFilePath(filePath)
+		if cleaned == "" {
+			continue
+		}
+		if _, ok := alreadyIncluded[strings.ToLower(cleaned)]; ok {
+			continue
+		}
+		lower := strings.ToLower(cleaned)
+		score := reconPathPriority(cleaned)
+		for keyword, weight := range keywords {
+			if keyword != "" && strings.Contains(lower, keyword) {
+				score += weight * 4
+			}
+		}
+		if score > 0 {
+			candidates = append(candidates, repositoryEvidenceCandidate{path: cleaned, score: score, index: index})
+		}
+	}
+	sort.SliceStable(candidates, func(i, j int) bool {
+		if candidates[i].score != candidates[j].score {
+			return candidates[i].score > candidates[j].score
+		}
+		return candidates[i].path < candidates[j].path
+	})
+	if len(candidates) > 96 {
+		candidates = candidates[:96]
+	}
+
+	type loadedEvidence struct {
+		value string
+		score int
+		index int
+	}
+	loaded := make([]loadedEvidence, 0, len(candidates))
+	perInputBudget := max(256, min(1800, tokenBudget/max(1, limit)))
+	for _, candidate := range candidates {
+		absolutePath, ok := safeRepositoryEvidencePath(input.WorkspacePath, candidate.path)
+		if !ok {
+			continue
+		}
+		info, err := os.Lstat(absolutePath)
+		if err != nil || info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 4<<20 {
+			continue
+		}
+		content, err := os.ReadFile(absolutePath)
+		if err != nil {
+			continue
+		}
+		excerpt, contentScore := repositoryEvidenceExcerpt(candidate.path, string(content), keywords, perInputBudget)
+		if excerpt == "" {
+			continue
+		}
+		loaded = append(loaded, loadedEvidence{value: excerpt, score: candidate.score*100 + contentScore, index: candidate.index})
+	}
+	sort.SliceStable(loaded, func(i, j int) bool {
+		if loaded[i].score != loaded[j].score {
+			return loaded[i].score > loaded[j].score
+		}
+		return loaded[i].index < loaded[j].index
+	})
+	result := make([]string, 0, limit)
+	used := 0
+	for _, candidate := range loaded {
+		tokens := EstimateTextTokens(candidate.value)
+		if len(result) >= limit || (len(result) > 0 && used+tokens > tokenBudget) {
+			continue
+		}
+		result = append(result, candidate.value)
+		used += tokens
+	}
+	return result
+}
+
+func safeRepositoryEvidencePath(workspacePath, relativePath string) (string, bool) {
+	cleaned := cleanValidatedAgentFilePath(relativePath)
+	if cleaned == "" {
+		return "", false
+	}
+	root, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return "", false
+	}
+	candidate, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(cleaned)))
+	if err != nil {
+		return "", false
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		resolvedRoot = root
+	}
+	resolvedCandidate, err := filepath.EvalSymlinks(candidate)
+	if err != nil {
+		return "", false
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedCandidate)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return resolvedCandidate, true
+}
+
+func repositoryEvidenceExcerpt(filePath, content string, keywords map[string]int, tokenBudget int) (string, int) {
+	if strings.TrimSpace(content) == "" {
+		return "", 0
+	}
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	type lineScore struct{ index, score int }
+	matches := make([]lineScore, 0)
+	totalScore := 0
+	for index, line := range lines {
+		lower := strings.ToLower(line)
+		score := 0
+		for keyword, weight := range keywords {
+			if keyword != "" && strings.Contains(lower, keyword) {
+				score += weight
+			}
+		}
+		if score > 0 {
+			matches = append(matches, lineScore{index: index, score: score})
+			totalScore += score
+		}
+	}
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].score != matches[j].score {
+			return matches[i].score > matches[j].score
+		}
+		return matches[i].index < matches[j].index
+	})
+	selected := make(map[int]bool)
+	if len(matches) == 0 {
+		for index := 0; index < min(len(lines), 80); index++ {
+			selected[index] = true
+		}
+	} else {
+		for _, match := range matches[:min(len(matches), 12)] {
+			for index := max(0, match.index-6); index <= min(len(lines)-1, match.index+10); index++ {
+				selected[index] = true
+			}
+		}
+	}
+	indexes := make([]int, 0, len(selected))
+	for index := range selected {
+		indexes = append(indexes, index)
+	}
+	sort.Ints(indexes)
+	var builder strings.Builder
+	fmt.Fprintf(&builder, "File: %s\n```\n", filePath)
+	previous := -2
+	for _, index := range indexes {
+		if previous >= 0 && index > previous+1 {
+			builder.WriteString("...\n")
+		}
+		line := fmt.Sprintf("Line %d | %s\n", index+1, lines[index])
+		if EstimateTextTokens(builder.String()+line+"```") > tokenBudget {
+			break
+		}
+		builder.WriteString(line)
+		previous = index
+	}
+	builder.WriteString("```")
+	return builder.String(), totalScore
+}
+
+func missingEvidenceKeywords(finding FindingInput, missing []string) map[string]int {
+	result := map[string]int{}
+	add := func(value string, weight int) {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if len(value) >= 3 && weight > result[value] {
+			result[value] = weight
+		}
+	}
+	add(strings.ReplaceAll(filepath.Base(finding.FilePath), filepath.Ext(finding.FilePath), ""), 12)
+	add(finding.FunctionName, 14)
+	add(finding.ClassName, 14)
+	for _, node := range finding.ChainNodes {
+		add(node.Name, 12)
+		add(filepath.Base(node.FilePath), 16)
+	}
+	for _, gap := range missing {
+		add(gap, 10)
+		for _, token := range regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]{2,}`).FindAllString(gap, -1) {
+			add(token, 11)
+		}
+		lower := strings.ToLower(gap)
+		switch {
+		case strings.Contains(lower, "auth"), strings.Contains(lower, "permission"):
+			for _, value := range []string{"security", "authorization", "preauthorize", "filter", "interceptor", "middleware", "permitall", "whitelist", "resource-server"} {
+				add(value, 8)
+			}
+		case strings.Contains(lower, "service"), strings.Contains(lower, "callee"):
+			for _, value := range []string{"service", "serviceimpl", "implements", "feign", "client"} {
+				add(value, 7)
+			}
+		case strings.Contains(lower, "mapper"), strings.Contains(lower, "query"):
+			for _, value := range []string{"mapper", "repository", "select", "where", "owner_id", "user_id", "tenant_id"} {
+				add(value, 7)
+			}
+		case strings.Contains(lower, "tenant"), strings.Contains(lower, "data_scope"):
+			for _, value := range []string{"tenant", "datascope", "data_scope", "mybatis", "interceptor"} {
+				add(value, 8)
+			}
+		case strings.Contains(lower, "payment"), strings.Contains(lower, "callback"):
+			for _, value := range []string{"pay", "notify", "callback", "signature", "total_amount", "merchant", "seller", "trade"} {
+				add(value, 8)
+			}
+		case strings.Contains(lower, "constraint"), strings.Contains(lower, "database"):
+			for _, value := range []string{"unique", "constraint", "migration", "schema", "transaction", "version", "for update"} {
+				add(value, 7)
+			}
+		}
+	}
+	for _, match := range regexp.MustCompile(`\b(?:([A-Za-z_$][A-Za-z0-9_$]*)\.)?([A-Za-z_$][A-Za-z0-9_$]{2,})\s*\(`).FindAllStringSubmatch(finding.FunctionCode+"\n"+finding.CodeContext, -1) {
+		if len(match) > 2 {
+			add(match[1], 10)
+			add(match[2], 6)
+		}
+	}
+	return result
+}
+
+func defaultLogicMissingEvidence(finding FindingInput) []string {
+	text := strings.ToLower(strings.Join([]string{
+		finding.CWE, finding.Title, finding.Category, finding.VulnerabilityType,
+		strings.Join(finding.Tags, " "),
+	}, " "))
+	switch {
+	case textContainsAnyAgent(text, "cwe-639", "cwe-862", "cwe-863", "idor", "bola", "授权", "越权", "权限"):
+		return []string{"global_auth_config", "service_callee", "mapper_query", "tenant_plugin"}
+	case textContainsAnyAgent(text, "callback", "webhook", "回调"):
+		return []string{"payment_callback_validation", "service_callee", "database_constraint"}
+	case textContainsAnyAgent(text, "payment", "支付", "金额", "价格"):
+		return []string{"service_callee", "database_constraint"}
+	case textContainsAnyAgent(text, "cwe-362", "cwe-367", "race", "toctou", "竞态", "并发"):
+		return []string{"service_callee", "database_constraint", "transaction_locking"}
+	case textContainsAnyAgent(text, "cwe-915", "mass assignment", "批量赋值", "权限字段"):
+		return []string{"binding_allowlist", "service_callee", "persistence_mapping"}
+	default:
+		return []string{"service_callee", "global_auth_config", "database_constraint"}
+	}
+}
+
+func executeMissingEvidenceReverification(ctx context.Context, llm LLMAdapter, input AgentInput, finding FindingInput, first findingVerificationDecision, targeted []string) (findingVerificationDecision, bool, string) {
+	findingJSON, _ := json.Marshal(compactFindingForBudget(finding, AdapterPromptBudget(llm).MaxInput/3))
+	firstJSON, _ := json.Marshal(first)
+	prompt := fmt.Sprintf(`Perform the second and final verification pass for exactly one existing security candidate.
+The first pass returned needs_review and explicitly requested missing evidence. Inspect only the supplied targeted source/configuration evidence and the original candidate. Do not infer omitted code.
+
+Return exactly one JSON object with only verification_status, verification_reason, missing_evidence, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, data_flow, suggestion, fix_code, poc, confidence, chain_nodes.
+- confirmed: the complete business/security invariant violation is proven and relevant counter-defenses are absent or bypassable in the supplied evidence.
+- rejected: supplied evidence proves the path is protected or unreachable.
+- needs_review: a material gap remains; return only the still-missing stable evidence keys.
+- Every chain node must quote an exact supplied statement and original line.
+
+%s
+
+Original candidate:
+%s
+
+First-pass decision:
+%s
+
+Targeted evidence:
+%s`, strictTaintVerificationInstruction(), string(findingJSON), string(firstJSON), strings.Join(targeted, "\n\n"))
+	if findingUsesLogicEvidence(finding) {
+		prompt += "\n\n" + businessLogicVerificationInstruction()
+	}
+	messages := []Message{
+		{Role: "system", Content: "You are AICR's evidence-closure verifier. Return one JSON object only."},
+		{Role: "user", Content: prompt},
+	}
+	if EstimateMessageTokens(messages) > AdapterPromptBudget(llm).MaxInput {
+		messages = CompactMessagesToBudget(messages, AdapterPromptBudget(llm).MaxInput*9/10)
+	}
+	response, err, truncated := chatWithTransientRetryObserved(ctx, llm, messages)
+	if err != nil {
+		return findingVerificationDecision{}, false, "evidence_closure_request_error"
+	}
+	decision, ok := parseFindingVerificationDecision(response)
+	if !ok || truncated && !ok {
+		return findingVerificationDecision{}, false, "evidence_closure_invalid_decision"
+	}
+	return decision, true, ""
+}
+
+func mergeFindingVerificationDecisions(first, second findingVerificationDecision) findingVerificationDecision {
+	if strings.TrimSpace(second.DataFlow) == "" {
+		second.DataFlow = first.DataFlow
+	}
+	if strings.TrimSpace(second.Suggestion) == "" {
+		second.Suggestion = first.Suggestion
+	}
+	if strings.TrimSpace(second.FixCode) == "" {
+		second.FixCode = first.FixCode
+	}
+	if strings.TrimSpace(second.POC) == "" {
+		second.POC = first.POC
+	}
+	if second.Confidence == nil {
+		second.Confidence = first.Confidence
+	}
+	if len(second.ChainNodes) == 0 {
+		second.ChainNodes = first.ChainNodes
+	}
+	if normalizeVerificationFacet(second.ExternalControllability, false) == "unknown" {
+		second.ExternalControllability = first.ExternalControllability
+	}
+	if normalizeVerificationFacet(second.VariableConnectivity, false) == "unknown" {
+		second.VariableConnectivity = first.VariableConnectivity
+	}
+	if normalizeVerificationFacet(second.DangerousCall, false) == "unknown" {
+		second.DangerousCall = first.DangerousCall
+	}
+	if normalizeVerificationFacet(second.DefenseEffectiveness, true) == "unknown" {
+		second.DefenseEffectiveness = first.DefenseEffectiveness
+	}
+	return normalizeFindingVerificationDecision(second)
+}
+
+func analyzerFindingBatches(llm LLMAdapter, input AgentInput) [][]FindingInput {
+	budget := AdapterPromptBudget(llm)
+	// A verification update can include four facets, a reason, a data-flow and
+	// chain nodes. Reserve a conservative output allowance per item. This keeps
+	// providers which tend to serialize only the first item from triggering a
+	// full N+1 retry pattern while still allowing useful small batches.
+	maxBatchItems := max(1, min(4, budget.MaxOutput/1800))
+	baseTokens := 3200
+	if template := strings.TrimSpace(input.Context["prompt.analyzer"]); template != "" {
+		baseTokens = EstimateTextTokens(template) + 600
+	}
+	baseTokens += EstimateTextTokens(repositoryReviewInstruction(input))
+	for _, key := range []string{"audit_info", "framework_profile", "recon_plan", "knowledge_context", "rag_context", "change_risk_profile", "logic_context"} {
+		baseTokens += EstimateTextTokens(input.Context[key])
+	}
+	// Category-filtered defense facts are appended per batch; reserve room.
+	baseTokens += min(EstimateTextTokens(input.Context["defense_profile_json"]), 2400)
+	available := budget.MaxInput - baseTokens
+	if available < 512 {
+		available = 512
+	}
+	var batches [][]FindingInput
+	current := make([]FindingInput, 0, 8)
+	used := 0
+	for _, finding := range input.Findings {
+		if isHeuristicStaticToolFinding(finding) || findingUsesLogicEvidence(finding) {
+			if len(current) > 0 {
+				batches = append(batches, current)
+				current = make([]FindingInput, 0, 8)
+				used = 0
+			}
+			// Static analyzer and business-logic candidates are deliberately reviewed one finding per request.
+			// In a mixed 10-item batch the model tended to copy every tool verdict
+			// to needs_review, which technically spent LLM budget but did not
+			// reduce false positives.
+			batches = append(batches, []FindingInput{finding})
+			continue
+		}
+		raw, _ := json.Marshal(finding)
+		itemTokens := EstimateTextTokens(string(raw)) + 16
+		if len(current) > 0 && (len(current) >= maxBatchItems || used+itemTokens > available) {
+			batches = append(batches, current)
+			current = make([]FindingInput, 0, 8)
+			used = 0
+		}
+		current = append(current, finding)
+		used += itemTokens
+	}
+	if len(current) > 0 {
+		batches = append(batches, current)
+	}
+	return batches
+}

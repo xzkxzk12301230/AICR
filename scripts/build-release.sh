@@ -18,6 +18,11 @@ for target in linux/amd64 linux/arm64 windows/amd64; do
   if [[ "$USE_GARBLE" == true ]]; then GOOS=$GOOS GOARCH=$GOARCH garble build -buildvcs=false -ldflags="$LDFLAGS" -o "$OUTPUT" ./cmd/server
   else GOOS=$GOOS GOARCH=$GOARCH go build -buildvcs=false -ldflags="$LDFLAGS" -o "$OUTPUT" ./cmd/server; fi
 done
+# CI client (no secrets or server code inside; built without garble so users can verify it).
+for target in linux/amd64 linux/arm64 darwin/arm64 windows/amd64; do
+  GOOS=${target%/*}; GOARCH=${target#*/}; SUFFIX="$GOOS-$GOARCH"; [[ "$GOOS" == windows ]] && SUFFIX="$SUFFIX.exe"
+  CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH go build -buildvcs=false -ldflags="-s -w" -o "$RELEASE_DIR/bin/aicr-$SUFFIX" ./cmd/aicr
+done
 cd "$PROJECT_ROOT/license-gen"
 for target in linux/amd64 windows/amd64; do
   GOOS=${target%/*}; GOARCH=${target#*/}; SUFFIX="$GOOS-$GOARCH"; [[ "$GOOS" == windows ]] && SUFFIX="$SUFFIX.exe"

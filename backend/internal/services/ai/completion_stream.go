@@ -21,6 +21,26 @@ type completionUsage struct {
 	CompletionTokens        int             `json:"completion_tokens"`
 	TotalTokens             int             `json:"total_tokens"`
 	CompletionTokensDetails json.RawMessage `json:"completion_tokens_details"`
+	// OpenAI-compatible prompt caching reports prompt_tokens_details.cached_tokens;
+	// DeepSeek reports prompt_cache_hit_tokens.
+	PromptTokensDetails  json.RawMessage `json:"prompt_tokens_details"`
+	PromptCacheHitTokens int             `json:"prompt_cache_hit_tokens"`
+}
+
+func (u *completionUsage) cachedTokens() int {
+	if u == nil {
+		return 0
+	}
+	if u.PromptCacheHitTokens > 0 {
+		return u.PromptCacheHitTokens
+	}
+	var details struct {
+		CachedTokens int `json:"cached_tokens"`
+	}
+	if len(u.PromptTokensDetails) > 0 && json.Unmarshal(u.PromptTokensDetails, &details) == nil && details.CachedTokens > 0 {
+		return details.CachedTokens
+	}
+	return 0
 }
 
 func (u *completionUsage) reasoningTokens() (int, bool) {
@@ -207,6 +227,7 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 			if tokens, present := event.Usage.reasoningTokens(); present {
 				reportedReasoningTokens, reasoningUsagePresent = tokens, true
 			}
+			noteCachedInputTokens(ctx, event.Usage.cachedTokens())
 		}
 		if event.Success != nil && !*event.Success || len(event.Error) > 0 && string(event.Error) != "null" {
 			return false, fmt.Errorf("LLM SSE 返回业务错误，请检查网关日志")

@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	configpkg "github.com/aicr/platform/internal/config"
 )
 
 const (
@@ -258,6 +260,9 @@ func NewBudgetedAdapter(base LLMAdapter, runtime RuntimeConfig) LLMAdapter {
 func (a *budgetedAdapter) Name() string               { return a.base.Name() }
 func (a *budgetedAdapter) PromptBudget() PromptBudget { return a.budget }
 
+// Every production adapter is budgeted, so this is the one place all model
+// traffic passes: outbound messages get the untrusted-source policy here and
+// no stage can forget it.
 func (a *budgetedAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
 	estimated := EstimateMessageTokens(messages)
 	budget := NewPromptBudget(a.budget.ContextWindow, requestCompletionTokens(ctx, a.budget.MaxOutput))
@@ -265,11 +270,12 @@ func (a *budgetedAdapter) Chat(ctx context.Context, messages []Message) (string,
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget}
 	}
 	log.Printf("[LLM budget] provider=%s estimated_input_tokens=%d max_input_tokens=%d context_window=%d max_output_tokens=%d", a.Name(), estimated, budget.MaxInput, budget.ContextWindow, budget.MaxOutput)
-	response, err := a.base.Chat(ctx, messages)
+	outbound, redaction := prepareOutboundMessages(messages)
+	response, err := a.base.Chat(withCachedTokenSlot(ctx), outbound)
 	if err != nil && IsContextOverflow(err) {
 		return "", &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: budget, Cause: err}
 	}
-	return response, err
+	return redaction.Restore(response), err
 }
 
 func (a *budgetedAdapter) ChatStream(ctx context.Context, messages []Message, onChunk func(string)) error {
@@ -277,11 +283,27 @@ func (a *budgetedAdapter) ChatStream(ctx context.Context, messages []Message, on
 	if estimated > a.budget.MaxInput {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget}
 	}
-	err := a.base.ChatStream(ctx, messages, onChunk)
+	outbound, redaction := prepareOutboundMessages(messages)
+	restorer := &streamingRestorer{redaction: redaction, emit: onChunk}
+	err := a.base.ChatStream(withCachedTokenSlot(ctx), outbound, restorer.write)
+	restorer.flush()
 	if err != nil && IsContextOverflow(err) {
 		return &PromptLimitError{Provider: a.Name(), EstimatedInput: estimated, Budget: a.budget, Cause: err}
 	}
 	return err
+}
+
+// prepareOutboundMessages redacts secrets (unless disabled) and attaches the
+// untrusted-source policy. The returned redaction restores the reply.
+func prepareOutboundMessages(messages []Message) ([]Message, *SecretRedaction) {
+	var redaction *SecretRedaction
+	if configpkg.Config == nil || configpkg.Config.LLMRedactSecrets {
+		messages, redaction = RedactMessages(messages)
+	}
+	if stableInstructionHoistingEnabled() {
+		messages = hoistStableInstructions(messages)
+	}
+	return applyUntrustedSourcePolicy(messages, redaction.Count()), redaction
 }
 
 // ChatWithOverflowRetry retries once after compacting the longest non-system
@@ -540,7 +562,10 @@ func (a *FatalLLMTrackingAdapter) ChatStream(ctx context.Context, messages []Mes
 	if a == nil || a.base == nil {
 		return errors.New("LLM adapter is nil")
 	}
-	err := a.base.ChatStream(ctx, messages, onChunk)
+	outbound, redaction := prepareOutboundMessages(messages)
+	restorer := &streamingRestorer{redaction: redaction, emit: onChunk}
+	err := a.base.ChatStream(ctx, outbound, restorer.write)
+	restorer.flush()
 	a.remember(err)
 	return err
 }

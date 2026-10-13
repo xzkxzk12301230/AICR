@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l . | grep -v '/testdata/' || true)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed:"; echo "$unformatted"; exit 1
+          fi
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./...
+      # The committed baseline was produced by this evalgate version. If the
+      # metric shape changes incompatibly, stored baselines stop comparing and
+      # this step fails; regenerate testdata/evalgate/baseline.json on purpose.
+      - name: evalgate fixture
+        run: go run ./cmd/evalgate -labels testdata/evalgate/labels.json -findings testdata/evalgate/findings.json -baseline testdata/evalgate/baseline.json
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      # package-lock.json resolves through registry.npmmirror.com (used by the
+      # Docker build); CI fetches the same versions from the public registry.
+      - run: npm ci --no-audit --no-fund --registry=https://registry.npmjs.org --replace-registry-host=registry.npmmirror.com
+      - run: npm run type-check
+      - run: npm run lint
+      - run: node --test src/lib/*.test.mjs
+      - run: npm run build
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shell syntax
+        run: |
+          for script in scripts/*.sh deploy/linux/install.sh deploy/linux/aicrctl; do
+            bash -n "$script"
+          done
+      - name: python syntax
+        run: python3 -m py_compile scripts/*.py scripts/benchmarks/*.py

@@ -383,11 +383,18 @@ func (h *Handler) CreateFixProposal(c *gin.Context) {
 	}
 	patch := fmt.Sprintf("--- a/%s\n+++ b/%s\n@@ proposed replacement @@\n-%s\n+%s\n", finding.FilePath, finding.FilePath, strings.ReplaceAll(finding.FunctionCode, "\n", "\n-"), strings.ReplaceAll(finding.FixCode, "\n", "\n+"))
 	proposal := models.FixProposal{FindingID: finding.ID, ProjectID: finding.ProjectID, CreatedBy: middleware.GetUserID(c), FilePath: finding.FilePath, OriginalCode: finding.FunctionCode, FixedCode: finding.FixCode, Patch: patch, Status: "proposed"}
+	// Fast deterministic re-check at creation; the model review runs on
+	// demand (verify) or before publishing.
+	verification := h.fixProposalVerification(c.Request.Context(), &models.FixProposal{Finding: &finding, FilePath: finding.FilePath, OriginalCode: proposal.OriginalCode, FixedCode: proposal.FixedCode}, middleware.GetUserID(c), false)
+	raw, _ := json.Marshal(verification)
+	proposal.VerificationStatus, proposal.VerificationJSON = verification.Status, string(raw)
 	if h.DB.Create(&proposal).Error != nil {
 		c.JSON(500, gin.H{"error": "create_failed"})
 		return
 	}
-	c.JSON(201, proposal)
+	c.JSON(201, gin.H{"id": proposal.ID, "finding_id": proposal.FindingID, "file_path": proposal.FilePath, "patch": proposal.Patch, "status": proposal.Status,
+		"verification_status": proposal.VerificationStatus, "verification": verification, "verification_reasons": verification.Reasons(),
+		"original_code": proposal.OriginalCode, "fixed_code": proposal.FixedCode})
 }
 func (h *Handler) UpdateFixProposalStatus(c *gin.Context) {
 	var proposal models.FixProposal

@@ -35,6 +35,22 @@ try {
     }
 } finally { Pop-Location; $env:GOOS=""; $env:GOARCH="" }
 
+# CI client (no secrets or server code inside; built without garble so users can verify it).
+$CliTargets = @(
+    @{ GOOS="linux"; GOARCH="amd64"; Suffix="linux-amd64" },
+    @{ GOOS="linux"; GOARCH="arm64"; Suffix="linux-arm64" },
+    @{ GOOS="darwin"; GOARCH="arm64"; Suffix="darwin-arm64" },
+    @{ GOOS="windows"; GOARCH="amd64"; Suffix="windows-amd64.exe" }
+)
+Push-Location (Join-Path $ProjectRoot "backend")
+try {
+    foreach ($target in $CliTargets) {
+        $env:GOOS=$target.GOOS; $env:GOARCH=$target.GOARCH; $env:CGO_ENABLED="0"
+        go build -buildvcs=false -ldflags="-s -w" -o (Join-Path $ReleaseDir "bin\aicr-$($target.Suffix)") ./cmd/aicr
+        if ($LASTEXITCODE -ne 0) { throw "CLI build failed for $($target.Suffix)" }
+    }
+} finally { Pop-Location; $env:GOOS=""; $env:GOARCH=""; $env:CGO_ENABLED="" }
+
 $LicenseTargets = @(
     @{ GOOS="linux"; GOARCH="amd64"; Suffix="linux-amd64" },
     @{ GOOS="windows"; GOARCH="amd64"; Suffix="windows-amd64.exe" }

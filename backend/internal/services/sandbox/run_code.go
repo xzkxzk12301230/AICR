@@ -65,8 +65,8 @@ func (e *CodeExecutor) RunCode(ctx context.Context, code, language string, timeo
 		}
 	}
 
-	// 代码执行使用更宽松的配置（更大内存）
-	result := e.manager.ExecuteCommand(ctx, cmd, "/workspace", nil, timeout)
+	// Model-written code runs under the exec runtime (gVisor when configured).
+	result := e.manager.ExecuteUntrustedCode(ctx, cmd, "", timeout)
 
 	execResult := CodeExecutionResult{
 		Success:  result.Success,
@@ -190,8 +190,8 @@ func (e *CodeExecutor) RunCodeWithProject(ctx context.Context, code, language, p
 		}
 	}
 
-	// 挂载项目目录（读写模式，因为代码可能需要写入临时文件）
-	result := e.manager.ExecuteToolCommand(ctx, cmd, projectRoot, nil, timeout, "none")
+	// 挂载项目目录；模型编写的代码使用 exec 运行时（配置后为 gVisor）且无网络
+	result := e.manager.ExecuteUntrustedCode(ctx, cmd, projectRoot, timeout)
 
 	execResult := CodeExecutionResult{
 		Success:  result.Success,

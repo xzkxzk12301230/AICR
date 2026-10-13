@@ -28,6 +28,12 @@ type Config struct {
 	WorkspaceRoot     string
 	HostWorkspaceRoot string
 	TrivyCacheVolume  string
+	// Runtime is the OCI runtime for all sandbox containers ("" = Docker
+	// default). ExecRuntime applies to containers that run model-written code
+	// and defaults to Runtime. gVisor (runsc) gives those containers their own
+	// kernel instead of sharing the host kernel.
+	Runtime     string
+	ExecRuntime string
 }
 
 func DefaultConfig() Config {
@@ -43,7 +49,18 @@ func DefaultConfig() Config {
 		WorkspaceRoot:     config.Config.SandboxWorkspaceRoot,
 		HostWorkspaceRoot: config.Config.SandboxHostWorkspaceRoot,
 		TrivyCacheVolume:  config.Config.SandboxTrivyCacheVolume,
+		Runtime:           strings.TrimSpace(config.Config.SandboxRuntime),
+		ExecRuntime:       strings.TrimSpace(config.Config.SandboxExecRuntime),
 	}
+}
+
+var sandboxRuntimeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func (c Config) execRuntime() string {
+	if c.ExecRuntime != "" {
+		return c.ExecRuntime
+	}
+	return c.Runtime
 }
 
 type ExecutionResult struct {
@@ -55,11 +72,14 @@ type ExecutionResult struct {
 }
 
 type Manager struct {
-	config         Config
-	timeoutMu      sync.RWMutex
-	available      bool
-	availableMu    sync.RWMutex
-	initError      string
+	config      Config
+	timeoutMu   sync.RWMutex
+	available   bool
+	availableMu sync.RWMutex
+	initError   string
+	// execError blocks model-written code execution when its configured
+	// runtime is missing; tool scans keep running.
+	execError      string
 	executionOnce  sync.Once
 	executionSlots chan struct{}
 }
@@ -159,8 +179,40 @@ func (m *Manager) checkAvailable() {
 		m.initError = fmt.Sprintf("Sandbox image %q is not available: %v", image, err)
 		return
 	}
+	if problem := checkSandboxRuntime(ctx, m.config.Runtime); problem != "" {
+		m.available = false
+		m.initError = problem
+		return
+	}
+	m.execError = checkSandboxRuntime(ctx, m.config.execRuntime())
 	m.available = true
 	m.initError = ""
+}
+
+// checkSandboxRuntime fails closed: a configured runtime that Docker does not
+// know must not silently fall back to the default runtime.
+func checkSandboxRuntime(ctx context.Context, runtime string) string {
+	if runtime == "" {
+		return ""
+	}
+	if !sandboxRuntimeName.MatchString(runtime) {
+		return fmt.Sprintf("invalid sandbox runtime %q", runtime)
+	}
+	out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{json .Runtimes}}").Output()
+	if err != nil {
+		return fmt.Sprintf("cannot list Docker runtimes for %q: %v", runtime, err)
+	}
+	if !strings.Contains(string(out), `"`+runtime+`"`) {
+		return fmt.Sprintf("Docker runtime %q is not installed (configured runtimes: %s); install it (gVisor: runsc install) or unset the runtime setting", runtime, strings.TrimSpace(string(out)))
+	}
+	return ""
+}
+
+// ExecutionBlocked explains why model-written code may not run, if it may not.
+func (m *Manager) ExecutionBlocked() string {
+	m.availableMu.RLock()
+	defer m.availableMu.RUnlock()
+	return m.execError
 }
 
 func (m *Manager) IsAvailable() bool {
@@ -253,6 +305,28 @@ func (m *Manager) ExecuteToolCommand(ctx context.Context, command, hostWorkdir s
 	return m.runContainer(ctx, args, timeout)
 }
 
+// ExecuteUntrustedCode runs model-written verification code under the exec
+// runtime with no network. hostWorkdir may be empty (no project mount).
+func (m *Manager) ExecuteUntrustedCode(ctx context.Context, command, hostWorkdir string, timeout int) ExecutionResult {
+	if !m.IsAvailable() {
+		return m.unavailable()
+	}
+	if blocked := m.ExecutionBlocked(); blocked != "" {
+		return ExecutionResult{Error: "code execution blocked: " + blocked, ExitCode: -1}
+	}
+	timeout = m.resolveTimeout(timeout)
+	args := m.buildRunPrefixWithRuntime("/workspace", nil, hostWorkdir, hostWorkdir != "", m.config.execRuntime())
+	for i := range args {
+		if args[i] == "--network" && i+1 < len(args) {
+			args[i+1] = "none"
+			break
+		}
+	}
+	proxyNames := strings.Join(sandboxProxyEnvNames, " ")
+	args = append(args, m.config.Image, "sh", "-c", "unset "+proxyNames+" 2>/dev/null; "+command)
+	return m.runContainer(ctx, args, timeout)
+}
+
 func (m *Manager) buildRunArgs(command, workingDir string, env map[string]string, hostWorkdir string, mountWorkspace bool) []string {
 	args := m.buildRunPrefix(workingDir, env, hostWorkdir, mountWorkspace)
 	proxyNames := strings.Join(sandboxProxyEnvNames, " ")
@@ -261,6 +335,10 @@ func (m *Manager) buildRunArgs(command, workingDir string, env map[string]string
 }
 
 func (m *Manager) buildRunPrefix(workingDir string, env map[string]string, hostWorkdir string, mountWorkspace bool) []string {
+	return m.buildRunPrefixWithRuntime(workingDir, env, hostWorkdir, mountWorkspace, m.config.Runtime)
+}
+
+func (m *Manager) buildRunPrefixWithRuntime(workingDir string, env map[string]string, hostWorkdir string, mountWorkspace bool, runtime string) []string {
 	args := []string{
 		"run", "--rm", "-i",
 		"--pids-limit", "256",
@@ -268,6 +346,9 @@ func (m *Manager) buildRunPrefix(workingDir string, env map[string]string, hostW
 		"--user", m.config.User,
 		"--cap-drop", "ALL",
 		"--security-opt", "no-new-privileges:true",
+	}
+	if runtime != "" && sandboxRuntimeName.MatchString(runtime) {
+		args = append(args, "--runtime", runtime)
 	}
 	if strings.TrimSpace(m.config.MemoryLimit) != "" {
 		args = append(args, "--memory", m.config.MemoryLimit, "--memory-swap", m.config.MemoryLimit)

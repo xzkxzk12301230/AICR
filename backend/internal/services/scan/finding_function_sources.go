@@ -52,11 +52,14 @@ func extractCompleteFunctionSource(filePath, code string, sourceStartLine, line 
 	if ext == ".py" {
 		return completePythonFunction(lines, sourceStartLine, index, wholeFile)
 	}
+	if ext == ".rb" || ext == ".rake" {
+		return completeRubyFunction(lines, sourceStartLine, index, wholeFile)
+	}
 	switch ext {
-	case ".json", ".yaml", ".yml", ".xml", ".sql", ".md", ".txt", ".rb":
+	case ".json", ".yaml", ".yml", ".xml", ".sql", ".md", ".txt":
 		return unavailableFunctionSource("当前节点位于非函数源码或暂不支持精确函数边界的文件")
 	}
-	tokens, _ := lexSemanticSource(sourceExecutionRegions(filePath, strings.Join(lines, "\n")))
+	tokens, _ := lexSourceForPath(filePath, sourceExecutionRegions(filePath, strings.Join(lines, "\n")))
 	bestStart, bestEnd, bestName := -1, -1, ""
 	for open, token := range tokens {
 		if token.text != "{" || token.pair <= open || token.line-1 > index || tokens[token.pair].line-1 < index {
@@ -331,4 +334,93 @@ func ArchiveFindingFunctionSources(rootPath string, finding models.Finding) mode
 	finding.FindingMetadata = string(raw)
 	applyMainFunctionSource(&finding, archive.Main)
 	return finding
+}
+
+var (
+	rubyBlockOpener   = regexp.MustCompile(`^(?:def|class|module|if|unless|while|until|case|for|begin)\b`)
+	rubyDoBlock       = regexp.MustCompile(`\bdo\s*(?:\|[^|]*\|)?\s*$`)
+	rubyAssignedBlock = regexp.MustCompile(`=\s*(?:if|unless|case|begin|while|until)\b`)
+	rubyEnd           = regexp.MustCompile(`(?:^|[\s;])end\b`)
+	rubyDefHeader     = regexp.MustCompile(`^\s*def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)`)
+	rubyEndlessDef    = regexp.MustCompile(`^\s*def\s+(?:self\.)?[A-Za-z_]\w*[!?]?\s*(?:\([^)]*\))?\s*=[^=~>]`)
+)
+
+// rubyCode strips a trailing comment and string contents so keywords inside
+// them do not change block depth. Heredocs are not tracked.
+func rubyCode(line string) string {
+	var builder strings.Builder
+	quote := byte(0)
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case quote != 0:
+			if c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+				builder.WriteByte(c)
+			}
+		case c == '#':
+			return builder.String()
+		case c == '"' || c == '\'':
+			quote = c
+			builder.WriteByte(c)
+		default:
+			builder.WriteByte(c)
+		}
+	}
+	return builder.String()
+}
+
+func rubyDepthDelta(line string) int {
+	code := strings.TrimSpace(rubyCode(line))
+	if code == "" || strings.HasPrefix(code, "=begin") {
+		return 0
+	}
+	opens := 0
+	if rubyBlockOpener.MatchString(code) && !rubyEndlessDef.MatchString(code) {
+		opens++
+	}
+	if rubyAssignedBlock.MatchString(code) {
+		opens++
+	}
+	if rubyDoBlock.MatchString(code) {
+		opens++
+	}
+	return opens - len(rubyEnd.FindAllString(code, -1))
+}
+
+// completeRubyFunction finds the enclosing def ... end by keyword depth.
+func completeRubyFunction(lines []string, first, index int, wholeFile bool) FunctionSource {
+	for start := index; start >= 0; start-- {
+		match := rubyDefHeader.FindStringSubmatch(lines[start])
+		if match == nil {
+			continue
+		}
+		if rubyEndlessDef.MatchString(rubyCode(lines[start])) {
+			if start == index {
+				return FunctionSource{Code: lines[start], StartLine: first + start, EndLine: first + start, Name: match[1], Status: "complete"}
+			}
+			continue
+		}
+		depth, end := 0, -1
+		for at := start; at < len(lines); at++ {
+			depth += rubyDepthDelta(lines[at])
+			if depth <= 0 {
+				end = at
+				break
+			}
+		}
+		if end < 0 {
+			if wholeFile {
+				return unavailableFunctionSource("Ruby 方法缺少匹配的 end，无法确定边界")
+			}
+			return unavailableFunctionSource("Ruby 方法片段在末尾截断，无法核实完整边界")
+		}
+		if end < index {
+			continue // index lies after this method; keep searching outward
+		}
+		return FunctionSource{Code: strings.Join(lines[start:end+1], "\n"), StartLine: first + start, EndLine: first + end, Name: match[1], Status: "complete"}
+	}
+	return unavailableFunctionSource("未找到包含该行的 Ruby 方法定义")
 }

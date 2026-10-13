@@ -11,12 +11,29 @@ import (
 	"github.com/aicr/platform/internal/config"
 )
 
+// Built-in gateway presets for the company deployment. A build distributed
+// elsewhere overrides them with SEC_LLM_TEST_BASE_URL and
+// SEC_LLM_PRODUCTION_BASE_URL instead of editing source.
 const (
 	SECLLMProvider          = "sec_llm"
 	SECLLMTestBaseURL       = "http://222.66.108.176/apigateway/SEDTAIGC/sec-llm-api/v1"
 	SECLLMProductionBaseURL = "http://222.66.108.173/apigateway/SEDTAIGC/sec-llm-api/v1"
 	SECLLMDefaultModel      = "Qwen/Qwen3-235B-A22B"
 )
+
+func secLLMTestEndpoint() string {
+	if config.Config != nil && strings.TrimSpace(config.Config.SECLLMTestBaseURL) != "" {
+		return strings.TrimSpace(config.Config.SECLLMTestBaseURL)
+	}
+	return SECLLMTestBaseURL
+}
+
+func secLLMProductionEndpoint() string {
+	if config.Config != nil && strings.TrimSpace(config.Config.SECLLMProductionBaseURL) != "" {
+		return strings.TrimSpace(config.Config.SECLLMProductionBaseURL)
+	}
+	return SECLLMProductionBaseURL
+}
 
 var secLLMKeyPattern = regexp.MustCompile(`^[a-z0-9]{32}$`)
 
@@ -31,7 +48,7 @@ func ValidateSECLLMAPIKey(key string) error {
 // full chat endpoint. Do not silently discard URL credentials or query tokens.
 func NormalizeSECLLMBaseURL(raw string) (string, error) {
 	if strings.TrimSpace(raw) == "" {
-		raw = SECLLMTestBaseURL
+		raw = secLLMTestEndpoint()
 	}
 	u, err := url.Parse(strings.TrimSpace(raw))
 	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
@@ -51,7 +68,7 @@ func NewSECLLMAdapter() *OpenAIAdapter {
 	a.streamResponses = config.Config.LLMStream
 	if a.baseURL == "" {
 		// The transport mode is snapshotted with the rest of the task config.
-		a.baseURL = SECLLMTestBaseURL
+		a.baseURL = secLLMTestEndpoint()
 	}
 	if a.model == "" {
 		a.model = SECLLMDefaultModel

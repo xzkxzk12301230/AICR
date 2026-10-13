@@ -62,7 +62,7 @@ type entrySliceReport struct {
 	EntryIDs         []string       `json:"-"`
 }
 
-var entryPatterns = []struct {
+type entryPattern struct {
 	languages []string
 	framework string
 	kind      string
@@ -70,18 +70,66 @@ var entryPatterns = []struct {
 	route     int // capture group with the route, 0 = none
 	handler   int // capture group naming a handler reference, 0 = next declaration
 	inline    bool
-}{
-	{[]string{"java", "kotlin"}, "spring", "http", regexp.MustCompile(`@(?:Get|Post|Put|Delete|Patch|Request)Mapping\b(?:\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?\{?\s*"([^"]*)")?`), 1, 0, false},
-	{[]string{"java", "kotlin"}, "jax-rs", "http", regexp.MustCompile(`@(?:GET|POST|PUT|DELETE|PATCH)\b`), 0, 0, false},
-	{[]string{"java", "kotlin"}, "servlet", "http", regexp.MustCompile(`\b(?:protected|public)\s+void\s+do(?:Get|Post|Put|Delete)\s*\(`), 0, 0, true},
-	{[]string{"java", "kotlin"}, "mq", "mq", regexp.MustCompile(`@(?:KafkaListener|RabbitListener|JmsListener|SqsListener|StreamListener|RocketMQMessageListener)\b`), 0, 0, false},
-	{[]string{"java", "kotlin"}, "scheduler", "scheduled", regexp.MustCompile(`@Scheduled\b`), 0, 0, false},
-	{[]string{"javascript"}, "express", "http", regexp.MustCompile(`\b(?:app|router|route|api|server)\.(get|post|put|delete|patch|all)\s*\(\s*['"` + "`" + `]([^'"` + "`" + `]+)['"` + "`" + `]\s*,(.*)`), 2, 3, false},
-	{[]string{"javascript"}, "nestjs", "http", regexp.MustCompile(`@(?:Get|Post|Put|Delete|Patch|All)\s*\(\s*(?:['"]([^'"]*)['"])?`), 1, 0, false},
-	{[]string{"javascript"}, "nextjs", "http", regexp.MustCompile(`^\s*export\s+(?:async\s+)?function\s+(GET|POST|PUT|DELETE|PATCH)\s*\(`), 0, 0, true},
-	{[]string{"python"}, "flask/fastapi", "http", regexp.MustCompile(`^\s*@\w+\.(?:route|get|post|put|delete|patch|api_route)\s*\(\s*['"]([^'"]+)['"]`), 1, 0, false},
-	{[]string{"python"}, "celery", "mq", regexp.MustCompile(`^\s*@(?:shared_task|\w+\.task)\b`), 0, 0, false},
-	{[]string{"go"}, "go-http", "http", regexp.MustCompile(`\.(GET|POST|PUT|DELETE|PATCH|Any|Handle|HandleFunc)\s*\(\s*"([^"]+)"\s*,\s*([A-Za-z_][\w.]*)`), 2, 3, false},
+	// Optional narrowing: the file must contain fileRequires, its path must
+	// contain one of paths, and its extension must be one of extensions.
+	fileRequires *regexp.Regexp
+	paths        []string
+	extensions   []string
+	// stop ends matching for the rest of the file (Ruby "private").
+	stop *regexp.Regexp
+	// oncePerFile records only the first match (file-level entry points).
+	oncePerFile bool
+}
+
+var entryPatterns = []entryPattern{
+	{languages: []string{"java", "kotlin"}, framework: "spring", kind: "http", re: regexp.MustCompile(`@(?:Get|Post|Put|Delete|Patch|Request)Mapping\b(?:\s*\(\s*(?:value\s*=\s*|path\s*=\s*)?\{?\s*"([^"]*)")?`), route: 1},
+	{languages: []string{"java", "kotlin"}, framework: "jax-rs", kind: "http", re: regexp.MustCompile(`@(?:GET|POST|PUT|DELETE|PATCH)\b`)},
+	{languages: []string{"java", "kotlin"}, framework: "servlet", kind: "http", re: regexp.MustCompile(`\b(?:protected|public)\s+void\s+do(?:Get|Post|Put|Delete)\s*\(`), inline: true},
+	{languages: []string{"java", "kotlin"}, framework: "mq", kind: "mq", re: regexp.MustCompile(`@(?:KafkaListener|RabbitListener|JmsListener|SqsListener|StreamListener|RocketMQMessageListener)\b`)},
+	{languages: []string{"java", "kotlin"}, framework: "scheduler", kind: "scheduled", re: regexp.MustCompile(`@Scheduled\b`)},
+	// Spring WebFlux functional routes: route(GET("/x"), handler::find) and
+	// RouterFunctions.route().GET("/x", handler::find).
+	{languages: []string{"java", "kotlin"}, framework: "webflux", kind: "http", re: regexp.MustCompile(`\b(?:GET|POST|PUT|DELETE|PATCH)\s*\(\s*"([^"]+)"[^;]*?(\w+::\w+)`), route: 1, handler: 2},
+	// gRPC service implementations (generated *ImplBase subclasses).
+	{languages: []string{"java", "kotlin"}, framework: "grpc", kind: "rpc", re: regexp.MustCompile(`\bpublic\s+void\s+\w+\s*\([^)]*StreamObserver<`), inline: true},
+	// Dubbo providers: every public method of an exported service class.
+	{languages: []string{"java"}, framework: "dubbo", kind: "rpc", re: regexp.MustCompile(`^\s*public\s+(?:[\w<>\[\], ?.]+)\s+(\w+)\s*\(`), inline: true,
+		fileRequires: regexp.MustCompile(`@(?:DubboService|org\.apache\.dubbo\.config\.annotation\.Service|com\.alibaba\.dubbo\.config\.annotation\.Service)\b`)},
+	// Struts 1/2 actions.
+	{languages: []string{"java"}, framework: "struts", kind: "http", re: regexp.MustCompile(`\bpublic\s+(?:String|ActionForward)\s+(?:execute|\w+)\s*\(`), inline: true,
+		fileRequires: regexp.MustCompile(`\bextends\s+(?:ActionSupport|Action|DispatchAction)\b|@Action\s*\(`)},
+	// A JSP page that reads request input is itself the entry point.
+	{languages: []string{"java"}, framework: "jsp", kind: "http", re: regexp.MustCompile(`\brequest\.(?:getParameter|getHeader|getQueryString|getCookies)\s*\(`), inline: true, extensions: []string{".jsp", ".jspx"}, oncePerFile: true},
+	{languages: []string{"javascript"}, framework: "express", kind: "http", re: regexp.MustCompile(`\b(?:app|router|route|api|server|fastify|instance|routes)\.(get|post|put|delete|patch|all)\s*\(\s*['"` + "`" + `]([^'"` + "`" + `]+)['"` + "`" + `]\s*,(.*)`), route: 2, handler: 3},
+	{languages: []string{"javascript"}, framework: "nestjs", kind: "http", re: regexp.MustCompile(`@(?:Get|Post|Put|Delete|Patch|All)\s*\(\s*(?:['"]([^'"]*)['"])?`), route: 1},
+	{languages: []string{"javascript"}, framework: "nextjs", kind: "http", re: regexp.MustCompile(`^\s*export\s+(?:async\s+)?function\s+(GET|POST|PUT|DELETE|PATCH)\s*\(`), inline: true},
+	{languages: []string{"python"}, framework: "flask/fastapi", kind: "http", re: regexp.MustCompile(`^\s*@\w+\.(?:route|get|post|put|delete|patch|api_route)\s*\(\s*['"]([^'"]+)['"]`), route: 1},
+	// Django URLconf: path('users/<id>/', views.detail) resolves the view.
+	{languages: []string{"python"}, framework: "django", kind: "http", re: regexp.MustCompile(`\b(?:path|re_path|url)\s*\(\s*r?['"]([^'"]*)['"]\s*,\s*([A-Za-z_][\w.]*)\s*[,)]`), route: 1, handler: 2},
+	// Django class-based views and DRF APIView/ViewSet handlers.
+	{languages: []string{"python"}, framework: "django", kind: "http", re: regexp.MustCompile(`^\s+def\s+(get|post|put|patch|delete|list|create|retrieve|update|partial_update|destroy)\s*\(\s*self\s*,\s*request\b`), inline: true,
+		fileRequires: regexp.MustCompile(`\b(?:APIView|ViewSet|ModelViewSet|GenericAPIView|GenericViewSet|View|TemplateView|FormView)\b`)},
+	{languages: []string{"python"}, framework: "django", kind: "http", re: regexp.MustCompile(`^\s*@action\s*\(`)},
+	{languages: []string{"python"}, framework: "celery", kind: "mq", re: regexp.MustCompile(`^\s*@(?:shared_task|\w+\.task)\b`)},
+	{languages: []string{"python"}, framework: "grpc", kind: "rpc", re: regexp.MustCompile(`^\s+def\s+[A-Z]\w*\s*\(\s*self\s*,\s*request\s*,\s*context\s*\)`), inline: true},
+	{languages: []string{"go"}, framework: "go-http", kind: "http", re: regexp.MustCompile(`\.(GET|POST|PUT|DELETE|PATCH|Get|Post|Put|Delete|Patch|Any|Handle|HandleFunc)\s*\(\s*"([^"]+)"\s*,\s*([A-Za-z_][\w.]*)`), route: 2, handler: 3},
+	{languages: []string{"go"}, framework: "grpc", kind: "rpc", re: regexp.MustCompile(`^func\s+\([^)]*\)\s+[A-Z]\w*\s*\(\s*\w+\s+context\.Context\s*,\s*\w+\s+\*\w+\.\w+(?:Request|Req)\b`), inline: true},
+	// ASP.NET Core: attribute routes, minimal APIs and MVC action methods.
+	{languages: []string{"csharp"}, framework: "aspnet", kind: "http", re: regexp.MustCompile(`\[\s*Http(?:Get|Post|Put|Delete|Patch)\s*(?:\(\s*"([^"]*)")?`), route: 1},
+	{languages: []string{"csharp"}, framework: "aspnet", kind: "http", re: regexp.MustCompile(`\b\w+\.Map(?:Get|Post|Put|Delete|Patch|Methods)\s*\(\s*"([^"]+)"\s*,(.*)`), route: 1, handler: 2},
+	{languages: []string{"csharp"}, framework: "aspnet", kind: "http", re: regexp.MustCompile(`^\s*public\s+(?:async\s+)?(?:virtual\s+)?(?:Task<)?(?:IActionResult|ActionResult(?:<[^>]+>)?|JsonResult|ViewResult|IResult)>?\s+\w+\s*\(`), inline: true},
+	// Rails controllers: public actions until private/protected.
+	{languages: []string{"ruby"}, framework: "rails", kind: "http", re: regexp.MustCompile(`^\s*def\s+([a-z_]\w*[!?]?)\s*(?:\(|$)`), inline: true,
+		paths: []string{"app/controllers/"}, stop: regexp.MustCompile(`^\s*(?:private|protected)\s*$`)},
+	{languages: []string{"ruby"}, framework: "sinatra", kind: "http", re: regexp.MustCompile(`^\s*(?:get|post|put|patch|delete)\s+['"]([^'"]+)['"]\s+do\b`), route: 1, inline: true},
+	// PHP: Symfony routes and plain scripts reading superglobals.
+	{languages: []string{"php"}, framework: "symfony", kind: "http", re: regexp.MustCompile(`(?:#\[Route\s*\(|@Route\s*\()\s*['"]([^'"]*)['"]`), route: 1},
+	{languages: []string{"php"}, framework: "php", kind: "http", re: regexp.MustCompile(`\$_(?:GET|POST|REQUEST|COOKIE|FILES)\s*\[`), inline: true, oncePerFile: true},
+	// Rust: actix/rocket attributes and axum routers.
+	{languages: []string{"rust"}, framework: "actix/rocket", kind: "http", re: regexp.MustCompile(`#\[(?:get|post|put|delete|patch)\s*\(\s*"([^"]+)"`), route: 1},
+	{languages: []string{"rust"}, framework: "axum", kind: "http", re: regexp.MustCompile(`\.route\s*\(\s*"([^"]+)"\s*,\s*(?:get|post|put|delete|patch)\s*\(\s*([A-Za-z_][\w:]*)`), route: 1, handler: 2},
+	// C/C++: process entry points.
+	{languages: []string{"c", "cpp"}, framework: "process", kind: "process", re: regexp.MustCompile(`^\s*(?:int|void)\s+main\s*\(`), inline: true},
 }
 
 var (
@@ -94,7 +142,7 @@ var (
 		regexp.MustCompile(`^\s*(?:public\s+|private\s+|protected\s+|static\s+)*(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::\s*[^{]+)?\{\s*$`),
 	}
 	pythonDefinitionPattern = regexp.MustCompile(`^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)\s*\(`)
-	goDefinitionPattern     = regexp.MustCompile(`^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\(`)
+	rubyDefinitionPattern   = regexp.MustCompile(`^\s*def\s+(?:self\.)?([a-z_]\w*[!?]?)`)
 )
 
 type entrySliceBuilder struct {
@@ -175,17 +223,37 @@ func (b *entrySliceBuilder) enumerate() []scanEntryPoint {
 		lower := strings.ToLower(rel)
 		nextAPIRoute := strings.Contains(lower, "pages/api/") || strings.HasSuffix(lower, "/route.ts") || strings.HasSuffix(lower, "/route.js")
 		lines := b.fileLines(rel)
-		for number, line := range lines {
-			for _, pattern := range entryPatterns {
-				if !securityModelLanguageMatches(pattern.languages, language) {
+		applicable := make([]bool, len(entryPatterns))
+		var content string
+		for i, pattern := range entryPatterns {
+			if !securityModelLanguageMatches(pattern.languages, language) || (pattern.framework == "nextjs" && !nextAPIRoute) || !entryPatternFileMatches(pattern, lower) {
+				continue
+			}
+			if pattern.fileRequires != nil {
+				if content == "" {
+					content = strings.Join(lines, "\n")
+				}
+				if !pattern.fileRequires.MatchString(content) {
 					continue
 				}
-				if pattern.framework == "nextjs" && !nextAPIRoute {
+			}
+			applicable[i] = true
+		}
+		for number, line := range lines {
+			for i, pattern := range entryPatterns {
+				if !applicable[i] {
+					continue
+				}
+				if pattern.stop != nil && pattern.stop.MatchString(line) {
+					applicable[i] = false
 					continue
 				}
 				match := pattern.re.FindStringSubmatch(line)
 				if match == nil {
 					continue
+				}
+				if pattern.oncePerFile {
+					applicable[i] = false
 				}
 				entry := scanEntryPoint{Kind: pattern.kind, Framework: pattern.framework, File: rel}
 				if pattern.route > 0 && pattern.route < len(match) {
@@ -200,10 +268,16 @@ func (b *entrySliceBuilder) enumerate() []scanEntryPoint {
 						entry.Line = number + 1 // inline handler starts on the registration line
 						break
 					}
+					if strings.Contains(reference, "::") {
+						reference = strings.ReplaceAll(reference, "::", ".")
+					}
 					if ref := handlerReferencePattern.FindStringSubmatch(reference); ref != nil {
 						entry.Handler = ref[1]
 					}
 					entry.Line = number + 1
+					if pattern.framework == "webflux" {
+						b.resolveSemanticHandler(&entry)
+					}
 				default:
 					for next := number + 1; next < len(lines) && next <= number+6; next++ {
 						trimmed := strings.TrimSpace(lines[next])
@@ -229,6 +303,42 @@ func (b *entrySliceBuilder) enumerate() []scanEntryPoint {
 	return entries
 }
 
+func entryPatternFileMatches(pattern entryPattern, lowerPath string) bool {
+	if len(pattern.extensions) > 0 {
+		matched := false
+		for _, extension := range pattern.extensions {
+			if strings.HasSuffix(lowerPath, extension) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(pattern.paths) == 0 {
+		return true
+	}
+	for _, fragment := range pattern.paths {
+		if strings.Contains("/"+lowerPath, "/"+fragment) {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveSemanticHandler moves a functional-route entry to the handler method
+// when exactly one method of that name exists.
+func (b *entrySliceBuilder) resolveSemanticHandler(entry *scanEntryPoint) {
+	if b.semantic == nil || entry.Handler == "" {
+		return
+	}
+	name := entry.Handler[strings.LastIndex(entry.Handler, ".")+1:]
+	if methods := b.semantic.methodsByName[name]; len(methods) == 1 {
+		entry.File, entry.Line = methods[0].class.source.path, methods[0].line
+	}
+}
+
 func firstLine(value string) string {
 	value = strings.TrimSpace(value)
 	if index := strings.IndexByte(value, '\n'); index >= 0 {
@@ -241,10 +351,25 @@ func (b *entrySliceBuilder) buildDefinitions() {
 	b.defs = map[string][]prefetchCallSite{}
 	for _, rel := range b.relFiles() {
 		language := securityModelLanguage(rel)
-		if language != "javascript" && language != "python" && language != "go" {
+		switch language {
+		case "javascript", "python", "go", "csharp", "ruby", "rust", "c", "cpp":
+		default:
 			continue
 		}
-		for number, line := range b.fileLines(rel) {
+		lines := b.fileLines(rel)
+		switch language {
+		case "javascript", "go", "csharp", "rust", "c", "cpp":
+			// Token-based: multi-line signatures, annotations, tuples.
+			tokens, _ := lexSourceForPath(rel, sourceExecutionRegions(rel, strings.Join(lines, "\n")))
+			for _, definition := range braceDefinitions(tokens) {
+				b.addDefinition(definition.name, rel, definition.line)
+			}
+			if language != "javascript" {
+				continue
+			}
+			// Expression-bodied arrows (const f = (x) => x + 1) have no braces.
+		}
+		for number, line := range lines {
 			var name string
 			switch language {
 			case "javascript":
@@ -258,19 +383,32 @@ func (b *entrySliceBuilder) buildDefinitions() {
 				if match := pythonDefinitionPattern.FindStringSubmatch(line); match != nil {
 					name = match[1]
 				}
-			case "go":
-				if match := goDefinitionPattern.FindStringSubmatch(line); match != nil {
+			case "ruby":
+				if match := rubyDefinitionPattern.FindStringSubmatch(line); match != nil {
 					name = match[1]
 				}
 			}
-			if name == "" || prefetchKeyword(name) {
-				continue
-			}
-			if defs := b.defs[name]; len(defs) < 8 {
-				b.defs[name] = append(defs, prefetchCallSite{path: rel, line: number + 1})
+			if name != "" {
+				b.addDefinition(name, rel, number+1)
 			}
 		}
 	}
+}
+
+func (b *entrySliceBuilder) addDefinition(name, rel string, line int) {
+	if prefetchKeyword(name) {
+		return
+	}
+	defs := b.defs[name]
+	if len(defs) >= 8 {
+		return
+	}
+	for _, def := range defs {
+		if def.path == rel && def.line == line {
+			return
+		}
+	}
+	b.defs[name] = append(defs, prefetchCallSite{path: rel, line: line})
 }
 
 func (b *entrySliceBuilder) functionAt(rel string, line int) (entrySliceFunction, bool) {

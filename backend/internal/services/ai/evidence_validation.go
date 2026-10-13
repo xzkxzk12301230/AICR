@@ -5,20 +5,11 @@ import (
 	"strings"
 )
 
-const verificationDecisionOutputContract = "VERIFICATION DECISION SCHEMA (applies even to custom prompts):\nReturn exactly one JSON object for this existing candidate, never [] or an empty findings list.\n" + verificationDecisionFieldContract
+var verificationDecisionOutputContract = "VERIFICATION DECISION SCHEMA (applies even to custom prompts):\nReturn exactly one JSON object for this existing candidate, never [] or an empty findings list.\n" + verificationDecisionFieldContract
 
-const verificationDecisionFieldContract = `Required verification field values:
-verification_status: "confirmed" | "rejected" | "needs_review"; verification_reason: a source-backed explanation.
-external_controllability, variable_connectivity, dangerous_call: each "proven" | "disproven" | "unknown".
-defense_effectiveness: "absent" | "bypassable" | "effective" | "unknown".
-chain_nodes: [{"role":"source|propagation|sink|defense","name":"actual identifier","file_path":"selected path","line":1,"evidence":"exact source statement"}].
-missing_evidence: ["specific unresolved fact"]; evidence_requests: [{"kind":"source","file_path":"actual selected path","symbol":"exact declared identifier","line":1}].
-Use empty arrays when no gaps remain. If the candidate is safe, return rejected with its concrete counterevidence, not an empty result. Never invent proof or a defense to fill a required field. For sensitive-data claims distinguish public material from secrets; for exposure, prove the sensitive value and its recipient rather than requiring an attacker to control the secret itself.
-Preserve any required finding_id in batch items; otherwise include only the decision fields listed above. Omit remediation, fix_code, poc, function_code and unrelated findings. Keep at most 12 exact statement nodes and a concise reason that covers the necessary actor, operation, defense and remaining uncertainty. A complete source function is input context, not a required output quotation.
-Verify the actual operation before tracing inputs: a function declaration, class-name substring or Vue template instruction is not execution. Browser window.open/layer.open are not filesystem reads; browser fetch/axios alone does not establish SERVER-side SSRF (check Node/SSR execution). A static SQL statement with separately bound values is not SQL concatenation, but dynamic identifiers/fragments still require tracing. A secret-related log label is not a logged secret. Reject only the disproved claim with its concrete source evidence; do not reject other operations in the same file or infer safety from missing context.`
+var verificationDecisionFieldContract = promptText("verification_decision_fields.md")
 
-const disclosureVerificationInstruction = `DISCLOSURE EVIDENCE CONTRACT (not input-injection semantics):
-For information/session-token disclosure, external_controllability means an unauthorized recipient can obtain the sensitive value, NOT that an attacker can choose the secret. variable_connectivity still requires the actual sensitive value to flow to the output/log/storage sink. dangerous_call must establish a concrete disclosure to an inappropriate recipient; merely printing a public key, a label, or data to its authorized owner does not prove a vulnerability. Inspect response audience, access restrictions and redaction. Do not fabricate an XSS, cache or third-party access path to confirm a disclosure. Unknown recipient access remains unknown and needs exact evidence.`
+var disclosureVerificationInstruction = promptText("disclosure_verification.md")
 
 const corsVerificationInstruction = `CORS RESPONSE-AUDIENCE EVIDENCE CONTRACT:
 Reflected or permissive Origin plus credentials:true alone is not proof that a hostile site can read a victim's private response. Establish the actual protected response/route, the unauthorized requesting origin, and the credential transport the victim browser automatically supplies. Inspect the exact route authentication, cookie/session/HTTP-auth configuration, response sensitivity, and relevant origin allowlist or defense. A bearer token explicitly attached by trusted application JavaScript is not automatically attached by the browser to an attacker's fetch; credentials:true does not create such a token or prove cookie authentication.

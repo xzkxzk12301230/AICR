@@ -697,12 +697,13 @@ export default function ProjectDetail() {
 
       <Modal title="导入评估标注集" open={benchmarkImportOpen} confirmLoading={benchmarkImporting} onOk={importBenchmarks} onCancel={() => setBenchmarkImportOpen(false)}>
         <Alert showIcon type="info" className="mb-3" message="导入的标签只用于质量评估，不进入扫描提示词、判定缓存或误报抑制。"
-          description="支持 OWASP Benchmark expectedresults CSV、修复前/修复后提交对 JSON、人工审计报告标签（JSON 或带表头 CSV：file_path,line,cwe,expectation,title）。分析员每次标记“确认/误报”也会自动沉淀为样本。" />
+          description="支持 OWASP Benchmark expectedresults CSV、修复前/修复后提交对 JSON 或 CSV（列名兼容 CVEfixes、Vul4J 等数据集）、人工审计报告标签（JSON 或带表头 CSV：file_path,line,cwe,expectation,title）。分析员每次标记“确认/误报”也会自动沉淀为样本。" />
         <Form form={benchmarkImportForm} layout="vertical" initialValues={{ format: 'auto' }}>
           <Form.Item name="format" label="标注格式"><Select options={[
             { value: 'auto', label: '自动识别' },
             { value: 'owasp_benchmark_csv', label: 'OWASP Benchmark expectedresults CSV' },
             { value: 'fix_pairs_json', label: '漏洞修复对 JSON（修复前为正例、修复后为负例）' },
+            { value: 'fix_pairs_csv', label: '漏洞修复对 CSV（CVEfixes / Vul4J 等修复提交数据集）' },
             { value: 'audit_labels', label: '人工审计标签 JSON / CSV' },
           ]} /></Form.Item>
           <Form.Item label="标注文件" required>

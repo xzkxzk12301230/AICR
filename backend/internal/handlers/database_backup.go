@@ -31,7 +31,7 @@ type databaseBackupGitCredential struct {
 
 type databaseBackupLLMConfig struct {
 	models.LLMConfig
-	APIKeyEncrypted   string `json:"api_key_encrypted"`
+	APIKeyEncrypted    string `json:"api_key_encrypted"`
 	EmbeddingAPIKeyEnc string `json:"embedding_api_key_encrypted"`
 }
 

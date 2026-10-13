@@ -256,6 +256,7 @@ export const scanAPI = {
   createFixProposal: (id: string) => api.post(`/findings/${id}/fix-proposals`),
   updateFixProposalStatus: (proposalId: string, status: string) => api.put(`/fix-proposals/${proposalId}/status`, { status }),
   publishFixProposal: (proposalId: string, data?: any) => api.post(`/fix-proposals/${proposalId}/publish`, data || {}),
+  verifyFixProposal: (proposalId: string) => api.post(`/fix-proposals/${proposalId}/verify`),
   getReport: (id: string) => api.get(`/scans/${id}/report`),
   downloadReport: (id: string, format: string) =>
     api.get(`/scans/${id}/report/download`, { params: { format }, responseType: 'blob' }),

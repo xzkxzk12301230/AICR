@@ -150,7 +150,7 @@ func jsSourceContainsEvidenceSymbol(code, symbol string) bool {
 	if !jsEvidenceMember.MatchString(symbol) {
 		return false
 	}
-	tokens, _ := lexSemanticSource(code)
+	tokens, _ := lexJavaScriptSource(code)
 	parts := strings.Split(symbol, ".")
 	for i, token := range tokens {
 		if token.kind == "literal" || token.text != parts[0] {

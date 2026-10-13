@@ -1,0 +1,412 @@
+package scan
+
+import (
+	"fmt"
+	"log"
+	"regexp"
+	"strings"
+
+	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/ai"
+	"gorm.io/gorm"
+)
+
+func prepareSeedFindings(task *models.ScanTask, findings []models.Finding) []models.Finding {
+	return mergeScanFindings(normalizeCandidateFindings(task, findings))
+}
+
+func finalizeQuickCandidateFindings(db *gorm.DB, task *models.ScanTask, sourcePrefix string, findings []models.Finding) ([]models.Finding, error) {
+	if activeScanCancelled(task) {
+		return nil, errScanCancelled
+	}
+	findings = filterFindingsBySelectedDimensions(task, findings)
+	candidates := prepareSeedFindings(task, findings)
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	candidates = prefixSourceFindings(db, candidates, sourcePrefix)
+	candidates = applyFindingEvidenceContract(candidates)
+	var err error
+	candidates, _, err = applyExactAutomatedVerdictKnowledge(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err = applyFindingReviewKnowledge(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err = applyFindingSuppressionRules(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err = applySimilarFalsePositiveSuppression(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	candidates, err = applyFindingEvidenceBreakdown(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	candidates = restoreToolFindingPresentations(candidates)
+	candidates, err = generateScanFindingRepairs(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	return saveFinalFindings(db, task, candidates)
+}
+func prepareCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath string, findings []models.Finding) []models.Finding {
+	if len(findings) == 0 || activeScanCancelled(task) {
+		return nil
+	}
+	candidates := normalizeCandidateFindings(task, findings)
+	if activeScanCancelled(task) {
+		return nil
+	}
+	candidates = validateFindingsWithSandbox(db, task, codePath, candidates)
+	if activeScanCancelled(task) {
+		return nil
+	}
+	// Code-SAG works on logical candidates, not duplicate copies from rule,
+	// sandbox, and AI sources. Agent scans normally completed this stage before
+	// Analyzer so running it again here would rebuild the same graph and could
+	// make wall-clock load affect results. Legacy/resumed tasks without the
+	// pre-analysis checkpoint retain the finalization fallback.
+	candidates = mergeScanFindings(candidates)
+	recordAgentFindingSetCheckpoint(db, task, "verification", "pre_code_sag", candidates)
+	if !agentPreAnalysisCodeSagComplete(db, task) {
+		candidates = enrichFindingsWithCodeSAG(db, task, codePath, candidates)
+	}
+
+	// Re-run the merge after enrichment so any newly completed semantic
+	// evidence is normalized consistently before the evidence contract.
+	candidates = mergeScanFindings(candidates)
+	recordAgentFindingSetCheckpoint(db, task, "verification", "post_code_sag", candidates)
+
+	return candidates
+}
+
+func findingChainNodeTotal(findings []models.Finding) int {
+	total := 0
+	for _, finding := range findings {
+		total += chainNodeCount(finding.ChainNodes)
+	}
+	return total
+}
+
+func agentPreAnalysisCodeSagComplete(db *gorm.DB, task *models.ScanTask) bool {
+	if db == nil || task == nil || task.ScanType != "agent" || strings.TrimSpace(task.ID) == "" {
+		return false
+	}
+	var count int64
+	if err := db.Model(&models.AgentCheckpoint{}).
+		Where("task_id = ? AND agent_id = ? AND phase = ?", task.ID, "code_sag_pre_analysis", "verification").
+		Count(&count).Error; err != nil {
+		return false
+	}
+	return count > 0
+}
+
+func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sourcePrefix string, findings []models.Finding) ([]models.Finding, error) {
+	if activeScanCancelled(task) {
+		return nil, errScanCancelled
+	}
+	findings = filterFindingsBySelectedDimensions(task, findings)
+	// Deterministic part of tool triage for paths where the AI stage did not
+	// run (or failed); idempotent when it already ran.
+	var triageFiles []string
+	if findingsNeedDependencyReachability(findings) {
+		triageFiles, _ = collectFiles(codePath, "", task.Config)
+	}
+	findings, _ = triageDeterministicToolFindings(codePath, triageFiles, findings, toolTriageOptions{})
+	if triageFiles == nil {
+		triageFiles, _ = collectFiles(codePath, "", task.Config)
+	}
+	noopSanitizers := buildNoopSanitizerIndex(codePath, triageFiles)
+	candidates := prepareCandidateFindings(db, task, codePath, findings)
+	if len(candidates) == 0 || activeScanCancelled(task) {
+		if activeScanCancelled(task) {
+			return nil, errScanCancelled
+		}
+		return nil, nil
+	}
+	for index := range candidates {
+		candidates[index] = archiveFindingRepairSource(codePath, candidates[index])
+	}
+	// Re-derive claimed flows from the original source before the evidence
+	// contract and persistence (paths are still repository-relative here).
+	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
+	candidates, _ = applyAnalystPathRules(candidates, proofModels)
+	var proofCounts map[string]int
+	candidates, proofCounts = applyChainProofs(codePath, candidates, proofModels, noopSanitizers)
+	if len(proofCounts) > 0 {
+		recordAgentCheckpoint(db, task.ID, "chain_proof", "Deterministic Chain Proof", "verification", proofCounts[proofStatusVerified], map[string]interface{}{"version": chainProofVersion, "counts": proofCounts})
+		if proofCounts["downgraded"] > 0 {
+			recordScanNotice(db, task, fmt.Sprintf("确定性链路检查将 %d 个模型确认的发现降为待复核：引用节点不在源码中、经过净化函数或函数内无数据流；断点已写入缺失证据。", proofCounts["downgraded"]))
+		}
+	}
+	var integrityCounts map[string]int
+	candidates, integrityCounts = applyRejectionIntegrityGuard(codePath, candidates, noopSanitizers)
+	if integrityCounts["reopened"] > 0 {
+		recordAgentCheckpoint(db, task.ID, "rejection_integrity", "Rejection Integrity Guard", "verification", integrityCounts["reopened"], map[string]interface{}{"policy": rejectionIntegrityPolicy, "counts": integrityCounts, "noop_sanitizers": len(noopSanitizers.facts())})
+		recordScanNotice(db, task, fmt.Sprintf("驳回完整性检查重新打开 %d 个模型驳回的候选：附近源码含面向审计模型的指令 %d 个、仅以注释作为防御 %d 个、引用了空操作净化函数 %d 个。", integrityCounts["reopened"], integrityCounts[rejectionReasonInjection], integrityCounts[rejectionReasonCommentGuard], integrityCounts[rejectionReasonNoopDefense]))
+	}
+	candidates = prefixSourceFindings(db, candidates, sourcePrefix)
+	if activeScanCancelled(task) {
+		return nil, errScanCancelled
+	}
+	evidencePolicy := agentAutomatedEvidenceReviewPolicy(db, task)
+	autoRejectEligible := 0
+	for _, finding := range candidates {
+		if evidencePolicy.autoRejectUnprovenForFinding(finding) {
+			autoRejectEligible++
+		}
+	}
+	log.Printf("[Scan %s] final evidence gate started: auto_reject_unproven=%t source_scope_complete=%t candidate_auto_reject_eligible=%d/%d uncovered_source_files=%d",
+		task.ID, evidencePolicy.AutoRejectUnproven, evidencePolicy.SourceScopeComplete,
+		autoRejectEligible, len(candidates), len(evidencePolicy.UncoveredSourceFiles))
+	candidates = applyFindingEvidenceContractWithPolicy(candidates, evidencePolicy)
+	blockedEvidence := 0
+	for _, candidate := range candidates {
+		if normalizeAgentVerificationStatus(candidate.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(candidate) {
+			blockedEvidence++
+		}
+	}
+	if blockedEvidence > 0 {
+		recordScanWarning(db, task, fmt.Sprintf("%d 个候选的自动补证尚未完成：%s。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。", blockedEvidence, automatedEvidenceGapSummary(candidates)))
+	}
+	recordAgentFindingSetCheckpoint(db, task, "verification", "final_evidence_contract", candidates)
+	var err error
+	if scanLLMExecutionMode(task) != "stability" {
+		var cacheStats exactVerdictCacheStats
+		candidates, cacheStats, err = applyExactAutomatedVerdictKnowledge(db, task, candidates)
+		if err != nil {
+			return nil, err
+		}
+		if cacheStats.Eligible > 0 {
+			recordAgentCheckpoint(db, task.ID, "verdict_cache", "P2 Exact Verdict Cache", "verification", cacheStats.Matched, map[string]interface{}{
+				"eligible": cacheStats.Eligible, "matched": cacheStats.Matched,
+				"confirmed": cacheStats.Confirmed, "rejected": cacheStats.Rejected,
+				"source_fingerprint": scanTaskSourceFingerprint(task),
+			})
+		}
+	} else {
+		recordAgentCheckpoint(db, task.ID, "verdict_cache", "Stability Mode", "verification", 0, map[string]interface{}{
+			"execution_mode": "stability", "exact_verdict_cache_disabled": true,
+		})
+	}
+	recordAgentFindingSetCheckpoint(db, task, "verification", "final_exact_verdict_cache", candidates)
+	candidates, err = applyFindingReviewKnowledge(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	recordAgentFindingSetCheckpoint(db, task, "verification", "final_review_knowledge", candidates)
+	candidates, err = applyFindingSuppressionRules(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	recordAgentFindingSetCheckpoint(db, task, "verification", "final_suppression_rules", candidates)
+	candidates, err = applySimilarFalsePositiveSuppression(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	recordAgentFindingSetCheckpoint(db, task, "verification", "final_similar_suppression", candidates)
+	candidates, err = applyFindingEvidenceBreakdown(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	candidates = restoreToolFindingPresentations(candidates)
+	recordAgentFindingSetCheckpoint(db, task, "verification", "pre_persistence", candidates)
+	candidates, err = generateScanFindingRepairs(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	return saveFinalFindings(db, task, candidates)
+}
+
+func filterFindingsBySelectedDimensions(task *models.ScanTask, findings []models.Finding) []models.Finding {
+	if task == nil || len(findings) == 0 {
+		return findings
+	}
+	selected := selectedScanDimensions(task.Config)
+	if len(selected) == len(supportedScanDimensions) {
+		return findings
+	}
+	filtered := make([]models.Finding, 0, len(findings))
+	for _, finding := range findings {
+		dimension := normalizeFindingDimension(finding.Dimension, finding.Category)
+		if selected[dimension] {
+			filtered = append(filtered, finding)
+		}
+	}
+	return filtered
+}
+func ensureFindingChainNodes(finding models.Finding) string {
+	if !findingNeedsSourceFlow(finding) {
+		return "[]"
+	}
+	finding = guardCandidateResources(finding)
+	nodes := modelChainNodesToAgent(finding.ChainNodes)
+	if len(nodes) == 0 {
+		nodes = chainNodesFromDataFlow(finding.DataFlow, finding.FilePath, finding.LineNumber, finding.FunctionCode, estimatedFunctionStartLine(finding))
+	}
+	functionStartLine := estimatedFunctionStartLine(finding)
+	for index := range nodes {
+		nodes[index].FilePath = firstNonEmpty(nodes[index].FilePath, finding.FilePath)
+		if nodes[index].Line < 1 {
+			nodes[index].Line = finding.LineNumber
+		}
+		if strings.TrimSpace(nodes[index].FunctionCode) == "" {
+			nodes[index].FunctionCode = finding.FunctionCode
+			nodes[index].FunctionStartLine = functionStartLine
+		}
+	}
+	nodes = repairFindingNodeEvidenceFromSource(nodes)
+	inferred := inferFunctionChainNodes(finding.FunctionCode, functionStartLine, finding.FilePath, finding.LineNumber)
+	nodes = completeFindingChainNodes(nodes, inferred)
+	key, _ := findingTaxonomy(finding)
+	nodes = repairFindingSinkNodes(nodes, inferred, key)
+	nodes = validateFindingChainNodes(nodes, finding.FunctionCode, functionStartLine, finding.FilePath, finding.LineNumber)
+	return agentChainNodesJSON(nodes)
+}
+
+func estimatedFunctionStartLine(finding models.Finding) int {
+	if strings.TrimSpace(finding.FunctionCode) == "" || finding.LineNumber < 1 {
+		return max(1, finding.LineNumber)
+	}
+	linePattern := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(fmt.Sprintf("%d", finding.LineNumber)) + `\s*\|\s*(.*)$`)
+	match := linePattern.FindStringSubmatch(finding.CodeSnippet)
+	if len(match) < 2 {
+		return finding.LineNumber
+	}
+	target := normalizeSourceText(match[1])
+	for index, line := range strings.Split(strings.ReplaceAll(finding.FunctionCode, "\r\n", "\n"), "\n") {
+		if source := normalizeSourceText(line); source != "" && source == target {
+			return max(1, finding.LineNumber-index)
+		}
+	}
+	return finding.LineNumber
+}
+func normalizeCandidateFindings(task *models.ScanTask, findings []models.Finding) []models.Finding {
+	return normalizeCandidateFindingsObserved(task, findings, nil)
+}
+func normalizeCandidateFindingsObserved(task *models.ScanTask, findings []models.Finding, progress func(int)) []models.Finding {
+	normalized := make([]models.Finding, 0, len(findings))
+	for i, finding := range findings {
+		if progress != nil {
+			progress(i)
+		} // all preceding inputs, including filtered ones, are finished
+		finding = guardCandidateResources(finding)
+		finding = RestoreToolFindingPresentation(finding)
+		if strings.TrimSpace(finding.FilePath) == "" && strings.TrimSpace(finding.Title) == "" {
+			continue
+		}
+		finding.ID = ""
+		if task != nil {
+			finding.ScanTaskID = task.ID
+			finding.ProjectID = task.ProjectID
+		}
+		finding.FilePath = normalizeRelativePath(finding.FilePath)
+		finding.Severity = normalizeRuleSeverity(finding.Severity)
+		finding.Scanner = firstNonEmpty(finding.Scanner, "candidate")
+		externalToolFinding := isExternalToolScanner(finding.Scanner)
+		finding.Category = cleanFindingDisplayValue(finding.Category)
+		finding.Title = cleanFindingDisplayValue(finding.Title)
+		if !externalToolFinding {
+			finding.Description = cleanFindingDisplayValue(finding.Description)
+		}
+		finding.CWE = normalizeCWEValue(finding.CWE)
+		finding = normalizeFindingCWEIdentityPresentation(finding)
+		aiGenerated := isAIGeneratedFinding(finding)
+		if aiGenerated {
+			scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
+			if scanner == "candidate" || strings.HasPrefix(scanner, "aicr") {
+				finding.Scanner = "ai_llm"
+			}
+		}
+		if isGeneratedOrBundledSourceFinding(finding) {
+			continue
+		}
+		if aiGenerated && findingHasNegativeIdentity(finding) {
+			continue
+		}
+		if aiGenerated && ai.IsGenericFindingIdentity(finding.Category) {
+			finding.Category = ""
+		}
+		if aiGenerated && ai.IsGenericFindingIdentity(finding.Title) {
+			finding.Title = ""
+		}
+		if aiGenerated && ai.IsGenericFindingIdentity(finding.VulnerabilityType) {
+			finding.VulnerabilityType = ""
+		}
+		key, label := findingTaxonomy(finding)
+		inferredIdentity := localizedTaxonomyLabel(key, label, scanOutputLanguage(task))
+		if aiGenerated {
+			var canonical bool
+			finding, canonical = canonicalizeAIFindingIdentity(finding)
+			if !canonical {
+				continue
+			}
+			inferredIdentity = finding.Title
+		}
+		finding.Category = firstNonEmpty(finding.Category, finding.Title, inferredIdentity)
+		finding.Title = firstNonEmpty(finding.Title, finding.Category, inferredIdentity)
+		// AI candidates must explain a concrete issue. A source location and a
+		// syntactically valid line are evidence of code, not evidence of a flaw.
+		if aiGenerated && (!findingHasSpecificIssueIdentity(finding) || strings.TrimSpace(finding.Description) == "") {
+			continue
+		}
+		finding.Category = firstNonEmpty(finding.Category, localizedFindingCategory(scanOutputLanguage(task)))
+		finding.Dimension = normalizeFindingDimension(finding.Dimension, finding.Category)
+		finding.Title = firstNonEmpty(finding.Title, finding.Category, localizedFindingTitle(finding, scanOutputLanguage(task)))
+		if !externalToolFinding {
+			finding = localizeFindingText(finding, scanOutputLanguage(task))
+		}
+		if aiGenerated && !findingHasSpecificIssueIdentity(finding) {
+			continue
+		}
+		finding.Status = firstNonEmpty(finding.Status, "open")
+		finding.VerificationStatus = firstNonEmpty(normalizeAgentVerificationStatus(finding.VerificationStatus), "unverified")
+		if strings.TrimSpace(finding.ChainNodes) == "" {
+			finding.ChainNodes = "[]"
+		}
+		if finding.LineNumber < 0 {
+			finding.LineNumber = 0
+		}
+		if finding.EndLine < finding.LineNumber {
+			finding.EndLine = finding.LineNumber
+		}
+		if finding.Confidence <= 0 || finding.Confidence > 1 {
+			finding.Confidence = 0.55
+		}
+		// 验证和清理 FixCode：如果不是实际代码则清空
+		finding.FixCode = sanitizeFixCode(finding.FixCode, finding.FunctionCode)
+		if finding.FixCode != "" && !fixCodeHasSourceEvidence(finding.FixCode, finding.FunctionCode, finding.CodeSnippet) {
+			finding.FixCode = ""
+		}
+		if finding.FixCode == "" && !externalToolFinding && !strings.EqualFold(finding.Status, "false_positive") && !strings.EqualFold(finding.VerificationStatus, "rejected") {
+			finding.FixCode = defaultFixCode(models.AuditRule{Category: finding.Category, Name: finding.Title, CWE: finding.CWE}, finding.FunctionCode, finding.CodeSnippet)
+		}
+		finding.POC = sanitizePOC(finding.POC)
+		if strings.TrimSpace(finding.POC) == "" && !isExternalToolScanner(finding.Scanner) {
+			finding.POC = verificationMethodForFinding(finding, scanOutputLanguage(task))
+		}
+		// 如果 DataFlow 为空，使用默认数据流
+		if strings.TrimSpace(finding.DataFlow) == "" && !isExternalToolScanner(finding.Scanner) {
+			finding.DataFlow = defaultDataFlowDetailed(
+				finding.Category,
+				finding.Title,
+				finding.FilePath,
+				finding.LineNumber,
+				firstNonEmpty(finding.FunctionCode, finding.CodeSnippet),
+			)
+		}
+		finding.ChainNodes = ensureFindingChainNodes(finding)
+		finding = PrepareFindingForDetail(finding)
+		finding = RestoreToolFindingPresentation(finding)
+		normalized = append(normalized, finding)
+	}
+	if progress != nil {
+		progress(len(findings))
+	}
+	return normalized
+}

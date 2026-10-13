@@ -1,0 +1,1033 @@
+package scan
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/ai"
+	"gorm.io/gorm"
+)
+
+func runAIAgentScan(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, seedFindings []models.Finding) ([]models.Finding, error) {
+	llmRuntime := ai.EffectiveRuntimeConfig(db, task.UserID)
+	if !ai.RuntimeConfigAvailable(llmRuntime) {
+		return nil, fmt.Errorf("LLM is not configured")
+	}
+
+	agentRuntime := ai.AgentRuntimeConfig(llmRuntime)
+	adapter := ai.NewAdapterWithRuntimeConfig(agentRuntime)
+	return runAIAgentScanWithActiveConfig(db, task, rootPath, files, seedFindings, adapter, agentRuntime)
+}
+
+func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, seedFindings []models.Finding, adapter ai.LLMAdapter, runtime ai.RuntimeConfig) ([]models.Finding, error) {
+	baseCtx, stop := scanExecutionContext(db, task.ID)
+	defer stop()
+	runtime = ai.AgentRuntimeConfig(runtime)
+	executionMode := scanLLMExecutionMode(task)
+	resumeAgent, resumeFindings := restoreAgentCheckpoint(db, task.ID)
+	semanticCtx, stopSemanticIndex := context.WithTimeout(baseCtx, codeSagTimeout())
+	_, finishIndex := startPreparationProgress(db, task, "semantic_index", "跨文件语义索引", -1)
+	semanticIndex := buildRepositorySemanticIndex(semanticCtx, rootPath, files)
+	finishIndex()
+	stopSemanticIndex()
+	recordAgentCheckpoint(db, task.ID, "repository_semantics", "Java/PHP Cross-File Evidence", "repository_semantic_index", len(semanticIndex.methods), semanticIndex.stats())
+	if !semanticIndex.coverage.complete() {
+		recordScanNotice(db, task, fmt.Sprintf("Java/PHP 跨文件索引覆盖不完整：文件=%d/%d，原因=%v；未知调用或未覆盖路径不能视为安全", semanticIndex.coverage.ProcessedFiles, semanticIndex.coverage.EligibleFiles, semanticIndex.coverage.SkipReasons))
+	}
+	if !semanticIndex.resolutionComplete {
+		recordScanNotice(db, task, "Java/PHP 跨文件调用或框架绑定未完成；已保留部分源码证据及具体缺口，文件读取完成不代表关系分析完成。")
+	}
+	_, finishLogic := startPreparationProgress(db, task, "logic_discovery", "逻辑候选与业务关系分析", -1)
+	logicFindings, logicContext, logicGraph := discoverBusinessLogicCandidates(rootPath, files, task, semanticIndex)
+	finishLogic()
+	var chainIndex *businessChainIndex
+	chainCompleted := restoreBusinessChainResults(db, task.ID)
+	if selectedScanDimensions(task.Config)["security"] && parseScanSelection(task.Config).LogicScanMode != "off" {
+		chainCtx, stopChainIndex := context.WithTimeout(baseCtx, codeSagTimeout())
+		_, finishChains := startPreparationProgress(db, task, "business_chain_index", "独立业务链与函数安全摘要", -1)
+		chainIndex = buildBusinessChainIndex(chainCtx, rootPath, files, semanticIndex)
+		finishChains()
+		stopChainIndex()
+		if err := persistBusinessChainIndex(db, task, chainIndex); err != nil {
+			recordScanWarning(db, task, fmt.Sprintf("函数安全摘要外部持久化失败：%v；本次仍使用本地索引审计，重启后需要重建", err))
+		}
+		if len(chainIndex.gaps) > 0 {
+			recordScanWarning(db, task, fmt.Sprintf("独立业务链清点存在 %d 个源码缺口；摘要不是安全结论，请查看 business_chain_plan 检查点", len(chainIndex.gaps)))
+		}
+	}
+	if resumeAgent != "" {
+		seedFindings = resumeFindings
+	} else {
+		if len(logicFindings) > 0 {
+			seedFindings = mergeScanFindings(append(seedFindings, logicFindings...))
+		}
+		if logicContext != "" {
+			recordAgentCheckpoint(db, task.ID, "logic_discovery", "Business Logic Graph", "logic_semantic_graph", len(logicFindings), map[string]interface{}{
+				"candidates":         len(logicFindings),
+				"mode":               parseScanSelection(task.Config).LogicScanMode,
+				"source_fingerprint": logicGraph.SourceFingerprint,
+				"eligible_files":     logicGraph.EligibleFiles,
+				"processed_files":    logicGraph.Files,
+				"skipped_files":      logicGraph.SkippedFiles,
+				"coverage_complete":  logicGraph.CoverageComplete,
+				"coverage_percent":   logicGraph.CoveragePercent,
+				"source_shards":      logicGraph.SourceShards,
+				"processed_bytes":    logicGraph.ProcessedBytes,
+				"module_coverage":    logicGraph.ModuleCoverage,
+				"skip_reasons":       logicGraph.SkipReasons,
+			})
+			if !logicGraph.CoverageComplete {
+				recordScanNotice(db, task, fmt.Sprintf(
+					"逻辑语义分析覆盖不完整：已处理 %d/%d 个候选源码或配置文件（%.2f%%），跳过原因=%v。未处理文件中的逻辑漏洞不能视为已覆盖。",
+					logicGraph.Files, logicGraph.EligibleFiles, logicGraph.CoveragePercent, logicGraph.SkipReasons,
+				))
+			}
+		}
+		log.Printf("[Scan %s] deterministic business-logic discovery generated %d hypotheses; source coverage=%d/%d (%.2f%%), shards=%d, skipped=%v",
+			task.ID, len(logicFindings), logicGraph.Files, logicGraph.EligibleFiles, logicGraph.CoveragePercent, logicGraph.SourceShards, logicGraph.SkipReasons)
+
+		// Build deterministic repository graph evidence before selecting or
+		// invoking the Analyzer. Previously Code-SAG ran only during finalization,
+		// so Analyzer/Confirmer could not use its cross-file call references and
+		// downgraded most otherwise decidable findings to manual review.
+		seedFindings = mergeScanFindings(seedFindings)
+		beforeNodes := findingChainNodeTotal(seedFindings)
+		_, finishGraph := startPreparationProgress(db, task, "graph_evidence", "候选图谱补证", -1)
+		seedFindings = enrichFindingsWithCodeSAG(db, task, rootPath, seedFindings, semanticIndex)
+		finishGraph()
+		seedFindings = mergeScanFindings(seedFindings)
+		afterNodes := findingChainNodeTotal(seedFindings)
+		recordAgentCheckpoint(db, task.ID, "code_sag_pre_analysis", "Code-SAG Pre-Analysis", "verification", len(seedFindings), map[string]interface{}{
+			"candidate_findings": len(seedFindings),
+			"chain_nodes_before": beforeNodes,
+			"chain_nodes_after":  afterNodes,
+			"completed":          true,
+		})
+		recordAgentFindingSetCheckpoint(db, task, "verification", "pre_analysis_code_sag", seedFindings)
+	}
+	if executionMode != "stability" {
+		if cachedSeeds, cacheStats, cacheErr := applyExactAutomatedVerdictKnowledge(db, task, seedFindings); cacheErr != nil {
+			log.Printf("[Scan %s] pre-analysis exact verdict cache unavailable; continuing with live verification: %v", task.ID, cacheErr)
+		} else {
+			seedFindings = cachedSeeds
+			if cacheStats.Matched > 0 {
+				recordAgentCheckpoint(db, task.ID, "verdict_cache", "Pre-Analysis Exact Verdict Cache", "verification", cacheStats.Matched, map[string]interface{}{
+					"execution_mode": executionMode, "eligible": cacheStats.Eligible, "matched": cacheStats.Matched,
+					"confirmed": cacheStats.Confirmed, "rejected": cacheStats.Rejected,
+				})
+			}
+		}
+	}
+	// Tool triage: unverified secrets go to model review, unreachable/dev-only
+	// dependency advisories become component risks, Trivy lines are folded.
+	var toolTriageCounts map[string]int
+	seedFindings, toolTriageCounts = triageDeterministicToolFindings(rootPath, files, seedFindings, toolTriageOptions{RouteSecretsToModel: true})
+	if len(toolTriageCounts) > 0 {
+		recordAgentCheckpoint(db, task.ID, "tool_triage", "Deterministic Tool Triage", "verification", len(seedFindings), map[string]interface{}{"version": toolTriageVersion, "counts": toolTriageCounts})
+	}
+	// Project defense profile: located global defenses, template escaping and
+	// raw interpolation facts shared by every verification stage.
+	_, finishDefense := startPreparationProgress(db, task, "defense_profile", "项目级防御画像", -1)
+	securityModels := loadSecurityModelLibrary(db, task.ProjectID, rootPath)
+	defenseProfile := buildDefenseProfile(rootPath, files, securityModels)
+	if coverage, notice := languageCoverage(rootPath, files); len(coverage) > 0 {
+		recordAgentCheckpoint(db, task.ID, "language_coverage", "Language Support Coverage", "preparation", len(coverage), map[string]interface{}{"languages": coverage})
+		if notice != "" {
+			recordScanNotice(db, task, notice)
+		}
+	}
+	var defenseTriageCounts, pathRuleCounts map[string]int
+	seedFindings, defenseTriageCounts = applyDefenseProfileTriage(rootPath, files, seedFindings, securityModels)
+	seedFindings, pathRuleCounts = applyAnalystPathRules(seedFindings, securityModels)
+	for key, value := range pathRuleCounts {
+		defenseTriageCounts["path_rule_"+key] = value
+	}
+	finishDefense()
+	recordAgentCheckpoint(db, task.ID, "defense_profile", "Project Defense Profile", "verification", len(defenseProfile.Facts), map[string]interface{}{
+		"policy": defenseProfile.Version, "facts": defenseProfile.Facts, "triage": defenseTriageCounts, "security_models": securityModels.Fingerprint(), "model_errors": securityModels.Errors,
+	})
+	// Review all candidates. The pipeline already has bounded per-request
+	// batches and provider/task concurrency. A top-N selection left the tail
+	// permanently unverified; it was never actually scheduled for another pass.
+	selectedFindings, deferredFindings := selectAIAgentFindings(seedFindings, 0)
+	selectedReviewFindings, totalReviewFindings := aiAgentReviewCoverage(selectedFindings, deferredFindings)
+	// AIAgentMaxFileInputs is a scheduling window, not a repository coverage
+	// limit. ScannerAgent already bounds each provider request by token budget,
+	// batch cardinality and worker concurrency. Truncating the repository here
+	// silently skipped the tail chunks of large files (for example routes/web.php)
+	// even though those chunks could have been processed by later batches.
+	inputSchedulingWindow := maxAIAgentFileInputs()
+	agentSourceFiles := prioritizeAIAgentSourceFiles(rootPath, files, selectedFindings, 0)
+	// Entry slices: one Scanner input per externally reachable entry point
+	// with its call closure; entry-reachable files are read first under the
+	// aggregate source budget.
+	var entrySlices []string
+	var entryReport entrySliceReport
+	if scanEntrySlicesEnabled(task) {
+		_, finishEntries := startPreparationProgress(db, task, "entry_slices", "入口切片与调用闭包", -1)
+		var reachableFiles map[string]bool
+		entrySlices, reachableFiles, entryReport = buildEntrySlices(rootPath, files, semanticIndex, defenseProfile)
+		agentSourceFiles = prioritizeReachableSourceFiles(rootPath, agentSourceFiles, reachableFiles)
+		finishEntries()
+	}
+	_, finishInputs := startPreparationProgress(db, task, "model_input", "模型输入分片准备", -1)
+	uncappedAgentFiles, inputBuildReport := buildAgentFileInputsWithReport(rootPath, agentSourceFiles, agentCodeChunkTokenLimit(runtime), semanticIndex)
+	finishInputs()
+	uncappedInputs := len(uncappedAgentFiles)
+	agentFiles := scheduleAllAIAgentFileInputs(uncappedAgentFiles, inputSchedulingWindow)
+	if inputSchedulingWindow > 0 && uncappedInputs > inputSchedulingWindow {
+		log.Printf("[Scan %s] AI source scheduling window=%d inputs=%d continuation_inputs=%d; full source coverage retained",
+			task.ID, inputSchedulingWindow, uncappedInputs, uncappedInputs-inputSchedulingWindow)
+	}
+	sourceCoverage := aiAgentAuditableInputCoverageReport(
+		rootPath, files, uncappedAgentFiles, agentFiles, inputBuildReport,
+	)
+	sourceFilesSelected, sourceFilesTotal := sourceCoverage.SelectedFiles, sourceCoverage.TotalFiles
+	sourceChunksSelected, sourceChunksTotal := sourceCoverage.SelectedChunks, sourceCoverage.TotalChunks
+	sourceScopeComplete := sourceCoverage.Complete
+	if len(sourceCoverage.PolicyExcludedFiles) > 0 {
+		recordScanNotice(db, task, fmt.Sprintf("AI 业务源码范围：按策略排除 %d 个依赖分发/生成文件（包括浏览器库和生成文档）；这些文件不计入业务源码覆盖率，不代表已完成安全审查。依赖与密钥工具扫描仍独立执行。", len(sourceCoverage.PolicyExcludedFiles)))
+	}
+	if len(agentFiles) == 0 && (chainIndex == nil || len(chainIndex.jobs) == 0) {
+		log.Printf("[Scan %s] AI agent scan skipped: no eligible files", task.ID)
+		return append([]models.Finding(nil), seedFindings...), nil
+	}
+	if message := aiDeepReviewBudgetMessage(
+		len(agentSourceFiles), len(files),
+		len(agentFiles), uncappedInputs,
+		selectedReviewFindings, totalReviewFindings,
+	); message != "" {
+		recordScanNotice(db, task, message)
+	}
+	log.Printf(
+		"[Scan %s] AI review selection reviewable=%d/%d deterministic_bypassed=%d deferred=%d",
+		task.ID, selectedReviewFindings, totalReviewFindings,
+		len(selectedFindings)-selectedReviewFindings, len(deferredFindings),
+	)
+	_, finishContext := startPreparationProgress(db, task, "evidence_context", "检索与证据上下文准备", -1)
+	ragContext := buildAgentEvidenceContext(rootPath, agentSourceFiles, selectedFindings, runtime)
+	finishContext()
+
+	agentContext := baseAIAgentPromptContext(task)
+	agentContext["llm_execution_mode"] = executionMode
+	agentContext["scanner_batch_max_items"] = strconv.Itoa(runtime.ScannerBatchMax)
+	agentContext["scanner_model"] = firstNonEmpty(runtime.ScannerModel, runtime.Model)
+	agentContext["analyzer_model"] = firstNonEmpty(runtime.AnalyzerModel, runtime.Model)
+	agentContext["confirmer_model"] = firstNonEmpty(runtime.ConfirmerModel, runtime.AnalyzerModel, runtime.Model)
+	if logicContext != "" {
+		agentContext["logic_context"] = logicContext
+	}
+	if ragContext != "" {
+		agentContext["rag_context"] = ragContext
+		log.Printf("[Scan %s] AI agent deterministic source context enabled", task.ID)
+	}
+	_, finishProfile := startPreparationProgress(db, task, "framework_profile", "框架与增量影响范围分析", -1)
+	profile := detectFrameworkProfile(rootPath, files)
+	if len(profile.Frameworks) > 0 || len(profile.Languages) > 0 {
+		agentContext["framework_profile"] = frameworkProfileJSON(profile)
+	}
+	changeProfile := buildIncrementalChangeRiskProfile(rootPath, task, files)
+	finishProfile()
+	if changeContext := changeRiskProfileJSON(changeProfile); changeContext != "" {
+		agentContext["change_risk_profile"] = changeContext
+		log.Printf("[Scan %s] incremental change risk profile tags=%s changed=%d impact=%d", task.ID, strings.Join(changeProfile.Tags, ","), changeProfile.ChangedFiles, changeProfile.SelectedImpactFiles)
+	}
+	knowledgePacks := ai.SelectAuditKnowledgePacks(ai.AuditKnowledgeSelection{
+		Languages:  profile.Languages,
+		Frameworks: profile.Frameworks,
+		Dimensions: parseScanSelection(task.Config).Dimensions,
+		Files:      files,
+		RiskTags:   changeProfile.Tags,
+		Limit:      8,
+	})
+	if knowledgeContext := ai.RenderAuditKnowledgeContext(knowledgePacks); knowledgeContext != "" {
+		agentContext["knowledge_context"] = knowledgeContext
+		knowledgeIDs := make([]string, 0, len(knowledgePacks))
+		for _, pack := range knowledgePacks {
+			knowledgeIDs = append(knowledgeIDs, pack.ID+"@"+pack.Version)
+		}
+		agentContext["knowledge_pack_ids"] = strings.Join(knowledgeIDs, ", ")
+		log.Printf("[Scan %s] approved knowledge packs=%s", task.ID, agentContext["knowledge_pack_ids"])
+	}
+	for key, value := range loadAgentPromptContext(db) {
+		agentContext[key] = value
+	}
+	if customRules := buildAgentCustomRuleContext(loadLLMScanRules(db, scanProjectForRules(db, task), files)); customRules != "" {
+		agentContext["custom_rules"] = customRules
+	}
+	if auditInfo := buildAuditInfoContext(db, task); auditInfo != "" {
+		agentContext["audit_info"] = auditInfo
+	}
+	promptBudget := ai.PromptBudgetForRuntime(runtime)
+	agentContext = ai.BudgetAgentContext(agentContext, promptBudget.MaxInput*35/100)
+	// Rendered per finding/batch by category, so it is kept outside the
+	// shared context budget; the Analyzer reserves room for it.
+	if profileJSON := defenseProfileJSON(defenseProfile); profileJSON != "" {
+		agentContext["defense_profile_json"] = profileJSON
+	}
+	agentContext["agent_source_scope_complete"] = strconv.FormatBool(sourceScopeComplete)
+	sourceScopePercent := percentage(sourceFilesSelected, sourceFilesTotal)
+	if chunkPercent := percentage(sourceChunksSelected, sourceChunksTotal); chunkPercent < sourceScopePercent {
+		sourceScopePercent = chunkPercent
+	}
+	agentContext["agent_source_scope_percent"] = strconv.FormatFloat(sourceScopePercent, 'f', 2, 64)
+	agentContext["agent_source_files_selected"] = strconv.Itoa(sourceFilesSelected)
+	agentContext["agent_source_files_total"] = strconv.Itoa(sourceFilesTotal)
+	agentContext["agent_source_chunks_selected"] = strconv.Itoa(sourceChunksSelected)
+	agentContext["agent_source_chunks_total"] = strconv.Itoa(sourceChunksTotal)
+	agentContext["agent_source_policy_excluded_count"] = strconv.Itoa(len(sourceCoverage.PolicyExcludedFiles))
+	if raw, marshalErr := json.Marshal(sourceCoverage.PolicyExcludedFiles[:min(20, len(sourceCoverage.PolicyExcludedFiles))]); marshalErr == nil {
+		agentContext["agent_source_policy_excluded_sample"] = string(raw)
+	}
+	if raw, marshalErr := json.Marshal(sourceCoverage.UncoveredFiles); marshalErr == nil {
+		agentContext["agent_source_uncovered_files"] = string(raw)
+	}
+	if raw, marshalErr := json.Marshal(sourceCoverage.UncoveredReasons); marshalErr == nil {
+		agentContext["agent_source_uncovered_reasons"] = string(raw)
+	}
+	if raw, marshalErr := json.Marshal(sourceCoverage.SkipReasonCounts); marshalErr == nil {
+		agentContext["agent_source_skip_reason_counts"] = string(raw)
+	}
+	agentContext["agent_source_empty_files"] = strconv.Itoa(sourceCoverage.EmptyFiles)
+	if len(sourceCoverage.UncoveredFiles) > 0 {
+		displayedUncovered := sourceCoverage.UncoveredFiles[:min(len(sourceCoverage.UncoveredFiles), 20)]
+		log.Printf("[Scan %s] AI auditable source coverage incomplete: files=%d/%d chunks=%d/%d uncovered=%v reasons=%v",
+			task.ID, sourceFilesSelected, sourceFilesTotal, sourceChunksSelected, sourceChunksTotal,
+			displayedUncovered, sourceCoverage.SkipReasonCounts)
+		notice := fmt.Sprintf("AI 可审计源码覆盖不完整：文件=%d/%d，分片=%d/%d，未覆盖=%s，原因=%v。最终证据门禁只会将涉及这些路径的候选保留待复核。",
+			sourceFilesSelected, sourceFilesTotal, sourceChunksSelected, sourceChunksTotal,
+			strings.Join(displayedUncovered, ", "), sourceCoverage.SkipReasonCounts)
+		if len(displayedUncovered) < len(sourceCoverage.UncoveredFiles) {
+			notice += fmt.Sprintf("（另有 %d 个未展开路径）", len(sourceCoverage.UncoveredFiles)-len(displayedUncovered))
+		}
+		recordScanNotice(db, task, notice)
+	}
+	if len(entrySlices) > 0 {
+		agentFiles = append(append([]string(nil), entrySlices...), agentFiles...)
+	}
+	if plan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode); plan != nil {
+		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(plan)
+		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis", len(plan.Inputs), perspectivePlanSummary(plan))
+	}
+	if entryReport.Entries > 0 {
+		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
+		if entryReport.SkippedBudget > 0 || entryReport.Unresolved > 0 {
+			recordScanNotice(db, task, fmt.Sprintf("入口切片：共 %d 个入口，已打包 %d 个；超出切片预算 %d 个、处理函数未解析 %d 个（这些入口仍通过文件分片审计）。", entryReport.Entries, entryReport.Sliced, entryReport.SkippedBudget, entryReport.Unresolved))
+		}
+	}
+	trackedAdapter := ai.NewFatalLLMTrackingAdapter(adapter)
+	stageAdapter := func(model string) *ai.FatalLLMTrackingAdapter {
+		model = strings.TrimSpace(model)
+		if model == "" || strings.EqualFold(model, runtime.Model) {
+			return trackedAdapter
+		}
+		stageRuntime := runtime
+		stageRuntime.Model = model
+		return ai.NewFatalLLMTrackingAdapter(ai.NewAdapterWithRuntimeConfig(stageRuntime))
+	}
+	scannerRuntime := runtime
+	scannerModel := strings.TrimSpace(runtime.ScannerModel)
+	scannerBase := adapter
+	scannerUsesDefaultAdapter := true
+	if scannerModel != "" && !strings.EqualFold(scannerModel, runtime.Model) {
+		scannerRuntime.Model = scannerModel
+		scannerBase = ai.NewAdapterWithRuntimeConfig(scannerRuntime)
+		scannerUsesDefaultAdapter = false
+	}
+	responseReuseEnabled := scannerResponseReuseEnabled(executionMode)
+	var trackedScanner *ai.FatalLLMTrackingAdapter
+	if responseReuseEnabled {
+		scannerBase = ai.WithDeterministicResponseCache(scannerBase, scannerRuntime, "scanner-discovery-v5-url-protocol-evidence")
+		trackedScanner = ai.NewFatalLLMTrackingAdapter(scannerBase)
+	} else if scannerUsesDefaultAdapter {
+		trackedScanner = trackedAdapter
+	} else {
+		trackedScanner = ai.NewFatalLLMTrackingAdapter(scannerBase)
+	}
+	trackedAnalyzer := stageAdapter(runtime.AnalyzerModel)
+	trackedConfirmer := stageAdapter(firstNonEmpty(runtime.ConfirmerModel, runtime.AnalyzerModel))
+	if resumeAgent != "" {
+		if chainIndex != nil {
+			for _, job := range chainIndex.jobs {
+				if _, complete := chainCompleted[job.ID]; !complete {
+					resumeAgent = string(ai.AgentScanner)
+					break
+				}
+			}
+		}
+		agentContext["resume_agent"] = resumeAgent
+	}
+	scannerCompletedInputs, scannerResumeFindings := restoreScannerBatchCheckpoints(db, task.ID)
+
+	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
+	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
+	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile).withCalleeSummaries(securityModels)
+	input := ai.AgentInput{
+		// The physical workspace contains the task UUID. It is not usable by the
+		// remote model and made otherwise identical paired scans receive
+		// different prompts (and therefore different seeded generations).
+		ProjectPath:            ".",
+		WorkspacePath:          rootPath,
+		FilePaths:              relativeAgentFilePaths(rootPath, files),
+		Files:                  agentFiles,
+		Context:                agentContext,
+		Findings:               modelFindingsToAgentInputs(selectedFindings),
+		ScannerCompletedInputs: scannerCompletedInputs,
+		ScannerResumeFindings:  scannerResumeFindings,
+		WorkerLimit:            runtime.PerTaskBurst,
+		// Index-owned evidence first (it rebuilds RepositoryEvidence), then the
+		// deterministic prefetch merges predictable references on top.
+		PrepareFindingEvidence: composeFindingEvidencePreparers(semanticIndex.prepareFindingsObserved(db, task), prefetcher.prefetch),
+		ResolveFindingEvidence: evidenceResolver.resolve,
+		EvidenceRecoveryBudget: ai.NewCandidateEvidenceRecoveryBudget(6),
+		EvidenceRecoveryProgress: func(event ai.EvidenceRecoveryEvent) {
+			recordAgentCheckpoint(db, task.ID, "verification", "Evidence Recovery", "evidence_recovery", len(event.Trace.Steps), map[string]interface{}{"finding_id": event.CandidateID, "file_path": event.FilePath, "trace": event.Trace})
+		},
+	}
+	if chainIndex != nil {
+		input.BusinessChainJobs = chainIndex.jobs
+		input.PrepareBusinessChain = chainIndex.prepare
+		input.CompletedBusinessChains = chainCompleted
+		input.BusinessChainProgress = func(progress ai.BusinessChainProgress) { recordBusinessChainProgress(db, task, progress) }
+		if len(chainIndex.jobs) > 0 {
+			recordBusinessChainProgress(db, task, ai.BusinessChainProgress{Planned: len(chainIndex.jobs), Result: ai.BusinessChainResult{Status: "planned"}})
+		}
+	}
+	originalScannerContextTokens, scopedScannerContextTokens := ai.ScannerPromptContextTokenCounts(trackedScanner, input)
+	plannedScannerBatches := ai.ScannerPlannedBatchCount(trackedScanner, input, runtime.ScannerBatchMax)
+	agentTimeoutSecondsValue := agentTimeoutSeconds(runtime.Timeout, plannedScannerBatches+len(input.BusinessChainJobs)*3, selectedReviewFindings, input.WorkerLimit)
+	agentTimeout := time.Duration(agentTimeoutSecondsValue) * time.Second
+	log.Printf("[Scan %s] AI agent execution plan source_inputs=%d scanner_batches=%d review_findings=%d worker_limit=%d request_timeout_seconds=%d aggregate_timeout_seconds=%d scanner_context_tokens_before=%d scanner_context_tokens_after=%d scanner_context_tokens_saved=%d scanner_response_reuse_enabled=%t execution_mode=%s",
+		task.ID, len(agentFiles), plannedScannerBatches, selectedReviewFindings, input.WorkerLimit, runtime.Timeout, agentTimeoutSecondsValue,
+		originalScannerContextTokens, scopedScannerContextTokens, max(0, originalScannerContextTokens-scopedScannerContextTokens), responseReuseEnabled, executionMode)
+	ctx, cancel := context.WithTimeout(baseCtx, agentTimeout)
+	defer cancel()
+	ctx = ai.WithLLMTaskID(ctx, task.ID)
+	ctx, responseReuseObserver := ai.ObserveDeterministicResponseReuse(ctx)
+	orchestrator := ai.NewOrchestratorWithStageAdapters(trackedAdapter, trackedScanner, trackedAnalyzer, trackedConfirmer, agentTimeout)
+	// High-impact review. The second model is deliberately not wrapped in the
+	// fatal-error tracker: its unavailability withholds nothing and must never
+	// abort the scan.
+	highImpact := ai.HighImpactReviewConfig{Adversarial: runtime.AdversarialReview}
+	if secondRuntime, ok := ai.SecondOpinionRuntimeConfig(runtime); ok {
+		highImpact.SecondOpinion = ai.NewAdapterWithRuntimeConfig(secondRuntime)
+		agentContext["second_opinion_model"] = secondRuntime.Provider + "/" + secondRuntime.Model
+	}
+	orchestrator.ConfigureHighImpactReview(highImpact)
+	recordAgentCheckpoint(db, task.ID, "high_impact_review", "High-Impact Review", "verification", 0, map[string]interface{}{
+		"policy": ai.HighImpactReviewPolicy, "adversarial": highImpact.Adversarial, "second_opinion": agentContext["second_opinion_model"],
+	})
+	var agentProgressMu sync.Mutex
+	input.Progress = func(progress ai.AgentProgress) {
+		agentProgressMu.Lock()
+		recordAgentWorkProgress(db, task, progress)
+		agentProgressMu.Unlock()
+	}
+
+	finishPlan()
+	agentOutputs, err := orchestrator.Run(ctx, input, func(event ai.Event) {
+		eventMessage := compactAIEventMessage(event)
+		if event.Partial {
+			recordScanWarning(db, task, partialAIStageWarning(event, eventMessage))
+		}
+		log.Printf("[Scan %s] AI agent event type=%s agent=%s findings=%d message=%s",
+			task.ID, event.Type, event.Agent, event.Findings, trimCommandOutput(eventMessage))
+		recordAgentEvent(db, task.ID, event.Type, firstNonEmpty(event.Agent, "analysis"), firstNonEmpty(event.Agent, "Analysis Agent"),
+			"analysis", "", agentEventStatus(event.Type), eventMessage, mergeAgentEventMetadata(event.Metadata, map[string]interface{}{"findings": event.Findings}))
+		if shouldRecordAgentResumeCheckpoint(event) {
+			snapshot := compactAgentCheckpointSnapshot(event.Snapshot)
+			recordAgentCheckpoint(db, task.ID, firstNonEmpty(event.Agent, "orchestrator"), firstNonEmpty(event.Agent, "Agent Orchestrator"), "analysis", event.Iter, map[string]interface{}{"event_type": event.Type, "message": eventMessage, "findings": event.Findings, "agent_iteration": event.Iter, "next_agent": event.NextAgent, "snapshot": snapshot})
+		}
+	})
+	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
+	if err == nil {
+		recordEntryCoverage(db, task, entryReport)
+		if continuation := scheduleCoverageContinuation(db, task, sourceCoverage.UncoveredFiles, sourceCoverage.UncoveredReasons); continuation.Files > 0 {
+			recordAgentCheckpoint(db, task.ID, "coverage_continuation", "Coverage Continuation", "analysis", continuation.Files, map[string]interface{}{"decision": continuation})
+		}
+	}
+	responseReuse := responseReuseObserver.Snapshot()
+	log.Printf("[Scan %s] Scanner exact-response reuse enabled=%t cache_hits=%d coalesced_waiters=%d truncated_reuses=%d",
+		task.ID, responseReuseEnabled, responseReuse.CacheHits, responseReuse.CoalescedWaiters, responseReuse.TruncatedReuses)
+	recordAgentCheckpoint(db, task.ID, "scanner_response_reuse", "Scanner Exact Response Reuse", "analysis", int(responseReuse.CacheHits+responseReuse.CoalescedWaiters), map[string]interface{}{
+		"enabled": responseReuseEnabled, "execution_mode": executionMode,
+		"cache_hits": responseReuse.CacheHits, "coalesced_waiters": responseReuse.CoalescedWaiters,
+		"truncated_reuses": responseReuse.TruncatedReuses,
+	})
+	var fatalErr error
+	seenTrackers := map[*ai.FatalLLMTrackingAdapter]bool{}
+	for _, tracker := range []*ai.FatalLLMTrackingAdapter{trackedAdapter, trackedScanner, trackedAnalyzer, trackedConfirmer} {
+		if tracker == nil || seenTrackers[tracker] {
+			continue
+		}
+		seenTrackers[tracker] = true
+		if fatalErr = tracker.FatalError(); fatalErr != nil {
+			break
+		}
+	}
+	if fatalErr != nil {
+		log.Printf("[Scan %s] AI agent provider authentication/authorization failed: %v", task.ID, fatalErr)
+		return nil, fmt.Errorf("LLM provider request denied：请结合原始状态码检查凭据、账号额度、网关策略及上游响应后重新扫描：%w", fatalErr)
+	}
+	if err != nil {
+		log.Printf("[Scan %s] AI agent scan failed: %v", task.ID, err)
+		return nil, err
+	}
+
+	mergedByKey := make(map[string]models.Finding, len(agentOutputs)+len(deferredFindings))
+	order := make([]string, 0, len(agentOutputs)+len(deferredFindings))
+	for _, output := range agentOutputs {
+		finding, ok := agentInputToModelFinding(task, rootPath, output)
+		if !ok {
+			continue
+		}
+
+		key := agentModelFindingKey(finding)
+		if existing, exists := mergedByKey[key]; exists {
+			mergedByKey[key] = mergeFinding(existing, finding)
+			continue
+		}
+		mergedByKey[key] = finding
+		order = append(order, key)
+	}
+	for _, finding := range deferredFindings {
+		key := agentModelFindingKey(finding)
+		if _, exists := mergedByKey[key]; exists {
+			continue
+		}
+		order = append(order, key)
+		mergedByKey[key] = finding
+	}
+
+	findings := make([]models.Finding, 0, len(order))
+	for _, key := range order {
+		findings = append(findings, mergedByKey[key])
+	}
+
+	log.Printf("[Scan %s] AI agent scan completed: %d findings", task.ID, len(findings))
+	return findings, nil
+}
+
+func scannerResponseReuseEnabled(executionMode string) bool {
+	return !strings.EqualFold(strings.TrimSpace(executionMode), "stability")
+}
+
+func recordAgentWorkProgress(db *gorm.DB, task *models.ScanTask, progress ai.AgentProgress) {
+	if db == nil || task == nil || strings.TrimSpace(string(progress.Agent)) == "" || strings.TrimSpace(progress.Status) == "" {
+		return
+	}
+	processed := progress.CompletedInputs + progress.FailedInputs
+	provider := ai.CurrentLLMTaskConcurrency(task.ID)
+	progress.ProviderActive = provider.Active
+	progress.ProviderQueued = provider.Queued
+	progress.ProviderLimit = provider.Limit
+	progressPercent := 0.0
+	if progress.PlannedInputs > 0 {
+		progressPercent = math.Min(100, float64(processed)*100/float64(progress.PlannedInputs))
+	}
+	metadata := map[string]interface{}{
+		"unit_id": progress.UnitID, "input_fingerprints": progress.InputFingerprints,
+		"unit_index": progress.UnitIndex, "unit_total": progress.UnitTotal,
+		"input_count": len(progress.InputFingerprints), "finding_count": len(progress.Findings),
+		"planned_inputs": progress.PlannedInputs, "completed_inputs": progress.CompletedInputs,
+		"failed_inputs": progress.FailedInputs, "processed_inputs": processed,
+		"active_units": progress.ActiveUnits, "findings_total": progress.FindingsTotal,
+		"provider_active": progress.ProviderActive, "provider_queued": progress.ProviderQueued,
+		"provider_limit":   progress.ProviderLimit,
+		"progress_percent": progressPercent, "total_dynamic": progress.TotalDynamic,
+		"stalled_seconds": progress.StalledSeconds,
+	}
+	log.Printf("[Scan %s] AI work progress agent=%s status=%s unit=%s processed=%d/%d failed=%d active=%d provider_active=%d provider_queued=%d provider_limit=%d stalled_seconds=%d message=%s",
+		task.ID, progress.Agent, progress.Status, progress.UnitID, processed, progress.PlannedInputs, progress.FailedInputs,
+		progress.ActiveUnits, progress.ProviderActive, progress.ProviderQueued, progress.ProviderLimit, progress.StalledSeconds, trimCommandOutput(progress.Message))
+	if progress.Agent == ai.AgentScanner && progress.Status == "completed" {
+		state := map[string]interface{}{
+			"unit_id": progress.UnitID, "completed_inputs": progress.InputFingerprints,
+			"findings": progress.Findings, "completed_at": time.Now().UTC(),
+		}
+		recordAgentCheckpoint(db, task.ID, "scanner", "Scan Agent", "scanner_batch", len(progress.InputFingerprints), state)
+	}
+	eventType := string(progress.Agent) + "_progress"
+	agentName := string(progress.Agent) + " Agent"
+	toolName := "llm_" + string(progress.Agent)
+	switch progress.Agent {
+	case ai.AgentScanner:
+		eventType, agentName, toolName = "scanner_batch", "Scan Agent", "llm_source_batch"
+	case ai.AgentAnalyzer:
+		agentName, toolName = "Analyzer Agent", "llm_candidate_analysis"
+	case ai.AgentConfirmer:
+		agentName, toolName = "Confirmer Agent", "llm_independent_confirmation"
+	}
+	recordAgentEvent(
+		db, task.ID, eventType, string(progress.Agent), agentName, "analysis", toolName,
+		progress.Status, agentWorkProgressMessage(progress), metadata,
+	)
+}
+
+func agentWorkProgressMessage(progress ai.AgentProgress) string {
+	if progress.Status == "stalled" {
+		return fmt.Sprintf("LLM %s 阶段已 %s 无新的完成或失败结果；当前模型执行中 %d，排队 %d。%s",
+			progress.Agent, (time.Duration(progress.StalledSeconds) * time.Second).Round(time.Second), progress.ProviderActive, progress.ProviderQueued, progress.Message)
+	}
+	processed := progress.CompletedInputs + progress.FailedInputs
+	total := strconv.Itoa(progress.PlannedInputs)
+	if progress.TotalDynamic {
+		total = "动态规划中"
+	}
+	unit := ""
+	if progress.UnitIndex > 0 {
+		unit = fmt.Sprintf("，当前工作单元 %d", progress.UnitIndex)
+		if progress.UnitTotal > 0 {
+			unit += fmt.Sprintf("/%d", progress.UnitTotal)
+		}
+	}
+	failures := ""
+	if progress.FailedInputs > 0 {
+		failures = fmt.Sprintf("，失败 %d", progress.FailedInputs)
+	}
+	active := fmt.Sprintf("，活跃工作线程 %d，模型执行中 %d，排队 %d", progress.ActiveUnits, progress.ProviderActive, progress.ProviderQueued)
+	switch progress.Agent {
+	case ai.AgentScanner:
+		return fmt.Sprintf("LLM 源码扫描：已处理 %d/%s 个源码分片%s%s%s，累计候选 %d", processed, total, failures, active, unit, progress.FindingsTotal)
+	case ai.AgentAnalyzer:
+		return fmt.Sprintf("LLM 候选分析：已分析 %d/%s 个候选%s%s%s，已形成判定 %d", processed, total, failures, active, unit, progress.FindingsTotal)
+	case ai.AgentConfirmer:
+		return fmt.Sprintf("LLM 独立复核：已复核 %d/%s 个候选%s%s%s", processed, total, failures, active, unit)
+	default:
+		return firstNonEmpty(strings.TrimSpace(progress.Message), string(progress.Agent)+" progress "+progress.Status)
+	}
+}
+
+func restoreScannerBatchCheckpoints(db *gorm.DB, taskID string) (map[string]bool, []ai.FindingInput) {
+	completed := make(map[string]bool)
+	if db == nil || strings.TrimSpace(taskID) == "" {
+		return completed, nil
+	}
+	var checkpoints []models.AgentCheckpoint
+	if db.Where("task_id = ? AND phase = ?", taskID, "scanner_batch").Order("created_at ASC, id ASC").Find(&checkpoints).Error != nil {
+		return completed, nil
+	}
+	findings := make([]ai.FindingInput, 0)
+	seenFindings := make(map[string]bool)
+	for _, checkpoint := range checkpoints {
+		var state struct {
+			CompletedInputs []string          `json:"completed_inputs"`
+			Findings        []ai.FindingInput `json:"findings"`
+		}
+		if json.Unmarshal([]byte(checkpoint.StateJSON), &state) != nil {
+			continue
+		}
+		for _, fingerprint := range state.CompletedInputs {
+			if fingerprint = strings.TrimSpace(fingerprint); fingerprint != "" {
+				completed[fingerprint] = true
+			}
+		}
+		for _, finding := range state.Findings {
+			key := strings.ToLower(strings.Join([]string{
+				cleanAgentFilePath(finding.FilePath), fmt.Sprintf("%d", finding.LineNumber),
+				finding.Title, finding.Category, finding.CWE,
+			}, "|"))
+			if seenFindings[key] {
+				continue
+			}
+			seenFindings[key] = true
+			findings = append(findings, finding)
+		}
+	}
+	return completed, findings
+}
+
+func mergeAgentEventMetadata(primary, extra map[string]interface{}) map[string]interface{} {
+	result := make(map[string]interface{}, len(primary)+len(extra))
+	for key, value := range primary {
+		result[key] = value
+	}
+	for key, value := range extra {
+		result[key] = value
+	}
+	return result
+}
+
+// baseAIAgentPromptContext contains only source- and configuration-stable
+// values. A scan task ID is operational metadata, not audit evidence; exposing
+// it to the model makes otherwise identical scans produce different prompts
+// and bypass the deterministic response cache.
+func baseAIAgentPromptContext(task *models.ScanTask) map[string]string {
+	contextValues := map[string]string{
+		"mode": "scan",
+	}
+	if task == nil {
+		return contextValues
+	}
+	contextValues["autonomous"] = fmt.Sprintf("%t", task.ScanType == "agent")
+	contextValues["dimensions"] = scanDimensionsContext(task.Config)
+	contextValues["output_language"] = scanOutputLanguage(task)
+	contextValues["llm_execution_mode"] = scanLLMExecutionMode(task)
+	return contextValues
+}
+
+func agentStageChineseName(agent string) string {
+	switch strings.ToLower(strings.TrimSpace(agent)) {
+	case "recon":
+		return "侦察阶段"
+	case "scanner":
+		return "扫描阶段"
+	case "analyzer":
+		return "分析阶段"
+	case "confirmer":
+		return "确认阶段"
+	case "reporter":
+		return "报告阶段"
+	default:
+		return "Agent 阶段"
+	}
+}
+
+func restoreAgentCheckpoint(db *gorm.DB, taskID string) (string, []models.Finding) {
+	if db == nil || strings.TrimSpace(taskID) == "" {
+		return "", nil
+	}
+	var checkpoint models.AgentCheckpoint
+	if db.Where("task_id = ? AND phase = ?", taskID, "analysis").Order("created_at DESC").First(&checkpoint).Error != nil {
+		return "", nil
+	}
+	var state struct {
+		NextAgent string            `json:"next_agent"`
+		Snapshot  []ai.FindingInput `json:"snapshot"`
+	}
+	if json.Unmarshal([]byte(checkpoint.StateJSON), &state) != nil || state.NextAgent == "" || len(state.Snapshot) == 0 {
+		return "", nil
+	}
+	var task models.ScanTask
+	if db.Select("id", "project_id").First(&task, "id = ?", taskID).Error != nil {
+		return "", nil
+	}
+	result := make([]models.Finding, 0, len(state.Snapshot))
+	for _, item := range state.Snapshot {
+		evidenceJSON := restoredToolEvidenceJSONWithType(item.Scanner, item.ToolFindingType, item.ToolRuleID, item.Title, item.Description, item.Suggestion)
+		evidenceJSON = withEvidenceScanners(evidenceJSON, item.EvidenceScanners)
+		result = append(result, models.Finding{
+			ScanTaskID: task.ID, ProjectID: task.ProjectID,
+			FilePath: item.FilePath, LineNumber: item.LineNumber, EndLine: item.EndLine,
+			Severity: item.Severity, Dimension: item.Dimension, Category: item.Category,
+			VulnerabilityType: item.VulnerabilityType, Title: item.Title, Scanner: item.Scanner,
+			Description: item.Description, DataFlow: item.DataFlow, Source: item.Source, Sink: item.Sink,
+			SourceVariable: item.SourceVariable, FunctionName: item.FunctionName, ClassName: item.ClassName,
+			CodeSnippet: item.CodeSnippet, CodeContext: item.CodeContext, FunctionCode: item.FunctionCode,
+			Suggestion: item.Suggestion, FixCode: item.FixCode, FixDescription: item.FixDescription,
+			POC: item.POC, POCCode: item.POCCode, POCDescription: item.POCDescription, POCSteps: marshalFindingList(item.POCSteps),
+			CWE: item.CWE, CVE: item.CVE, Confidence: item.Confidence, Status: item.Status,
+			EvidenceJSON:       evidenceJSON,
+			VerificationStatus: item.VerificationStatus, VerificationReason: item.VerificationReason,
+			VerificationMethod: item.VerificationMethod, AIExplanation: item.AIExplanation,
+			References: marshalFindingList(item.References), CVSSScore: item.CVSSScore, CVSSVector: item.CVSSVector,
+			Tags: marshalFindingList(item.Tags), ChainNodes: agentChainNodesJSON(item.ChainNodes),
+		})
+	}
+	return state.NextAgent, result
+}
+func compactAIEventMessage(event ai.Event) string {
+	if event.Type == "agent_complete" && event.Agent == "recon" && event.Metadata["planning_mode"] == "deterministic_full_inventory" {
+		return fmt.Sprintf("侦察规划已完成：本地遍历 %v 个文件路径；大项目不等待模型逐批解释路径，继续全量源码扫描与候选验证。本阶段未执行模型源码审计。", event.Metadata["locally_planned_paths"])
+	}
+	if event.Type == "agent_complete" && event.Agent == "recon" && event.Metadata["fallback"] == true {
+		return fmt.Sprintf("AI 侦察阶段降级完成：模型已覆盖路径=%v，备用计划覆盖路径=%v；模型侦察未完整成功，已使用确定性备用计划继续扫描。", event.Metadata["model_reviewed_paths"], event.Metadata["fallback_reviewed_paths"])
+	}
+	message := strings.TrimSpace(event.Message)
+	agent := firstNonEmpty(event.Agent, "analysis")
+	stage := agentStageChineseName(agent)
+	if message == "" {
+		return fmt.Sprintf("AI %s事件=%s，发现数=%d", stage, event.Type, event.Findings)
+	}
+	lower := strings.ToLower(message)
+	looksStructured := strings.HasPrefix(lower, "```json") || strings.HasPrefix(lower, "{") || strings.HasPrefix(lower, "[")
+	if event.Type == "agent_complete" && looksStructured {
+		return fmt.Sprintf("AI %s已完成，发现数=%d；结构化摘要已从任务日志中省略。", stage, event.Findings)
+	}
+	runes := []rune(message)
+	if len(runes) > 1200 {
+		return fmt.Sprintf("%s\n\n[日志已截断：省略 %d 个字符]", string(runes[:1200]), len(runes)-1200)
+	}
+	return message
+}
+
+func partialAIStageWarning(event ai.Event, eventMessage string) string {
+	message := fmt.Sprintf(
+		"AI %s仅部分完成（%d 个审计单元的结论或证据尚未闭合）；请在重新执行未完成阶段后再比较扫描结果。",
+		agentStageChineseName(event.Agent), max(1, event.Failed),
+	)
+	var reasons []string
+	switch values := event.Metadata["partial_reasons"].(type) {
+	case []string:
+		reasons = values
+	case []interface{}:
+		for _, value := range values {
+			if reason, ok := value.(string); ok && strings.TrimSpace(reason) != "" {
+				reasons = append(reasons, reason)
+			}
+		}
+	}
+	if len(reasons) > 0 {
+		eventMessage = strings.Join(reasons[:min(3, len(reasons))], "; ")
+	}
+	detail := strings.Join(strings.Fields(strings.TrimSpace(eventMessage)), " ")
+	if detail == "" {
+		return message
+	}
+	return message + " 具体原因：" + truncateUTF8Text(detail, 500, "...")
+}
+
+func shouldRecordAgentResumeCheckpoint(event ai.Event) bool {
+	next := strings.TrimSpace(string(event.NextAgent))
+	return next != "" && !strings.EqualFold(next, "done") && len(event.Snapshot) > 0
+}
+
+func compactAgentCheckpointSnapshot(snapshot []ai.FindingInput) []ai.FindingInput {
+	if len(snapshot) == 0 {
+		return nil
+	}
+	// Keep every candidate so resume semantics are lossless at the finding
+	// level, while bounding the complete snapshot to roughly 120k estimated
+	// tokens. Per-item compaction preserves immutable identity/location/status
+	// fields and removes redundant full-file/remediation copies first.
+	const (
+		maxSnapshotTokens = 120000
+		maxFindingTokens  = 1800
+		minFindingTokens  = 256
+	)
+	perFinding := maxFindingTokens
+	if budget := maxSnapshotTokens / len(snapshot); budget < perFinding {
+		perFinding = max(minFindingTokens, budget)
+	}
+	result := make([]ai.FindingInput, len(snapshot))
+	for i := range snapshot {
+		result[i] = ai.CompactFindingForBudget(snapshot[i], perFinding)
+	}
+	return result
+}
+
+func enrichExistingFindingFromAgent(db *gorm.DB, id string, input ai.FindingInput, modelFinding models.Finding) {
+	updates := map[string]interface{}{}
+	if value := strings.TrimSpace(input.Description); value != "" {
+		updates["description"] = value
+	}
+	if value := strings.TrimSpace(input.VulnerabilityType); value != "" {
+		updates["vulnerability_type"] = value
+	}
+	if value := strings.TrimSpace(input.DataFlow); value != "" {
+		updates["data_flow"] = value
+	}
+	if value := strings.TrimSpace(input.Source); value != "" {
+		updates["source"] = value
+	}
+	if value := strings.TrimSpace(input.Sink); value != "" {
+		updates["sink"] = value
+	}
+	if value := strings.TrimSpace(input.SourceVariable); value != "" {
+		updates["source_variable"] = value
+	}
+	if value := strings.TrimSpace(input.FunctionName); value != "" {
+		updates["function_name"] = value
+	}
+	if value := strings.TrimSpace(input.ClassName); value != "" {
+		updates["class_name"] = value
+	}
+	if value := strings.TrimSpace(input.Suggestion); value != "" {
+		updates["suggestion"] = value
+	}
+	if value := strings.TrimSpace(input.FixCode); value != "" {
+		updates["fix_code"] = value
+	}
+	if value := strings.TrimSpace(input.POC); value != "" {
+		updates["poc"] = value
+	}
+	if value := strings.TrimSpace(input.POCCode); value != "" {
+		updates["poc_code"] = value
+	}
+	if value := strings.TrimSpace(input.POCDescription); value != "" {
+		updates["poc_description"] = value
+	}
+	if len(input.POCSteps) > 0 {
+		updates["poc_steps"] = marshalFindingList(input.POCSteps)
+	}
+	if value := strings.TrimSpace(input.FunctionCode); value != "" {
+		updates["function_code"] = value
+	} else if strings.TrimSpace(modelFinding.FunctionCode) != "" {
+		updates["function_code"] = modelFinding.FunctionCode
+	}
+	if value := strings.TrimSpace(input.CodeContext); value != "" {
+		updates["code_context"] = value
+	}
+	if value := strings.TrimSpace(input.FixDescription); value != "" {
+		updates["fix_description"] = value
+	}
+	if modelFinding.Confidence > 0 {
+		updates["confidence"] = modelFinding.Confidence
+	}
+	if status := normalizeAgentFindingStatus(modelFinding.Status); status != "" {
+		updates["status"] = status
+	}
+	if status := normalizeAgentVerificationStatus(input.VerificationStatus); status != "" {
+		updates["verification_status"] = status
+		if derived := statusFromAgentVerification(modelFinding.Status, status); derived != "" {
+			updates["status"] = derived
+		}
+	}
+	if value := strings.TrimSpace(input.VerificationReason); value != "" {
+		updates["verification_reason"] = value
+	}
+	if value := strings.TrimSpace(input.VerificationMethod); value != "" {
+		updates["verification_method"] = value
+	}
+	if value := strings.TrimSpace(input.AIExplanation); value != "" {
+		updates["ai_explanation"] = value
+	}
+	if len(input.ChainNodes) > 0 {
+		chainNodes := agentChainNodesJSON(input.ChainNodes)
+		updates["chain_nodes"] = chainNodes
+		updates["data_flow_path"] = chainNodes
+	}
+	if len(input.References) > 0 {
+		updates["references"] = marshalFindingList(input.References)
+	}
+	if len(input.Tags) > 0 {
+		updates["tags"] = marshalFindingList(input.Tags)
+	}
+	if input.CVSSScore > 0 {
+		updates["cvss_score"] = input.CVSSScore
+	}
+	if value := strings.TrimSpace(input.CVSSVector); value != "" {
+		updates["cvss_vector"] = value
+	}
+	if len(updates) == 0 {
+		return
+	}
+	if err := db.Model(&models.Finding{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+		log.Printf("AI enrichment update failed for finding %s: %v", id, err)
+	}
+}
+
+func loadAgentPromptContext(db *gorm.DB) map[string]string {
+	context := make(map[string]string)
+	if db == nil {
+		return context
+	}
+
+	var templates []models.PromptTemplate
+	if err := db.Where("is_active = ? AND is_default = ?", true, true).
+		Order("updated_at DESC, id ASC").
+		Find(&templates).Error; err != nil {
+		return context
+	}
+
+	for _, template := range templates {
+		key := agentPromptContextKey(template.Category)
+		if key == "" || strings.TrimSpace(template.Content) == "" {
+			continue
+		}
+		if _, exists := context[key]; !exists {
+			context[key] = template.Content
+		}
+	}
+	return context
+}
+
+func scanProjectForRules(db *gorm.DB, task *models.ScanTask) *models.Project {
+	if task == nil {
+		return nil
+	}
+	if task.Project != nil {
+		return task.Project
+	}
+	if db == nil || strings.TrimSpace(task.ProjectID) == "" {
+		return nil
+	}
+	var project models.Project
+	if err := db.First(&project, "id = ?", task.ProjectID).Error; err != nil {
+		return nil
+	}
+	return &project
+}
+
+func buildAgentCustomRuleContext(rules []models.AuditRule) string {
+	if len(rules) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Apply these project custom LLM/hybrid audit rules in addition to the built-in checks. Return findings that match them with the most specific category, CWE and severity.\n")
+	limit := len(rules)
+	if limit > 30 {
+		limit = 30
+	}
+	for i := 0; i < limit; i++ {
+		rule := rules[i]
+		fmt.Fprintf(&b, "- %s [%s/%s]", firstNonEmpty(rule.Name, rule.ID), firstNonEmpty(rule.RuleType, "llm"), firstNonEmpty(rule.Severity, "medium"))
+		if strings.TrimSpace(rule.Category) != "" {
+			fmt.Fprintf(&b, " category=%s", strings.TrimSpace(rule.Category))
+		}
+		if strings.TrimSpace(rule.CWE) != "" {
+			fmt.Fprintf(&b, " cwe=%s", strings.TrimSpace(rule.CWE))
+		}
+		b.WriteString("\n")
+		if strings.TrimSpace(rule.Description) != "" {
+			fmt.Fprintf(&b, "  description: %s\n", strings.TrimSpace(rule.Description))
+		}
+		if strings.TrimSpace(rule.Pattern) != "" {
+			fmt.Fprintf(&b, "  detection guidance: %s\n", strings.TrimSpace(rule.Pattern))
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func agentPromptContextKey(category string) string {
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "recon", "agent_recon", "recon_agent":
+		return "prompt.recon"
+	case "scanner", "scan", "agent_scanner", "scanner_agent":
+		return "prompt.scanner"
+	case "analyzer", "analysis", "agent_analyzer", "analyzer_agent":
+		return "prompt.analyzer"
+	case "reporter", "report", "agent_reporter", "reporter_agent":
+		return "prompt.reporter"
+	default:
+		return ""
+	}
+}
+
+func agentTimeoutSeconds(requestTimeout, scannerBatches, reviewFindings, workerLimit int) int {
+	if requestTimeout <= 0 {
+		requestTimeout = 150
+	}
+	scannerBatches = max(0, scannerBatches)
+	reviewFindings = max(0, reviewFindings)
+	workerLimit = max(1, workerLimit)
+	analyzerWorkers := max(1, workerLimit/4)
+	scannerWorkers := max(1, workerLimit-analyzerWorkers)
+	scannerWaves := (scannerBatches + scannerWorkers - 1) / scannerWorkers
+	// Use one finding per Analyzer wave as the conservative bound. The real
+	// Analyzer may batch several compact findings, so this protects coverage
+	// without assuming a fixed cardinality that differs by model context size.
+	analyzerWaves := (reviewFindings + analyzerWorkers - 1) / analyzerWorkers
+	pipelineWaves := max(scannerWaves, analyzerWaves)
+	// Independent confirmation is capped at forty findings by the Agent and can
+	// use all task workers after source scanning has completed.
+	confirmationInputs := min(40, reviewFindings)
+	confirmationWaves := (confirmationInputs + workerLimit - 1) / workerLimit
+	// Ten waves cover recon/report/repair overhead. A two-times multiplier keeps
+	// bounded transient retries and adaptive split retries inside the aggregate
+	// deadline while each individual provider call retains its own hard timeout.
+	requestWaves := pipelineWaves + confirmationWaves + 10
+	seconds := requestTimeout * requestWaves * 2
+	if seconds < 30*60 {
+		return 30 * 60
+	}
+	return seconds
+}

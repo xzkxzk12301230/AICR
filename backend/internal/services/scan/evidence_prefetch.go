@@ -37,6 +37,9 @@ type evidencePrefetcher struct {
 	files    []string
 	resolver *repositoryEvidenceResolver
 	profile  ai.DefenseProfile
+	// summaries supplies callees whose parameters reach a sink or the return
+	// value (nil disables callee prefetch).
+	summaries *calleeSummarizer
 
 	callOnce  sync.Once
 	callSites map[string][]prefetchCallSite
@@ -190,6 +193,11 @@ func (p *evidencePrefetcher) referencesFor(ctx context.Context, f ai.FindingInpu
 	if primary.Name != "" && securityModelLanguage(f.FilePath) != "java" && securityModelLanguage(f.FilePath) != "php" {
 		add(p.callerReferences(primary)...)
 	}
+	// 2b. Callees whose parameters reach a sink or the return value, with a
+	// host-derived taint summary (computed once per function and scan).
+	if p.summaries != nil && primary.Code != "" {
+		add(p.summaries.calleeReferences(normalizeRelativePath(f.FilePath), primary)...)
+	}
 	// 3. Category-specific configuration through the existing resolver.
 	if p.resolver != nil {
 		var requests []ai.EvidenceRequest
@@ -333,10 +341,19 @@ func (p *evidencePrefetcher) defenseReferences(category string) []ai.RepositoryS
 	return refs
 }
 
+func (p *evidencePrefetcher) withCalleeSummaries(library *securityModelLibrary) *evidencePrefetcher {
+	p.summaries = newCalleeSummarizer(p.root, p.files, library)
+	return p
+}
+
 func (p *evidencePrefetcher) Stats() map[string]int {
 	p.stats.Lock()
 	defer p.stats.Unlock()
-	return map[string]int{"findings_enriched": p.stats.findings, "references_added": p.stats.references}
+	stats := map[string]int{"findings_enriched": p.stats.findings, "references_added": p.stats.references}
+	if p.summaries != nil {
+		stats["function_summaries"] = p.summaries.count()
+	}
+	return stats
 }
 
 // composeFindingEvidencePreparers runs preparers in order (index first).

@@ -289,10 +289,7 @@ func (a *OpenAIAdapter) ChatStream(ctx context.Context, messages []Message, onCh
 				}
 
 				var chunk struct {
-					Usage *struct {
-						PromptTokens     int `json:"prompt_tokens"`
-						CompletionTokens int `json:"completion_tokens"`
-					} `json:"usage"`
+					Usage   *completionUsage `json:"usage"`
 					Choices []struct {
 						Delta struct {
 							Content          string `json:"content"`
@@ -306,6 +303,7 @@ func (a *OpenAIAdapter) ChatStream(ctx context.Context, messages []Message, onCh
 				if chunk.Usage != nil {
 					promptTokens = max(promptTokens, chunk.Usage.PromptTokens)
 					completionTokens = max(completionTokens, chunk.Usage.CompletionTokens)
+					noteCachedInputTokens(ctx, chunk.Usage.cachedTokens())
 				}
 				if len(chunk.Choices) > 0 {
 					reasoningEstimate += EstimateTextTokens(chunk.Choices[0].Delta.ReasoningContent)
@@ -392,7 +390,7 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	reqBody := map[string]interface{}{
 		"model":      a.model,
 		"max_tokens": a.params.MaxTokens,
-		"system":     systemPrompt,
+		"system":     claudeSystemBlocks(systemPrompt),
 		"messages":   chatMessages,
 	}
 	if temperature := requestTemperature(ctx, a.params.Temperature); temperature != 0 {
@@ -425,8 +423,10 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		} `json:"content"`
 		StopReason string `json:"stop_reason"`
 		Usage      struct {
-			InputTokens  int `json:"input_tokens"`
-			OutputTokens int `json:"output_tokens"`
+			InputTokens              int `json:"input_tokens"`
+			OutputTokens             int `json:"output_tokens"`
+			CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+			CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
@@ -434,8 +434,11 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	}
 
 	if len(result.Content) > 0 {
+		// Anthropic input_tokens excludes cache reads and writes; meter the
+		// whole prompt and report the cached share separately.
+		noteCachedInputTokens(ctx, result.Usage.CacheReadInputTokens)
 		recordLLMTokenUsage(ctx, a.Name(), a.model, messages, result.Content[0].Text,
-			result.Usage.InputTokens, result.Usage.OutputTokens, false)
+			result.Usage.InputTokens+result.Usage.CacheCreationInputTokens+result.Usage.CacheReadInputTokens, result.Usage.OutputTokens, false)
 		if strings.EqualFold(strings.TrimSpace(result.StopReason), "max_tokens") {
 			markCompletionTruncated(ctx)
 		}
@@ -443,6 +446,21 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		return result.Content[0].Text, nil
 	}
 	return "", fmt.Errorf("empty response")
+}
+
+// claudeSystemBlocks marks a long, stable system prefix as cacheable. Below
+// roughly 1024 tokens Anthropic does not cache, so short prompts stay a plain
+// string. Request-specific notes follow the cache breakpoint.
+func claudeSystemBlocks(system string) interface{} {
+	stable, notes := splitCacheableSystem(strings.TrimSpace(system))
+	if EstimateTextTokens(stable) < 1100 {
+		return strings.TrimSpace(system)
+	}
+	blocks := []map[string]interface{}{{"type": "text", "text": stable, "cache_control": map[string]string{"type": "ephemeral"}}}
+	if notes != "" {
+		blocks = append(blocks, map[string]interface{}{"type": "text", "text": notes})
+	}
+	return blocks
 }
 
 func (a *ClaudeAdapter) ChatStream(ctx context.Context, messages []Message, onChunk func(string)) error {
@@ -907,9 +925,9 @@ func GetProviders() []ProviderInfo {
 	return []ProviderInfo{
 		{
 			Value: SECLLMProvider, Label: "公司内部 LLM（SEC）", DefaultModel: SECLLMDefaultModel,
-			BaseURL: SECLLMTestBaseURL, Models: []string{"DeepSeek-V3.1-Terminus", "Qwen/Qwen3-235B-A22B"},
+			BaseURL: secLLMTestEndpoint(), Models: []string{"DeepSeek-V3.1-Terminus", "Qwen/Qwen3-235B-A22B"},
 			HelpText:        "公司内部 SEC LLM 网关；默认测试环境，可切换生产或填写公司 HTTPS 代理地址。保留模型 ID 大小写。实际扫描保持模型默认思考行为；仅连接测试对 Qwen 关闭思考。支持在下方开启 SSE 流式响应。",
-			EndpointPresets: []ProviderEndpoint{{Label: "测试环境", BaseURL: SECLLMTestBaseURL}, {Label: "生产环境", BaseURL: SECLLMProductionBaseURL}},
+			EndpointPresets: []ProviderEndpoint{{Label: "测试环境", BaseURL: secLLMTestEndpoint()}, {Label: "生产环境", BaseURL: secLLMProductionEndpoint()}},
 		},
 		{
 			Value:        "openai",
