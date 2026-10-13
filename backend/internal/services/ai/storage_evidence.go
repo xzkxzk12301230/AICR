@@ -7,8 +7,7 @@ import (
 	"text/scanner"
 )
 
-const storageVerificationInstruction = `CLEARTEXT-STORAGE EVIDENCE CONTRACT:
-A field named password/secret, a comment saying plaintext, a VARCHAR column or @TableField/@Column annotation is not a storage operation and does not prove plaintext at rest. Identify the actual write and the exact sensitive value reaching it. Inspect the effective setter, encryption/hash transform, ORM cast/converter/type handler, and raw-write bypass on THAT write path. Public keys, labels and JDBC addresses without credentials are not secrets. Request persistence_mapping and the exact writer/caller when absent. For confirmation supply a sink/effect/commit node quoting the real write from supplied source with original path and line (no synthetic taint source required). Unknown write/transform is needs_review, not confirmed or rejected; an effective transform must be explained with concrete source evidence.`
+var storageVerificationInstruction = promptText("storage_verification.md")
 
 func findingClaimsCleartextStorage(f FindingInput) bool {
 	text := strings.ToLower(strings.Join([]string{f.CWE, f.Title, f.Category, f.VulnerabilityType}, " "))

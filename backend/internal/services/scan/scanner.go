@@ -89,6 +89,10 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 		"app_version":    firstNonEmpty(config.Config.AppVersion, "unknown"),
 		"scan_type":      task.ScanType,
 		"task_config":    cfg,
+		// Built-in prompt set; findings carry the same value in their metadata.
+		"prompt_version": ai.PromptSetVersion(),
+		// Active prompt templates that replace built-in stage prompts.
+		"custom_prompts": ai.CustomPromptFingerprint(loadAgentPromptContext(db)),
 		"project":        map[string]interface{}{"id": project.ID, "language": project.Language, "repo_type": project.RepoType, "repo_url": redactCredentials(project.RepoURL)},
 		"llm": map[string]interface{}{
 			"provider": llmRuntime.Provider, "model": llmRuntime.Model,
@@ -131,6 +135,12 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			"finding_remediation_policy":                         findingRemediationPolicy,
 			"function_source_policy":                             functionSourceArchiveVersion,
 			"framework_defense_policy":                           ai.FrameworkDefensePolicy,
+			"untrusted_source_policy":                            ai.UntrustedSourcePolicyVersion,
+			"secret_redaction_policy":                            ai.SecretRedactionPolicyVersion,
+			"rejection_integrity_policy":                         rejectionIntegrityPolicy,
+			"noop_sanitizer_policy":                              noopSanitizerPolicy,
+			"function_summary_policy":                            functionSummaryVersion,
+			"verdict_cache_contract":                             automatedVerdictContractVersion,
 		},
 	}
 	raw, err := json.Marshal(payload)

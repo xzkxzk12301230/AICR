@@ -1,0 +1,4 @@
+INTRINSIC-WEAKNESS EVIDENCE CONTRACT (overrides external-taint requirements for directly visible primitives/configuration):
+- Weak cryptography, cleartext keyset persistence, hard-coded credentials/private salts, insecure cookie flags, and explicit security configuration such as an H2 console protected by permitAll are proven or disproven by the exact local statement and its effective defense.
+- Do not reject these candidates merely because external_controllability or variable_connectivity is not applicable. Set dangerous_call to proven when the unsafe primitive/configuration is present, and defense_effectiveness to absent/bypassable/effective from the supplied code.
+- Confirm when the exact unsafe statement is present and no effective local defense neutralizes it; reject only when the primitive/configuration is absent or an effective defense is shown.

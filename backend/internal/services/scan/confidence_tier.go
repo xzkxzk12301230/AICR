@@ -1,11 +1,13 @@
 package scan
 
 import (
+	"encoding/json"
 	"log"
 	"strings"
 	"time"
 
 	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/ai"
 	"gorm.io/gorm"
 )
 
@@ -166,4 +168,21 @@ func BackfillConfidenceTiers(db *gorm.DB) {
 	if updated > 0 {
 		log.Printf("[ConfidenceTier] backfilled %d findings (%s)", updated, confidenceTierPolicy)
 	}
+}
+
+// stampFindingPromptVersion records which built-in prompt set produced the
+// finding, plus the task's custom prompt fingerprint when one was recorded.
+func stampFindingPromptVersion(finding models.Finding, task *models.ScanTask) models.Finding {
+	metadata := findingMetadataObject(finding.FindingMetadata)
+	metadata["prompt_version"] = ai.PromptSetVersion()
+	if task != nil {
+		var snapshot struct {
+			CustomPrompts string `json:"custom_prompts"`
+		}
+		if json.Unmarshal([]byte(task.SnapshotJSON), &snapshot) == nil && snapshot.CustomPrompts != "" {
+			metadata["custom_prompts"] = snapshot.CustomPrompts
+		}
+	}
+	finding.FindingMetadata = marshalFindingObject(metadata)
+	return finding
 }

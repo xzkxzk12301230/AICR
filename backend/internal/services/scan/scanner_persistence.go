@@ -111,6 +111,7 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 			finding.ProjectID = task.ProjectID
 		}
 		finding.ConfidenceTier = computeFindingConfidenceTier(finding)
+		finding = stampFindingPromptVersion(finding, task)
 		prepared = append(prepared, finding)
 	}
 	if invalidAICandidates > 0 {

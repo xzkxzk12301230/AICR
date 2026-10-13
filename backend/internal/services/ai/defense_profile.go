@@ -117,7 +117,7 @@ func DefenseProfileCategoriesForFinding(f FindingInput) []string {
 	return nil
 }
 
-const defenseProfileInstruction = `PROJECT DEFENSE PROFILE (deterministic facts with source locations): use these to look for the strongest applicable protection. A listed global defense applies to this finding only if its registration actually covers this route/output/statement; explain applicability or the gap. A disabled_defense or raw_interpolation fact is a signal to check, not proof of a vulnerability. A noop_sanitizer fact names a project function that returns its input unchanged (or a check that always returns true): calling it is never a defense.`
+var defenseProfileInstruction = promptText("defense_profile.md")
 
 func renderDefenseProfileContext(input AgentInput, findings []FindingInput) string {
 	profile, ok := ParseDefenseProfile(input.Context["defense_profile_json"])
