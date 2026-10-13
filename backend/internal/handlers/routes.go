@@ -323,7 +323,7 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		cicd.GET("/scan/:id", h.CICDGetScanStatus)        // 查询扫描状态
 		cicd.GET("/scan/:id/findings", h.CICDGetFindings) // 获取发现
 		cicd.GET("/scan/:id/sarif", h.CICDDownloadScanSARIF)
-		cicd.GET("/scan/:id/gate", h.CICDGetQualityGate) // 质量门禁
+		cicd.GET("/scan/:id/gate", h.CICDGetQualityGate)        // 质量门禁
 		cicd.POST("/scan/:id/callback", h.CICDRegisterCallback) // 注册回调
 	}
 
