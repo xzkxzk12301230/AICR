@@ -1580,6 +1580,11 @@ func (a *ScannerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOut
 	if len(input.BusinessChainJobs) > 0 {
 		return a.executeWithBusinessChains(ctx, input)
 	}
+	if !perspectivePassWrapped(ctx) {
+		if plan, ok := scannerPerspectivePlanFromInput(input); ok {
+			return a.executeWithPerspectives(ctx, input, plan)
+		}
+	}
 	if !scannerProgressWatchdogAttached(ctx) {
 		watchedCtx, watchedInput, stopWatchdog := attachScannerProgressWatchdog(ctx, input)
 		defer stopWatchdog()
@@ -1713,7 +1718,7 @@ function_code 返回包含问题的完整函数或方法。
 		})
 		prompt = appendAgentContextBlock(prompt, "Project custom LLM/hybrid audit rules:", customRules)
 		prompt = appendScannerAuditInfo(prompt, scopedInput)
-		specializedAudit := detectBatchSpecializedAuditInstructions(batch)
+		specializedAudit := scannerBatchSpecializedAudit(scopedInput, batch)
 		if specializedAudit != "" {
 			prompt = appendAgentContextBlock(prompt, "Batch specialized audit focus (本批次代码安全特征与专项审计重点):", specializedAudit)
 		}

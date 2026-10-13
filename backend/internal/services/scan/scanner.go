@@ -2612,6 +2612,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	if len(entrySlices) > 0 {
 		agentFiles = append(append([]string(nil), entrySlices...), agentFiles...)
 	}
+	if plan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode); plan != nil {
+		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(plan)
+		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis", len(plan.Inputs), perspectivePlanSummary(plan))
+	}
 	if entryReport.Entries > 0 {
 		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
 		if entryReport.SkippedBudget > 0 || entryReport.Unresolved > 0 {
