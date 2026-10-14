@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Card, Table, Tag, Button, Progress, Space, Modal, Input, Form, Select, InputNumber, message, Steps, Row, Col, Statistic, Timeline, Tabs, Empty, Dropdown } from 'antd'
-import { EyeOutlined, StopOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, FileSearchOutlined, ClockCircleOutlined, ThunderboltOutlined, HourglassOutlined, BugOutlined, ApartmentOutlined, InfoCircleOutlined, DownloadOutlined, ScanOutlined } from '@ant-design/icons'
+import { EyeOutlined, StopOutlined, PauseCircleOutlined, PlayCircleOutlined, ReloadOutlined, SearchOutlined, PlusOutlined, FileSearchOutlined, ClockCircleOutlined, ThunderboltOutlined, HourglassOutlined, BugOutlined, ApartmentOutlined, InfoCircleOutlined, DownloadOutlined, ScanOutlined } from '@ant-design/icons'
 import PageHeader from '@/components/PageHeader'
 import { LLMUsageCompact, TaskLLMUsage } from '@/components/LLMUsageSummary'
 import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
@@ -162,6 +162,7 @@ export default function Scans() {
     warning: { title: t('common.warning', '有警告'), description: t('scans.descWarning', '扫描已完成，但部分能力降级或执行失败'), percent: 100 },
     failed: { title: t('common.failed', '失败'), description: t('scans.descFailed', '扫描执行失败'), percent: 100 },
     cancelled: { title: t('common.cancelled', '已取消'), description: t('scans.descCancelled', '扫描任务已取消'), percent: 100 },
+    resume_queued: { title: t('scans.phaseResumeQueued', '等待继续'), description: t('scans.descResumeQueued', '已继续，等待从检查点恢复执行'), percent: 0 },
   }
 
   const scanTypeMap: any = {
@@ -178,6 +179,7 @@ export default function Scans() {
     failed: t('common.failed', '失败'),
     warning: t('common.warning', '警告'),
     cancelled: t('common.cancelled', '已取消'),
+    paused: t('common.paused', '已暂停'),
   }
 
   useEffect(() => {
@@ -303,6 +305,26 @@ export default function Scans() {
     }
   }
 
+  const handlePause = async (id: string) => {
+    try {
+      await scanAPI.pause(id)
+      message.success(t('scans.pauseSuccess', '扫描已暂停'))
+      loadScans()
+    } catch {
+      // The shared API interceptor reports the request error.
+    }
+  }
+
+  const handleResume = async (id: string) => {
+    try {
+      await scanAPI.resume(id)
+      message.success(t('scans.resumeSuccess', '扫描已继续，正在重新排队'))
+      loadScans()
+    } catch {
+      // The shared API interceptor reports the request error.
+    }
+  }
+
   const handleViewDetail = async (id: string) => {
     try {
       const res: any = await scanAPI.get(id)
@@ -398,6 +420,7 @@ export default function Scans() {
   const statusMap: any = {
     pending: { color: 'default', text: t('common.pending', '等待中') },
     running: { color: 'processing', text: t('common.running', '运行中') },
+    paused: { color: 'gold', text: t('common.paused', '已暂停') },
     completed: { color: 'success', text: t('common.completed', '已完成') },
     completed_with_warnings: { color: 'warning', text: t('scans.completedWithWarnings', '完成（有警告）') },
     failed: { color: 'error', text: t('common.failed', '失败') },
@@ -447,7 +470,7 @@ export default function Scans() {
   const progressStatus = (status: string): 'active' | 'exception' | 'success' | 'normal' => {
     if (status === 'failed') return 'exception'
     if (status === 'completed') return 'success'
-    if (status === 'completed_with_warnings') return 'normal'
+    if (status === 'completed_with_warnings' || status === 'paused') return 'normal'
     return 'active'
   }
 
@@ -676,7 +699,7 @@ export default function Scans() {
               title: t('common.progress', '进度'),
               key: 'progress',
               render: (_: any, r: any) => {
-                if (['pending', 'running'].includes(r.status)) {
+                if (['pending', 'running', 'paused'].includes(r.status)) {
                   const pct = scanOverallProgressPercent(r)
                   return (
                     <div className="w-40">
@@ -740,7 +763,13 @@ export default function Scans() {
                       {t('scans.exportReport', '导出报告')}
                     </Button>
                   </Dropdown>
-                  {r.status === 'running' && (
+                  {['pending', 'running'].includes(r.status) && (
+                    <Button size="small" icon={<PauseCircleOutlined />} onClick={() => handlePause(r.id)}>{t('scans.pause', '暂停')}</Button>
+                  )}
+                  {r.status === 'paused' && (
+                    <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => handleResume(r.id)}>{t('scans.resume', '继续')}</Button>
+                  )}
+                  {['running', 'paused'].includes(r.status) && (
                     <Button size="small" danger icon={<StopOutlined />} onClick={() => handleCancel(r.id)} />
                   )}
                 </Space>
@@ -900,7 +929,9 @@ export default function Scans() {
                   <p>
                     {detailModal.status === 'running'
                       ? llmProgressText(detailModal) || t('scans.runningHint', '扫描任务正在执行，进度与日志将自动更新')
-                      : t('scans.finishedHint', '扫描任务已结束，可查看完整执行记录与任务信息')}
+                      : detailModal.status === 'paused'
+                        ? t('scans.pausedHint', '扫描已暂停，已保存的检查点会保留；继续后将从检查点恢复执行')
+                        : t('scans.finishedHint', '扫描任务已结束，可查看完整执行记录与任务信息')}
                   </p>
                 </div>
                 <div className="scan-detail-percent">

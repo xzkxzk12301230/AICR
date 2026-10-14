@@ -14,6 +14,8 @@ import {
   FlagOutlined,
   FolderOpenOutlined,
   NotificationOutlined,
+  PauseCircleOutlined,
+  PlayCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
   RobotOutlined,
@@ -34,6 +36,7 @@ import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServe
 const statusColor: Record<string, string> = {
   pending: 'default',
   running: 'processing',
+  paused: 'gold',
   completed: 'success',
   completed_with_warnings: 'warning',
   failed: 'error',
@@ -67,6 +70,7 @@ const eventStatusColor: Record<string, string> = {
   failed: 'error',
   error: 'error',
   cancelled: 'warning',
+  paused: 'gold',
 }
 
 function verificationStatus(value?: string) {
@@ -276,6 +280,21 @@ export default function AgentTasks() {
     load()
   }
 
+  // The detail's status drives its live stream, so refresh an open detail too.
+  const pauseTask = async (id: string) => {
+    await agentTaskAPI.pause(id)
+    message.success(t('agentTasks.pauseSuccess', '任务已暂停'))
+    load()
+    if (detail?.id === id) viewDetail(id).catch(() => undefined)
+  }
+
+  const resumeTask = async (id: string) => {
+    await agentTaskAPI.resume(id)
+    message.success(t('agentTasks.resumeSuccess', '任务已继续，正在重新排队'))
+    load()
+    if (detail?.id === id) viewDetail(id).catch(() => undefined)
+  }
+
   const downloadReport = async (id: string, format: string) => {
     const blob: any = await agentTaskAPI.downloadReport(id, format)
     downloadBlob(blob, `agent-report-${id.slice(0, 8)}.${format === 'markdown' ? 'md' : format}`)
@@ -383,6 +402,7 @@ export default function AgentTasks() {
               options={[
                 { value: 'all', label: t('agentTasks.filterAllStatus', '全部状态') },
                 { value: 'running', label: t('common.running', '运行中') },
+                { value: 'paused', label: t('common.paused', '已暂停') },
                 { value: 'completed', label: t('common.completed', '已完成') },
                 { value: 'failed', label: t('common.failed', '失败') },
               ]}
@@ -434,6 +454,12 @@ export default function AgentTasks() {
                   <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(r.id, 'html')}>HTML</Button>
                   <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(r.id, 'pdf')}>PDF</Button>
                   {['pending', 'running'].includes(r.status) && (
+                    <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(r.id)} />
+                  )}
+                  {r.status === 'paused' && (
+                    <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(r.id)} />
+                  )}
+                  {['pending', 'running', 'paused'].includes(r.status) && (
                     <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(r.id)} />
                   )}
                 </Space>
@@ -492,7 +518,9 @@ export default function AgentTasks() {
                   <p>
                     {detail.status === 'running'
                       ? t('agentTasks.runningHint', 'Agent 正在分析代码，任务数据将自动更新')
-                      : t('agentTasks.finishedHint', '查看 Agent 的完整执行轨迹、发现与质量评估')}
+                      : detail.status === 'paused'
+                        ? t('agentTasks.pausedHint', '任务已暂停，已保存的检查点会保留；继续后将从检查点恢复执行')
+                        : t('agentTasks.finishedHint', '查看 Agent 的完整执行轨迹、发现与质量评估')}
                   </p>
                 </div>
                 <div className="agent-detail-hero-side">
@@ -500,6 +528,12 @@ export default function AgentTasks() {
                     <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(detail.id, 'html')}>HTML</Button>
                     <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(detail.id, 'pdf')}>PDF</Button>
                     {['pending', 'running'].includes(detail.status) && (
+                      <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(detail.id)}>{t('agentTasks.pause', '暂停')}</Button>
+                    )}
+                    {detail.status === 'paused' && (
+                      <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(detail.id)}>{t('agentTasks.resume', '继续')}</Button>
+                    )}
+                    {['pending', 'running', 'paused'].includes(detail.status) && (
                       <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(detail.id)}>{t('common.cancel', '取消')}</Button>
                     )}
                   </Space>

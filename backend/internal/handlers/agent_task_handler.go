@@ -139,12 +139,36 @@ func (h *Handler) CancelAgentTask(c *gin.Context) {
 		"completed_at": cancelledAt,
 	})
 	if result.RowsAffected == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "not_cancellable"})
-		return
+		cancelled, err := scan.CancelPaused(h.DB, task.ID)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "cancel_failed", "message": err.Error()})
+			return
+		}
+		if !cancelled {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "not_cancellable"})
+			return
+		}
+	} else {
+		scan.Cancel(task.ID)
 	}
-	scan.Cancel(task.ID)
 	go h.createScanCompletionNotification(task.ID)
 	c.JSON(http.StatusOK, gin.H{"message": "agent task cancelled"})
+}
+
+func (h *Handler) PauseAgentTask(c *gin.Context) {
+	task, ok := h.loadAgentTaskForAccess(c)
+	if !ok {
+		return
+	}
+	respondScanPause(c, h.DB, task.ID)
+}
+
+func (h *Handler) ResumeAgentTask(c *gin.Context) {
+	task, ok := h.loadAgentTaskForAccess(c)
+	if !ok {
+		return
+	}
+	respondScanResume(c, h.DB, task.ID)
 }
 
 func (h *Handler) GetAgentTaskFindings(c *gin.Context) {
@@ -752,6 +776,8 @@ func agentTaskStatusChinese(status string) string {
 		return "待处理"
 	case "running":
 		return "运行中"
+	case "paused":
+		return "已暂停"
 	case "completed":
 		return "已完成"
 	case "completed_with_warnings":

@@ -131,6 +131,8 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		authed.GET("/scans/:id", h.GetScan)
 		authed.GET("/scans/:id/stream", h.StreamScanLog) // SSE 流式日志
 		authed.POST("/scans/:id/cancel", canWrite, h.CancelScan)
+		authed.POST("/scans/:id/pause", canWrite, h.PauseScan)
+		authed.POST("/scans/:id/resume", canWrite, h.ResumeScan)
 		authed.GET("/scans/:id/findings", h.ListFindings)
 		authed.POST("/scans/:id/findings/manual", canWrite, h.CreateManualFinding)
 		authed.GET("/scans/:id/sarif", h.DownloadScanSARIF)
@@ -150,6 +152,8 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		authed.POST("/agent-tasks/reports/multi-repo", h.DownloadMultiRepoAgentReport)
 		authed.GET("/agent-tasks/:task_id", h.GetAgentTask)
 		authed.POST("/agent-tasks/:task_id/cancel", canWrite, h.CancelAgentTask)
+		authed.POST("/agent-tasks/:task_id/pause", canWrite, h.PauseAgentTask)
+		authed.POST("/agent-tasks/:task_id/resume", canWrite, h.ResumeAgentTask)
 		authed.GET("/agent-tasks/:task_id/logs", h.GetAgentTaskLogs)
 		authed.GET("/agent-tasks/:task_id/events", h.GetAgentTaskEvents)
 		authed.GET("/agent-tasks/:task_id/stream", h.StreamAgentTaskEvents)

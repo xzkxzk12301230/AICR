@@ -24,7 +24,7 @@ func recordAgentEvent(db *gorm.DB, taskID, eventType, agentID, agentName, phase,
 	if db == nil || strings.TrimSpace(taskID) == "" {
 		return
 	}
-	if !strings.EqualFold(status, "cancelled") && activeScanContext(taskID).Err() != nil {
+	if !strings.EqualFold(status, "cancelled") && !strings.EqualFold(status, "paused") && activeScanContext(taskID).Err() != nil {
 		return
 	}
 	var seq int64
@@ -50,7 +50,7 @@ func recordAgentEvent(db *gorm.DB, taskID, eventType, agentID, agentName, phase,
 		MetadataJSON: string(raw),
 	}).Error
 	if phase != "" {
-		db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", taskID, []string{"completed", "completed_with_warnings", "failed", "cancelled"}).Update("phase", phase)
+		db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", taskID, []string{"completed", "completed_with_warnings", "failed", "cancelled", "paused"}).Update("phase", phase)
 	}
 	events.PublishScanEvent(context.Background(), taskID, map[string]interface{}{
 		"scope":        "agent_event",

@@ -420,13 +420,14 @@ func (LLMConfig) TableName() string { return "llm_configs" }
 // ScanTask 扫描任务
 type ScanTask struct {
 	InterruptedRecoveries int        `gorm:"not null;default:0" json:"interrupted_recoveries"`
+	PausedExecutions      int        `gorm:"not null;default:0" json:"paused_executions"`
 	Attempts              int        `gorm:"default:0" json:"attempts"`
 	MaxAttempts           int        `gorm:"default:2" json:"max_attempts"`
 	QueuedAt              *time.Time `gorm:"index" json:"queued_at"`
 	Base
 	ProjectID            string            `gorm:"type:uuid;index;not null" json:"project_id"`
 	UserID               string            `gorm:"type:uuid;index;not null" json:"user_id"`
-	Status               string            `gorm:"size:40;default:pending;index" json:"status"` // pending, running, completed, completed_with_warnings, failed, cancelled
+	Status               string            `gorm:"size:40;default:pending;index" json:"status"` // pending, running, paused, completed, completed_with_warnings, failed, cancelled
 	ScanType             string            `gorm:"size:20;default:full" json:"scan_type"`       // full, quick, agent, incremental
 	Priority             int               `gorm:"default:0" json:"priority"`
 	TotalFiles           int               `json:"total_files"`

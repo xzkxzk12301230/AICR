@@ -13,6 +13,7 @@ const STATUS_PRESETS: Record<string, { dot: string; bg: string; text: string }> 
   failed:    { dot: '#dc2626', bg: 'rgba(220,38,38,0.09)',   text: '#dc2626' },
   error:     { dot: '#dc2626', bg: 'rgba(220,38,38,0.09)',   text: '#dc2626' },
   cancelled: { dot: '#94a3b8', bg: 'rgba(148,163,184,0.14)', text: '#64748b' },
+  paused:    { dot: '#d97706', bg: 'rgba(217,119,6,0.1)',    text: '#b45309' },
   default:   { dot: '#94a3b8', bg: 'rgba(148,163,184,0.14)', text: '#64748b' },
 }
 

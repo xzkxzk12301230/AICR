@@ -362,7 +362,7 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 	}
 	var completion *gorm.DB
 	completionErr := retryScanDatabaseOperation(activeScanContext(task.ID), task.ID, "complete_scan_task", func() error {
-		completion = db.Model(&models.ScanTask{}).Where("id = ? AND status <> ?", task.ID, "cancelled").Updates(map[string]interface{}{
+		completion = db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Updates(map[string]interface{}{
 			"status":       finalStatus,
 			"phase":        finalPhase,
 			"completed_at": completedAt,
@@ -421,7 +421,7 @@ func completeScan(db *gorm.DB, task *models.ScanTask, project *models.Project) {
 	}
 	var completion *gorm.DB
 	completionErr := retryScanDatabaseOperation(activeScanContext(task.ID), task.ID, "complete_resumed_scan_task", func() error {
-		completion = db.Model(&models.ScanTask{}).Where("id = ? AND status <> ?", task.ID, "cancelled").Updates(map[string]interface{}{
+		completion = db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Updates(map[string]interface{}{
 			"status": finalStatus, "phase": finalPhase, "completed_at": completedAt,
 		})
 		return completion.Error

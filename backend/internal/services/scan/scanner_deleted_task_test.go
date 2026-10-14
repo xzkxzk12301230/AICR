@@ -36,6 +36,7 @@ func TestScanCancellationTreatsDeletedTaskAsCancelled(t *testing.T) {
 	}{
 		{name: "deleted", want: true},
 		{name: "cancelled", status: "cancelled", want: true},
+		{name: "paused", status: "paused", want: true},
 		{name: "running", status: "running"},
 		{name: "pending", status: "pending"},
 		{name: "database unavailable", err: errors.New("connection reset")},
@@ -122,12 +123,16 @@ func TestCancelledActiveScanDoesNotDependOnDatabase(t *testing.T) {
 func TestMarkDeletedTaskCancelledDoesNotRecreateChildrenOrCleanSources(t *testing.T) {
 	db, mock := deletedTaskTestDB(t)
 	db.Callback().Query().Before("gorm:query").Register("test:no_deleted_parent_queries", func(tx *gorm.DB) {
-		t.Error("deleted task attempted to query sources or child events")
+		// Reading the parent's own status (paused or gone) is allowed.
+		if tx.Statement.Table != "scan_tasks" {
+			t.Error("deleted task attempted to query sources or child events")
+		}
 	})
 	db.Callback().Create().Before("gorm:create").Register("test:no_deleted_parent_inserts", func(tx *gorm.DB) {
 		t.Error("deleted task attempted to recreate a child record")
 	})
 	mock.ExpectExec(`UPDATE "scan_tasks" SET`).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(`SELECT "status" FROM "scan_tasks"`).WillReturnRows(sqlmock.NewRows([]string{"status"}))
 	task := &models.ScanTask{Base: models.Base{ID: "already-deleted"}, ProjectID: "keep-source", ScanType: "agent"}
 	markScanCancelled(db, task)
 	if task.Status != "cancelled" || task.CompletedAt == nil {
