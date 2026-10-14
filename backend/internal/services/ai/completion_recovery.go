@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v5-stage-learned-start-10pct"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v6-runaway-resample"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -23,6 +23,7 @@ const (
 
 type completionRecoveryState struct {
 	highest int
+	runaway bool // the unit's last reply ran out at the highest budget it could get
 	updated time.Time
 }
 
@@ -78,24 +79,43 @@ func completionRecoveryScope(ctx context.Context, adapter LLMAdapter, budget Pro
 	return fmt.Sprintf("%x", sha256.Sum256(scopeRaw))
 }
 
-func rememberedCompletionRecovery(scope string) int {
+func rememberedCompletionState(scope string) completionRecoveryState {
 	if scope == "" {
-		return 0
+		return completionRecoveryState{}
 	}
 	completionRecoveryStates.Lock()
 	defer completionRecoveryStates.Unlock()
 	state, ok := completionRecoveryStates.entries[scope]
 	if !ok {
-		return 0
+		return completionRecoveryState{}
 	}
 	if time.Since(state.updated) > completionRecoveryStateTTL {
 		delete(completionRecoveryStates.entries, scope)
-		return 0
+		return completionRecoveryState{}
 	}
-	return state.highest
+	return state
+}
+
+func rememberedCompletionRecovery(scope string) int {
+	return rememberedCompletionState(scope).highest
 }
 
 func rememberCompletionRecovery(scope string, output int) {
+	updateCompletionRecovery(scope, func(state *completionRecoveryState) {
+		state.highest = max(state.highest, output)
+	})
+}
+
+func rememberCompletionRunaway(scope string, runaway bool) {
+	if !runaway && !rememberedCompletionState(scope).runaway {
+		return // nothing to clear; do not create state for ordinary replies
+	}
+	updateCompletionRecovery(scope, func(state *completionRecoveryState) {
+		state.runaway = runaway
+	})
+}
+
+func updateCompletionRecovery(scope string, update func(*completionRecoveryState)) {
 	if scope == "" {
 		return
 	}
@@ -108,7 +128,7 @@ func rememberCompletionRecovery(scope string, output int) {
 		}
 	}
 	state := completionRecoveryStates.entries[scope]
-	state.highest = max(state.highest, output)
+	update(&state)
 	state.updated = now
 	completionRecoveryStates.entries[scope] = state
 	if len(completionRecoveryStates.entries) > completionRecoveryStateLimit {
@@ -163,10 +183,14 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=stage_budget_learned output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, learned)
 		output = learned
 	}
-	highest := rememberedCompletionRecovery(scope)
-	if inherited := min(highest, ceiling); inherited > output {
+	remembered := rememberedCompletionState(scope)
+	if inherited := min(remembered.highest, ceiling); inherited > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=budget_inherited output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, inherited)
 		output = inherited
+	}
+	if _, overridden := requestTemperatureOverride(ctx); remembered.runaway && !overridden {
+		ctx = withRunawayResample(ctx)
+		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=runaway_resample output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
 	}
 	var prior string
 	for attempt := 0; ; attempt++ {
@@ -196,6 +220,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			// Remember an accepted numeric budget, never a model failure or verdict.
 			// Later calls still contact the provider so a recovered gateway can answer.
 			rememberCompletionRecovery(scope, output)
+		}
+		if err == nil {
+			// Only a reply that cannot get a larger budget marks the unit; the
+			// next call of the unit (its repair) then samples a new trajectory.
+			rememberCompletionRunaway(scope, truncated && output >= ceiling)
 		}
 		if attempt > 0 && completionLimitRejected(err) {
 			// Provider output ceilings differ from context limits. Fall back to
