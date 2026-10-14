@@ -81,7 +81,7 @@ func (a *llmReplayAdapter) PromptBudget() PromptBudget { return AdapterPromptBud
 
 func (a *llmReplayAdapter) key(ctx context.Context, messages []Message) string {
 	namespace := fmt.Sprintf("%s:output=%d:verification_json=%t:temperature=%s", a.namespace,
-		requestCompletionTokens(ctx, a.PromptBudget().MaxOutput), verificationJSONRequested(ctx), requestTemperatureKey(ctx))
+		requestCompletionTokens(ctx, a.PromptBudget().MaxOutput), verificationJSONRequested(ctx), requestDecodingKey(ctx))
 	return deterministicResponseKey(namespace, messages)
 }
 

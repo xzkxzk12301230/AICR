@@ -408,7 +408,7 @@ export const llmAPI = {
   getProviders: () => api.get('/llm/providers'),
   getProviderInfo: (provider: string) => api.get(`/llm/providers/${provider}`),
   testConnection: (data: { provider: string; model: string; base_url: string; api_key: string; scope?: string; stream?: boolean; mode?: 'quick' | 'scan'; timeout?: number; context_window?: number }) =>
-    api.post('/llm/test-connection', data, { timeout: data.mode === 'scan' ? 630000 : 45000 }),
+    api.post('/llm/test-connection', data, { timeout: data.mode === 'scan' ? 930000 : 45000 }),
   testEmbedding: (data: { embedding_model?: string; embedding_base_url?: string; embedding_api_key?: string; scope?: string }) =>
     api.post('/llm/test-embedding', data, { timeout: 45000 }),
   getConfig: () => api.get('/llm/config'),

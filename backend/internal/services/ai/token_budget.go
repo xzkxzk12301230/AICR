@@ -181,7 +181,8 @@ type promptBudgetProvider interface {
 type completionObservationContextKey struct{}
 
 type completionObservation struct {
-	truncated bool
+	truncated      bool
+	reasoningChars int // thinking text the provider returned for this request
 }
 
 func observeCompletion(ctx context.Context) (context.Context, *completionObservation) {
@@ -195,6 +196,15 @@ func markCompletionTruncated(ctx context.Context) {
 	}
 	if observation, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && observation != nil {
 		observation.truncated = true
+	}
+}
+
+func markCompletionReasoning(ctx context.Context, chars int) {
+	if ctx == nil || chars <= 0 {
+		return
+	}
+	if observation, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && observation != nil {
+		observation.reasoningChars += chars
 	}
 }
 

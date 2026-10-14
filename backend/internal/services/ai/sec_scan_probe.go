@@ -8,6 +8,11 @@ import (
 	"time"
 )
 
+// MaxLLMRequestTimeoutSeconds bounds one LLM request. 900 s lets a reasoning
+// model deliver a 64K-token reply at the slowest observed rate (see
+// completionTimeoutCeiling); the settings form uses the same limit.
+const MaxLLMRequestTimeoutSeconds = 900
+
 // Scan probe deliberately retains the model's default thinking behavior and
 // scan output budget. Only synthetic code is sent; no repository is uploaded.
 func TestSECScanConnection(ctx context.Context, base, key, model string, stream bool, timeout, contextWindow int) TestConnectionResult {
@@ -18,8 +23,8 @@ func TestSECScanConnection(ctx context.Context, base, key, model string, stream 
 	if timeout < 30 {
 		timeout = 150
 	}
-	if timeout > 600 {
-		timeout = 600
+	if timeout > MaxLLMRequestTimeoutSeconds {
+		timeout = MaxLLMRequestTimeoutSeconds
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
