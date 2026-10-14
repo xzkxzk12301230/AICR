@@ -58,12 +58,54 @@ java `MD5.java:34`（口令哈希强度不足，CWE-916）：
 
 `scan/finding_remediation.go` 对每个发现固定限时 5 分钟，这是按原来 150 秒请求超时设定的。本轮 idurar 有两个修复在最后一次请求进行 93 秒和 100 秒时被截断。现在改为“请求超时 + 5 分钟”：900 秒对应 20 分钟。
 
-## 未修改
+## 问题 5：检索只能找声明，回答不了“谁在用它”
 
-- 业务链：未知检查 44 项、没有新增源码 6 个、轮次上限 3 个、契约未通过 2 个、截断 1 个。“没有新增源码”中有 3 个是在问“谁调用了 X”：
-  - `increaseBySettingKey` 的调用方；
-  - `OrderForm` 的调用方；
-  - 前端 `@/request` 别名导入。
+idurar 有 4 处补证或业务链停在“没有新增源码”，问的都是某个声明在哪里被使用：
+- `increaseBySettingKey callers / caller argument binding`；
+- `OrderForm 的调用方（渲染该表单并提交到后端订单接口的模块）`；
+- `LocalSingleStorage` 被反复请求，请求的文件里都没有它；
+- `helpers.image()` 的实际调用点。
 
-  idurar 补证 `LocalSingleStorage.js` 也是在问“哪个模块 require 了它”。目前只有 JavaScript 的 import 图在少数情形下提供调用方源码，可考虑加入通用的“符号引用位置”检索。
-- idurar 补证另有：请求额度不足 1 个（`helpers.js` 的模板分页），轮次上限 1 个；`forgetPassword.js` 和 `update.js` 两个候选缺少业务链节点或全局控制证据。
+检索器只能按路径和符号名定位声明，每一轮都只能返回已经提供过的声明文件。
+
+修复（`scan/repository_symbol_references.go`）：
+- 请求的符号描述中出现 callers、usages、mounted、调用方、调用点、引用位置、挂载等字样时，取出其中的标识符，在全部扫描源码中逐字检索它在声明文件之外的引用，返回每处引用前后各 12 行的源码；纯注释行不计。
+- 一次检索没有任何新源码时，对请求中声明过的标识符做同样的检索。
+- 找到引用时，反馈列出引用位置；找不到时明确告知“除声明文件外，没有任何文件引用 X”，并说明动态调用、字符串拼接或框架反射引用无法排除。
+- 出现超过 40 处的名称（如 `request`）视为过于通用，不逐一提供，只提示模型指明具体调用。
+
+## 问题 6：前端 `@/` 别名导入无法解析
+
+JS 导入解析此前只支持相对路径和 package.json 的 `_moduleAliases`（idurar 后端用的就是这种）。idurar 前端的导入全部写成 `@/...`，别名声明在 `vite.config.js` 和 `jsconfig.json` 中，因此导入图里没有任何前端之间的连接。`redux/adavancedCrud/actions.js` 对 `request` 的调用由此一直无法解析。
+
+修复（`scan/repository_evidence_javascript.go`）：在最近的 package 目录中读取已声明的别名：
+- jsconfig/tsconfig 中的 `compilerOptions.paths`（含 `baseUrl`）；
+- Vite 的 `resolve.alias` 中写成 `path.resolve(__dirname, dir)` 或 `fileURLToPath(new URL(dir, import.meta.url))` 的条目。
+
+不按文件名推测；`@ant-design/icons` 这类作用域包不会被 `@` 别名误解析。
+
+## 问题 7：缺失文件只说“可能不存在或被排除”
+
+idurar 上传的 367 个文件全部扫描，`quoteController`、`paymentModeController` 并不在上传内容中，但反馈仍写“可能不存在或被排除”，3 条业务链因此反复请求。
+
+修复：对扫描范围外的路径检查上传目录，并据实说明：
+- 磁盘上不存在：明确告知上传源码中不存在该文件；
+- 存在但被扫描筛选排除：明确告知被排除；
+- 无法检查时保持原文。
+
+## 问题 8：两类发现被套用了不适用的合同
+
+- `forgetPassword.js:46`（CWE-330，shortid 生成重置令牌）来自业务逻辑扫描器，最终证据门禁要求业务入口/对象/敏感操作链。门禁本来已经排除 CWE-338，现在一并排除同类的 CWE-330 与 CWE-331（`scan/scanner_taint_evidence.go`）。
+- `setup.js:21`（未导入 Joi，必然抛出 ReferenceError）的 dimension 为 bug，确认阶段却按污点漏洞要求证明外部可控性和 source/sink。现在 bug、performance、maintainability、style 维度的发现按算法类处理，盲审保留 dimension 字段（`ai/agent_finding_identity.go`、`ai/blind_confirmation.go`）。
+
+## 问题 9：模板分页耗尽补证额度
+
+`helpers.js` 的候选为了查看 `Invoice.pug` 与 `Payment.pug`，每轮每个文件只能拿到 240 行（4 页 × 60 行），补证额度在翻页中耗尽。本轮提示词 p90 只有 58K token，上下文为 390K，因此每个文件每轮最多返回的页数改为 8 页（480 行），见 `scan/repository_evidence_pages.go`。
+
+检索策略版本改为 `...-symbol-references-declared-aliases-upload-state-20261014`。
+
+## 仍未修改
+
+- **业务链未知检查（44 项）：** 大部分是租户隔离、幂等、事务等检查。idurar 本身没有租户字段，模型因为看不到对应的模型定义而保留为未知。问题 5–7 能补上一部分源码；其余属于审计结论的取舍，不宜由主机代为判定。
+- **业务链轮次上限（3 个）、契约未通过（2 个）、截断（1 个）：** 都属于模型输出行为，现有的重试与采样机制已覆盖。
+- **`update.js`（CWE-841 状态流转）：** 缺少全局控制与反例检查，属于逻辑漏洞的证据要求，保持不变。

@@ -20,7 +20,7 @@ func blindConfirmationFinding(f FindingInput) FindingInput {
 	identity := firstNonEmpty(LocalizedCWEIdentity(f.CWE, "zh-CN"), f.VulnerabilityType, f.Category, f.Title)
 	return FindingInput{
 		CandidateID: f.CandidateID, FilePath: f.FilePath, LineNumber: f.LineNumber, EndLine: f.EndLine,
-		Category: identity, VulnerabilityType: identity, Title: identity, CWE: f.CWE, CVE: f.CVE,
+		Category: identity, VulnerabilityType: identity, Title: identity, CWE: f.CWE, CVE: f.CVE, Dimension: f.Dimension,
 		FunctionName: f.FunctionName, ClassName: f.ClassName,
 		RepositoryEvidence: f.RepositoryEvidence,
 	}

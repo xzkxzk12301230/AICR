@@ -68,7 +68,23 @@ func evidenceSymbolMatches(symbol string, m *semanticMethod) bool {
 }
 func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingInput, requests []ai.EvidenceRequest) ai.EvidenceLookupResult {
 	result := ai.EvidenceLookupResult{Complete: true}
-	requests, symbolMissing, symbolFeedback := r.normalizeEvidenceRequestSymbols(requests)
+	// "Who calls/mounts X" is answered by a literal reference search, not by
+	// resolving a declaration (see repository_symbol_references.go).
+	var referenceContext []ai.RepositorySourceReference
+	var declarationRequests []ai.EvidenceRequest
+	for _, q := range requests {
+		if symbolReferenceRequested(q) {
+			if name := r.referenceIdentifier(q); name != "" {
+				refs, feedback := r.symbolReferenceEvidence(ctx, name, q.FilePath)
+				referenceContext = append(referenceContext, refs...)
+				result.Feedback = appendUniqueString(result.Feedback, feedback)
+				continue
+			}
+		}
+		declarationRequests = append(declarationRequests, q)
+	}
+	identifierRequests := append([]ai.EvidenceRequest(nil), declarationRequests...)
+	requests, symbolMissing, symbolFeedback := r.normalizeEvidenceRequestSymbols(declarationRequests)
 	result.Missing, result.Feedback = append(result.Missing, symbolMissing...), append(result.Feedback, symbolFeedback...)
 	if len(symbolMissing) > 0 {
 		result.Complete = false
@@ -350,7 +366,14 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			if _, ok := r.allowed[path]; !ok {
 				result.Complete = false
 				result.Missing = appendUniqueString(result.Missing, "outside_scan_selection:"+path)
-				result.Feedback = appendUniqueString(result.Feedback, "所请求路径未在扫描清单中找到（可能不存在或被排除，不能据此判断安全）："+path+"。请使用真实声明或模块配置补证，不要继续猜测文件名。")
+				switch r.uploadedPathState(path) {
+				case "absent":
+					result.Feedback = appendUniqueString(result.Feedback, "上传的源码中不存在该文件（已检查上传目录，并非被扫描范围排除）："+path+"。请改用已提供源码中的真实声明或下面列出的真实文件；若所需模块确实不在仓库中，请据此说明，不要继续请求或猜测该路径。文件缺失本身不证明安全或漏洞。")
+				case "excluded":
+					result.Feedback = appendUniqueString(result.Feedback, "该文件存在于上传源码中，但不在本次扫描范围内（被扫描筛选排除）："+path+"。其内容无法提供，依赖它的事实请保留为未知并说明。")
+				default:
+					result.Feedback = appendUniqueString(result.Feedback, "所请求路径未在扫描清单中找到（可能不存在或被排除，不能据此判断安全）："+path+"。请使用真实声明或模块配置补证，不要继续猜测文件名。")
+				}
 				if r.sourceTreeAbsent(path) {
 					// Rerunning cannot retrieve source the upload does not contain.
 					result.Missing = appendUniqueString(result.Missing, "source_not_in_scan:"+path)
@@ -598,6 +621,33 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 	}
 	for _, ref := range callerContext {
 		addEvidence(ref)
+	}
+	for _, ref := range referenceContext {
+		addEvidence(ref)
+	}
+	if len(result.References) == 0 {
+		// Nothing new: the requested declarations were already delivered. A
+		// model that keeps asking for a declared name is usually looking for
+		// where it is used; say where, or that nothing else uses it.
+		searched := map[string]bool{}
+		for _, q := range identifierRequests {
+			name := strings.TrimSuffix(strings.TrimSpace(q.Symbol), "()")
+			if !evidenceIdentifierSymbol(name) || len(name) < 3 || searched[name] || ctx.Err() != nil {
+				continue
+			}
+			searched[name] = true
+			if _, declared := r.symbolDeclaration(name, normalizeRelativePath(q.FilePath)); !declared {
+				continue
+			}
+			refs, feedback := r.symbolReferenceEvidence(ctx, name, q.FilePath)
+			if refs == nil && strings.Contains(feedback, "过于通用") {
+				continue
+			}
+			for _, ref := range refs {
+				addEvidence(ref)
+			}
+			result.Feedback = appendUniqueString(result.Feedback, feedback)
+		}
 	}
 	return result
 }

@@ -1,11 +1,44 @@
 package scan
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
 )
+
+// uploadedPathState tells a path the scan did not select apart: "absent" when
+// the uploaded tree has no such file, "excluded" when it exists but the scan's
+// file selection left it out, "" when it cannot be checked. On 2026-10-14 the
+// idurar upload (every one of its 367 files scanned) had no quoteController
+// or paymentModeController, yet the feedback only said the path "may not
+// exist or may be excluded", and three business-chain audits kept asking.
+func (r *repositoryEvidenceResolver) uploadedPathState(requested string) string {
+	requested = normalizeRelativePath(requested)
+	if r.root == "" || requested == "" || requested == "." || strings.Contains(requested, "..") || path.IsAbs(requested) || strings.Contains(requested, ":") {
+		return ""
+	}
+	root, err := filepath.EvalSymlinks(r.root)
+	if err != nil {
+		return ""
+	}
+	target := filepath.Join(root, filepath.FromSlash(requested))
+	if rel, err := filepath.Rel(root, target); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	info, err := os.Lstat(target)
+	switch {
+	case err == nil && info.Mode().IsRegular():
+		return "excluded"
+	case errors.Is(err, fs.ErrNotExist):
+		return "absent"
+	}
+	return ""
+}
 
 // nearestSelectedPaths lists real selected files whose path tokens match a
 // guessed (non-existent) request path or its symbol. It is navigation feedback

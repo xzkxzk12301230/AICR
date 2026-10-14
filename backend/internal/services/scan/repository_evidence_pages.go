@@ -40,7 +40,11 @@ func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceRefere
 			}
 			continue
 		}
-		if len(pages) >= 4 {
+		// Eight 60-line pages (480 lines) per reference and lookup. With four,
+		// the 2026-10-14 idurar helpers.js candidate spent its whole evidence
+		// request budget paging Invoice.pug and Payment.pug 240 lines at a time;
+		// prompts there stayed far below the 390K context (p90 58K tokens).
+		if len(pages) >= 8 {
 			complete = false
 			continue
 		}

@@ -70,3 +70,16 @@ func TestWeakPasswordHashIsIntrinsicInBlindReview(t *testing.T) {
 		}
 	}
 }
+
+// 2026-10-14 idurar setup.js:21: a missing Joi import (a guaranteed
+// ReferenceError, dimension "bug") was held to the taint contract.
+func TestQualityDefectsAreIntrinsicInBlindReview(t *testing.T) {
+	bug := FindingInput{Dimension: "bug", Title: "未导入 Joi 导致运行时 ReferenceError", Category: "敏感信息泄露", VulnerabilityType: "未导入 Joi 导致运行时 ReferenceError", FilePath: "setup.js", LineNumber: 21}
+	if blind := blindConfirmationFinding(bug); !findingUsesIntrinsicEvidence(blind) || confirmationCategory(blind) != "intrinsic" {
+		t.Fatalf("a quality defect lost its intrinsic contract in blind review: %q", confirmationCategory(blind))
+	}
+	sql := FindingInput{Dimension: "security", Title: "SQL 注入", CWE: "CWE-89", FilePath: "Dao.java", LineNumber: 11}
+	if findingUsesIntrinsicEvidence(blindConfirmationFinding(sql)) {
+		t.Fatal("a security taint finding became intrinsic")
+	}
+}

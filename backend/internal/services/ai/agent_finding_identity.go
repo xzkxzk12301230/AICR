@@ -52,6 +52,14 @@ func findingUsesLogicEvidence(finding FindingInput) bool {
 }
 
 func findingUsesIntrinsicEvidence(finding FindingInput) bool {
+	switch strings.ToLower(strings.TrimSpace(finding.Dimension)) {
+	case "bug", "performance", "maintainability", "style":
+		// A reliability or quality defect is established by the code itself;
+		// attacker control is not part of what it claims. On 2026-10-14 a
+		// missing Joi import (a guaranteed ReferenceError) was held to the
+		// taint contract and could not be confirmed.
+		return true
+	}
 	text := strings.ToLower(strings.Join([]string{
 		finding.CWE, finding.Title, finding.Category, finding.VulnerabilityType,
 	}, " "))
