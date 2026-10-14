@@ -439,6 +439,7 @@ export default function Dashboard() {
                 const map: any = {
                   pending: t('dashboard.status.pending'),
                   running: t('dashboard.status.running'),
+                  paused: t('dashboard.status.paused'),
                   completed: t('dashboard.status.completed'),
                   completed_with_warnings: t('scans.completedWithWarnings', '完成（有警告）'),
                   failed: t('dashboard.status.failed'),

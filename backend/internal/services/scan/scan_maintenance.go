@@ -263,7 +263,7 @@ func AcquireAnalysisClearBarrier(ctx context.Context, db *gorm.DB) (func(), erro
 		return nil, err
 	}
 	if err := db.WithContext(ctx).Model(&models.ScanTask{}).
-		Where("status IN ?", []string{"pending", "running", "queued"}).
+		Where("status IN ?", []string{"pending", "running", "queued", "paused"}).
 		Updates(map[string]interface{}{"status": "cancelled", "phase": "cancelled", "completed_at": time.Now()}).Error; err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("%w: %w", ErrAnalysisDrainTimeout, ctx.Err())

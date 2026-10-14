@@ -3,6 +3,7 @@ package handlers
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"log"
@@ -350,13 +351,21 @@ func (h *Handler) CancelScan(c *gin.Context) {
 		return
 	}
 	if result.RowsAffected == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "not_cancellable", "message": "当前扫描状态不可取消"})
-		return
+		cancelled, err := scan.CancelPaused(h.DB, id)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "cancel_failed", "message": err.Error()})
+			return
+		}
+		if !cancelled {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "not_cancellable", "message": "当前扫描状态不可取消"})
+			return
+		}
+	} else {
+		// Persist cancellation before waking in-flight LLM or sandbox requests.
+		// Otherwise the scan goroutine can enter expensive finalization while the
+		// database still briefly reports the task as running.
+		scan.Cancel(id)
 	}
-	// Persist cancellation before waking in-flight LLM or sandbox requests.
-	// Otherwise the scan goroutine can enter expensive finalization while the
-	// database still briefly reports the task as running.
-	scan.Cancel(id)
 	events.PublishScanEvent(c.Request.Context(), id, map[string]interface{}{
 		"event":   "cancel_requested",
 		"status":  "cancelled",
@@ -365,6 +374,69 @@ func (h *Handler) CancelScan(c *gin.Context) {
 	})
 	go h.createScanCompletionNotification(id)
 	c.JSON(http.StatusOK, gin.H{"message": "扫描已取消"})
+}
+
+// PauseScan 暂停扫描：中断当前执行，保留检查点
+func (h *Handler) PauseScan(c *gin.Context) {
+	id := c.Param("id")
+	var task models.ScanTask
+	if err := h.DB.Preload("Project").First(&task, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if !h.canAccessProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	respondScanPause(c, h.DB, id)
+}
+
+// ResumeScan 继续已暂停的扫描：重新排队并从检查点恢复
+func (h *Handler) ResumeScan(c *gin.Context) {
+	id := c.Param("id")
+	var task models.ScanTask
+	if err := h.DB.Preload("Project").First(&task, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if !h.canAccessProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	respondScanResume(c, h.DB, id)
+}
+
+// Shared by the scan center and agent task endpoints.
+func respondScanPause(c *gin.Context, db *gorm.DB, id string) {
+	paused, err := scan.Pause(db, id)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "pause_failed", "message": err.Error()})
+		return
+	}
+	if !paused {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "not_pausable", "message": "只有等待中或运行中的扫描可以暂停"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "扫描已暂停"})
+}
+
+func respondScanResume(c *gin.Context, db *gorm.DB, id string) {
+	err := scan.Resume(db, id)
+	if err == nil {
+		c.JSON(http.StatusOK, gin.H{"message": "扫描已继续，正在重新排队"})
+		return
+	}
+	if respondScanSubmissionPaused(c, err) {
+		return
+	}
+	switch {
+	case errors.Is(err, scan.ErrScanNotPaused):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "not_paused", "message": "只有已暂停的扫描可以继续"})
+	case errors.Is(err, scan.ErrScanStillStopping):
+		c.JSON(http.StatusConflict, gin.H{"error": "pause_in_progress", "message": "扫描仍在停止当前步骤，请稍后再继续"})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "resume_failed", "message": err.Error()})
+	}
 }
 
 // ListFindings 获取扫描发现列表

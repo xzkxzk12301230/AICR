@@ -1,5 +1,6 @@
 const PHASE_PROGRESS: Record<string, number> = {
   queued: 0,
+  resume_queued: 0,
   planning: 5,
   source: 14,
   indexing: 28,
@@ -319,6 +320,6 @@ export function scanOverallProgress(task: any): number {
 export function scanProgressStatus(status?: string): ScanProgressStatus {
   if (status === 'failed') return 'exception'
   if (status === 'completed') return 'success'
-  if (status === 'completed_with_warnings' || status === 'cancelled') return 'normal'
+  if (status === 'completed_with_warnings' || status === 'cancelled' || status === 'paused') return 'normal'
   return 'active'
 }

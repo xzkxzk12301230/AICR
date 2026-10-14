@@ -280,7 +280,7 @@
     },
     "recentScans": { "title": "最近扫描", "project": "项目", "scanType": "扫描类型", "status": "状态", "findings": "漏洞", "severity": "严重程度", "progress": "进度", "createdAt": "创建时间" },
     "scanTypes": { "full": "全量扫描", "quick": "快速扫描", "agent": "Agent 扫描", "incremental": "增量扫描" },
-    "status": { "pending": "等待中", "running": "运行中", "completed": "已完成", "failed": "已失败", "cancelled": "已取消" }
+    "status": { "pending": "等待中", "running": "运行中", "paused": "已暂停", "completed": "已完成", "failed": "已失败", "cancelled": "已取消" }
   },
   "llmUsage": {
     "taskColumn": "LLM 用量",
@@ -296,6 +296,17 @@
   "scans": {
     "manageFindings": "漏洞处理",
     "exportReport": "导出报告"
+  },
+  "agentTasks": {
+    "status": {
+      "pending": "等待中",
+      "running": "运行中",
+      "paused": "已暂停",
+      "completed": "已完成",
+      "completed_with_warnings": "完成（有警告）",
+      "failed": "失败",
+      "cancelled": "已取消"
+    }
   },
   "findings": {
     "copy": {

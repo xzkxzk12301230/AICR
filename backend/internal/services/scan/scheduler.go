@@ -30,8 +30,9 @@ const orphanedRunningTaskThreshold = 15 * time.Minute
 // completed scan failures. Keep Attempts as the physical execution count.
 const maxInterruptedRecoveries = 3
 
+// Executions ended by a user pause are not failures either, and have no cap.
 func scanFailureAttempts(task models.ScanTask) int {
-	return max(0, task.Attempts-task.InterruptedRecoveries)
+	return max(0, task.Attempts-task.InterruptedRecoveries-task.PausedExecutions)
 }
 
 func (q scanPriorityQueue) Len() int { return len(q) }
@@ -540,6 +541,15 @@ func (s *Scheduler) execute(workerID int, item *scanQueueItem) {
 	StartScan(s.db, &task)
 	var finished models.ScanTask
 	if err := s.db.First(&finished, "id = ?", task.ID).Error; err != nil {
+		return
+	}
+	if finished.Status == "paused" {
+		// Resume is refused while this lease is held, so the counter is settled
+		// before the task can be queued again.
+		if err := s.db.Model(&models.ScanTask{}).Where("id = ?", finished.ID).
+			UpdateColumn("paused_executions", gorm.Expr("paused_executions + 1")).Error; err != nil {
+			log.Printf("[ScanScheduler worker=%d] record paused execution for %s failed: %v", workerID, finished.ID, err)
+		}
 		return
 	}
 	if finished.Status == "failed" && scanFailureAttempts(finished) < finished.MaxAttempts && retryableScanFailure(finished.ErrorMsg) {

@@ -147,7 +147,7 @@ func failScan(db *gorm.DB, task *models.ScanTask, errMsg string) {
 		}
 	}
 	completedAt := time.Now()
-	failure := db.Model(&models.ScanTask{}).Where("id = ? AND status <> ?", task.ID, "cancelled").Updates(map[string]interface{}{
+	failure := db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Updates(map[string]interface{}{
 		"status":       "failed",
 		"phase":        "failed",
 		"error_msg":    errMsg,
@@ -190,7 +190,7 @@ func recordScanWarning(db *gorm.DB, task *models.ScanTask, message string) {
 		return
 	}
 	task.ErrorMsg = warning
-	db.Model(&models.ScanTask{}).Where("id = ? AND status <> ?", task.ID, "cancelled").Update("error_msg", warning)
+	db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Update("error_msg", warning)
 	recordAgentEvent(db, task.ID, "warning", "analysis", "Analysis Agent", firstNonEmpty(task.Phase, "analysis"), "", "warning", message, nil)
 }
 
@@ -230,7 +230,7 @@ func recordScanPhase(db *gorm.DB, task *models.ScanTask, phase, message string) 
 		return
 	}
 	task.Phase = phase
-	db.Model(&models.ScanTask{}).Where("id = ? AND status <> ?", task.ID, "cancelled").Update("phase", phase)
+	db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Update("phase", phase)
 	events.PublishScanEvent(context.Background(), task.ID, map[string]interface{}{
 		"event": "phase", "status": task.Status, "phase": phase, "message": message,
 		"scanned": task.ScannedFiles, "total": task.TotalFiles, "findings": task.Findings,
@@ -284,6 +284,8 @@ func isScanCancelled(db *gorm.DB, taskID string) bool {
 	return isScanCancelledWithContext(context.Background(), db, taskID)
 }
 
+// A paused task stops its execution exactly like a cancelled one; only the
+// final status written by markScanCancelled differs.
 func isScanCancelledWithContext(ctx context.Context, db *gorm.DB, taskID string) bool {
 	if db == nil {
 		return false
@@ -295,7 +297,7 @@ func isScanCancelledWithContext(ctx context.Context, db *gorm.DB, taskID string)
 		// Transient database failures are not evidence of deletion.
 		return errors.Is(err, gorm.ErrRecordNotFound)
 	}
-	return task.Status == "cancelled"
+	return task.Status == "cancelled" || task.Status == "paused"
 }
 
 func markScanCancelled(db *gorm.DB, task *models.ScanTask) {
@@ -303,11 +305,15 @@ func markScanCancelled(db *gorm.DB, task *models.ScanTask) {
 		return
 	}
 	completedAt := time.Now()
-	result := db.Model(&models.ScanTask{}).Where("id = ?", task.ID).Updates(map[string]interface{}{
+	result := db.Model(&models.ScanTask{}).Where("id = ? AND status <> ?", task.ID, "paused").Updates(map[string]interface{}{
 		"status":       "cancelled",
 		"phase":        "cancelled",
 		"completed_at": completedAt,
 	})
+	if result.Error == nil && result.RowsAffected == 0 && scanTaskPaused(db, task.ID) {
+		markScanPaused(task)
+		return
+	}
 	task.Status = "cancelled"
 	task.Phase = "cancelled"
 	task.CompletedAt = &completedAt
