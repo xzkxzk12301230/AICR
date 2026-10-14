@@ -191,7 +191,7 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 				if ctx.Err() != nil {
 					continue
 				}
-				requestCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+				requestCtx, cancel := context.WithTimeout(ctx, remediationFindingTimeout(runtime.Timeout))
 				requestAdapter := llm
 				if tracked != nil && tracked.FatalError() != nil {
 					requestAdapter = nil
@@ -218,4 +218,13 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 		return nil, errScanCancelled
 	}
 	return findings, nil
+}
+
+// One finding's remediation may need an escalated retry, and a single reply
+// near 32K tokens can take longer than the former fixed 5 minutes once the
+// request timeout allows 900 s (2026-10-14: two remediations were cut 93 s
+// and 100 s into their last call). Give each finding one full request timeout
+// plus the former allowance.
+func remediationFindingTimeout(requestTimeoutSeconds int) time.Duration {
+	return 5*time.Minute + time.Duration(max(0, requestTimeoutSeconds))*time.Second
 }

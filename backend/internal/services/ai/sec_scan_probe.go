@@ -9,8 +9,8 @@ import (
 )
 
 // MaxLLMRequestTimeoutSeconds bounds one LLM request. 900 s lets a reasoning
-// model deliver a 64K-token reply at the slowest observed rate (see
-// completionTimeoutCeiling); the settings form uses the same limit.
+// model deliver a 48K-token reply at the loaded rate observed on 2026-10-14
+// (see completionTimeoutCeiling); the settings form uses the same limit.
 const MaxLLMRequestTimeoutSeconds = 900
 
 // Scan probe deliberately retains the model's default thinking behavior and

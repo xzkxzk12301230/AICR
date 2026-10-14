@@ -75,3 +75,5 @@
 - idurar 补证：
   - 轮次上限 8 个，模型未补齐验证字段 7 个；
   - `no_new_evidence` 5 个：请求的 `quoteController/index.js`、`models/appModels/Quote.js`、`coreSetupRouter.js` 不在上传内容中（扫描文件 367 = 总文件 367），而同目录下有 JS 源码，因此按猜测路径处理，已返回最近的真实路径，不属于 `source_not_in_scan`。
+
+后续：1014 的扫描中，64K 预算在网关负载下超时（约 17.6 毫秒/token），上限推算已改为按 18 毫秒/token 计，900 秒对应 48K。见 `SCAN_1014_1009_RESAMPLE_RESULTS.md`。

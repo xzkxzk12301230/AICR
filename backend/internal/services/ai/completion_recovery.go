@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v7-timeout-ceiling-resample-no-thinking"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -160,16 +160,18 @@ func requestCompletionTokens(ctx context.Context, configured int) int {
 	return configured
 }
 
-// Output time on the SEC route is linear in tokens: on the 2026-10-13 21:14
-// scans replies took about 5 ms per token at the median and at most 10.8 ms
-// at any length. The largest output budget is what the request timeout can
-// deliver at the slowest rate, in 16K steps, never below the former fixed 32K
-// and never above 64K: a 600 s timeout gives 48K, 900 s gives 64K. Learned
-// starts stay at or below 32K so ordinary requests never carry it.
+// Output time on the SEC route is linear in tokens, but the rate depends on
+// gateway load: about 5 ms per token on 2026-10-13, 7-10 ms at the median on
+// 2026-10-14, when a 64K resample produced ~51K tokens in 900 s (17.6 ms per
+// token) and timed out. The largest output budget is what the request timeout
+// can deliver at that loaded rate, in 16K steps, never below the former fixed
+// 32K and never above 64K: 900 s gives 48K, which still holds every answered
+// resample of that day (at most 40K). Learned starts stay at or below 32K so
+// ordinary requests never carry it.
 const (
 	completionStandardCeiling  = 32768
 	completionMaxCeiling       = 65536
-	completionSlowestTokenTime = 11 * time.Millisecond
+	completionSlowestTokenTime = 18 * time.Millisecond
 )
 
 func completionTimeoutCeiling(timeout time.Duration) int {
@@ -219,12 +221,13 @@ func completionRequestTimeout(adapter LLMAdapter) time.Duration {
 }
 
 // Per route (provider identity hash), what the route turned out not to
-// support: an output budget above 32K, or answering without thinking.
+// support: an output budget above 32K (refused, or not delivered within the
+// request timeout), or answering without thinking.
 var completionRouteLimits = struct {
 	sync.Mutex
-	beyondStandardRejected map[string]time.Time
-	thinkingSwitchUnusable map[string]time.Time
-}{beyondStandardRejected: map[string]time.Time{}, thinkingSwitchUnusable: map[string]time.Time{}}
+	beyondStandardUnavailable map[string]time.Time
+	thinkingSwitchUnusable    map[string]time.Time
+}{beyondStandardUnavailable: map[string]time.Time{}, thinkingSwitchUnusable: map[string]time.Time{}}
 
 func routeLimitMarked(entries map[string]time.Time, route string) bool {
 	if route == "" {
@@ -257,7 +260,7 @@ func markRouteLimit(entries map[string]time.Time, route string) {
 
 func completionOutputCeiling(adapter LLMAdapter, route string) int {
 	ceiling := completionTimeoutCeiling(completionRequestTimeout(adapter))
-	if routeLimitMarked(completionRouteLimits.beyondStandardRejected, route) {
+	if routeLimitMarked(completionRouteLimits.beyondStandardUnavailable, route) {
 		ceiling = min(ceiling, completionStandardCeiling)
 	}
 	return ceiling
@@ -321,6 +324,16 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if thinkingDisabledRequested(ctx) {
 			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
 		}
+		if err != nil && output > completionStandardCeiling && ctx.Err() == nil && isProviderRequestTimeout(err) && adapter != nil && adapter.Name() == SECLLMProvider {
+			// The route could not deliver this budget within the request
+			// timeout: the reply was still being generated. Treat it as a
+			// runaway at the ceiling so the unit's fallbacks still apply, and
+			// keep this route at 32K while it is this slow.
+			markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
+			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=ceiling_timeout output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
+			response, err, truncated = "", nil, true
+			ceiling = output
+		}
 		if attempt == 0 && output > initialOutput && completionLimitRejected(err) {
 			// A changed route may now reject an earlier accepted output budget.
 			// Retry once without deleting source: at 32K when only a larger
@@ -329,7 +342,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			rejectStageBudget(stageScope, output)
 			fallback := initialOutput
 			if output > completionStandardCeiling {
-				markRouteLimit(completionRouteLimits.beyondStandardRejected, route)
+				markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
 				fallback = max(initialOutput, standard)
 			}
 			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=inherited_budget_rejected output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, fallback)
@@ -356,7 +369,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			// Provider output ceilings differ from context limits. Fall back to
 			// existing batch/source recovery, never call the truncated result final.
 			if output > completionStandardCeiling {
-				markRouteLimit(completionRouteLimits.beyondStandardRejected, route)
+				markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
 			}
 			return prior, nil, true
 		}

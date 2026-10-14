@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const BlindConfirmationPolicy = "blind-source-contract-v2-exact-lines"
+const BlindConfirmationPolicy = "blind-source-contract-v3-exact-lines-comment-context"
 
 var blindConfirmationInstruction = promptText("blind_confirmation.md")
 
@@ -261,6 +261,9 @@ func confirmationContractErrors(f FindingInput, d findingVerificationDecision) [
 		role := normalizeChainRole(n.Role)
 		code, mask, ok := confirmationNodeSource(f, n)
 		if !ok {
+			if confirmationNodeQuotesComment(f, n) {
+				continue // a verbatim comment is context, neither proof nor a fabricated quote
+			}
 			errors = append(errors, fmt.Sprintf("source: node %s %s:%d must quote the supplied original statement at that exact path/line", role, n.FilePath, n.Line))
 			continue
 		}
@@ -319,7 +322,30 @@ func confirmationContractErrors(f FindingInput, d findingVerificationDecision) [
 // Exact paths and original line intervals, no basename/suffix matching and no
 // candidate/model quote fallback. Comments/quoted examples cannot manufacture
 // an executable node. Preserve whitespace in literals when checking equality.
+// 2026-10-14 scans: a judge cited the commented-out httpOnly cookie branch
+// (authUser.js:34) and a "sample project" class comment (WebSecurityConfig:30)
+// verbatim, beside source-bound code nodes. Comments prove nothing, so they
+// never count as bound nodes, but a verbatim comment is not a fabricated
+// quote either and must not void an otherwise source-bound decision.
+func confirmationNodeQuotesComment(f FindingInput, n FindingChainNode) bool {
+	_, _, quoted := confirmationNodeQuote(f, n)
+	return quoted
+}
+
+// confirmationNodeSource returns the quoted window and its executable text
+// when the node quotes executable supplied source at exactly its path/line.
 func confirmationNodeSource(f FindingInput, n FindingChainNode) (string, string, bool) {
+	window, executable, quoted := confirmationNodeQuote(f, n)
+	if !quoted || strings.TrimSpace(executable) == "" {
+		return "", "", false
+	}
+	return window, executable, true
+}
+
+// confirmationNodeQuote reports whether the node quotes supplied source
+// verbatim at its path/line; executable is empty when the quoted lines are
+// only comments.
+func confirmationNodeQuote(f FindingInput, n FindingChainNode) (window, executable string, quoted bool) {
 	if f.RepositoryEvidence == nil || n.Line < 1 || strings.TrimSpace(n.Evidence) == "" {
 		return "", "", false
 	}
@@ -348,7 +374,8 @@ func confirmationNodeSource(f FindingInput, n FindingChainNode) (string, string,
 		if !matches {
 			continue
 		}
-		window := strings.Join(lines[i:i+count], "\n")
+		window = strings.Join(lines[i:i+count], "\n")
+		quoted = true
 		masked := storageExecutionMask(code)
 		// PHP/Python/shell comments and mapper XML comments are not Go lexical
 		// comments. Mask them too, preserving original byte and line offsets.
@@ -377,13 +404,13 @@ func confirmationNodeSource(f FindingInput, n FindingChainNode) (string, string,
 				mask[j] = strings.Repeat(" ", len(line))
 			}
 		}
-		executable := strings.Join(mask[i:i+count], "\n")
+		executable = strings.Join(mask[i:i+count], "\n")
 		if strings.TrimSpace(executable) == "" {
 			continue
 		}
 		return window, executable, true
 	}
-	return "", "", false
+	return window, "", quoted
 }
 
 func independentDecisionBase(f FindingInput) FindingInput {

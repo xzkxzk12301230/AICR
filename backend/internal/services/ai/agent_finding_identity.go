@@ -66,12 +66,12 @@ func findingUsesIntrinsicEvidence(finding FindingInput) bool {
 	}
 	return textContainsAnyAgent(text,
 		"cwe-16", "cwe-295", "cwe-312", "cwe-319", "cwe-321", "cwe-325", "cwe-326", "cwe-327", "cwe-328", "cwe-329",
-		"cwe-330", "cwe-331", "cwe-338", "cwe-347", "cwe-532", "cwe-614", "cwe-759", "cwe-760", "cwe-780", "cwe-798", "cwe-1004",
-		"weak crypt", "insecure crypt", "broken crypt", "weak hash", "hard-coded cryptographic key", "hardcoded cryptographic key",
+		"cwe-330", "cwe-331", "cwe-338", "cwe-347", "cwe-532", "cwe-614", "cwe-759", "cwe-760", "cwe-780", "cwe-798", "cwe-916", "cwe-1004",
+		"weak crypt", "insecure crypt", "broken crypt", "weak hash", "password hash", "hard-coded cryptographic key", "hardcoded cryptographic key",
 		"aes", "rsa", "dsa", "pbkdf2", "cipher", "initialization vector", "cryptographic padding", "signature algorithm",
 		"cleartext keyset", "cleartext storage", "cleartext transmission", "hard-coded credential", "hardcoded credential",
 		"missing httponly", "missing secure flag", "security misconfiguration",
-		"弱加密", "不安全的加密", "弱哈希", "硬编码加密密钥", "加密实现", "初始化向量", "签名算法", "迭代次数过低", "明文存储", "明文传输",
+		"弱加密", "不安全的加密", "弱哈希", "口令哈希", "密码哈希", "硬编码加密密钥", "加密实现", "初始化向量", "签名算法", "迭代次数过低", "明文存储", "明文传输",
 		"硬编码凭据", "日志中写入敏感信息", "cookie 安全属性", "安全配置不当",
 	)
 }
@@ -430,6 +430,7 @@ func LocalizedCWEIdentity(value, language string) string {
 		"862":  {"Missing authorization", "缺少授权检查"},
 		"863":  {"Incorrect authorization", "授权检查错误"},
 		"915":  {"Improperly controlled modification of dynamically determined object attributes", "批量赋值控制不当"},
+		"916":  {"Use of password hash with insufficient computational effort", "口令哈希计算强度不足"},
 		"918":  {"Server-side request forgery (SSRF)", "服务端请求伪造（SSRF）"},
 		"922":  {"Insecure storage of sensitive information", "敏感信息存储不安全"},
 		"942":  {"Permissive cross-domain policy with untrusted domains", "跨域资源共享配置过宽（CORS）"},
