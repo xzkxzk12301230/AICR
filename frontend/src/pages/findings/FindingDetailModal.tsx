@@ -1238,7 +1238,6 @@ export default function FindingDetailModal({
                   <div className="rounded border border-slate-200 p-3"><Skeleton active paragraph={{ rows: 2 }} /></div>
                 ) : flowSteps.length > 0 ? (
                   <Collapse
-                    defaultActiveKey={flowSteps.map((_, index) => String(index))}
                     items={flowSteps.map((step, index) => ({
                       key: String(index),
                       label: (
