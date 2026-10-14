@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v5-stage-learned-start-10pct"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v7-timeout-ceiling-resample-no-thinking"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -23,6 +23,7 @@ const (
 
 type completionRecoveryState struct {
 	highest int
+	runaway bool // the unit's last reply ran away (see chatWithCompletionRecoveryObserved)
 	updated time.Time
 }
 
@@ -78,24 +79,43 @@ func completionRecoveryScope(ctx context.Context, adapter LLMAdapter, budget Pro
 	return fmt.Sprintf("%x", sha256.Sum256(scopeRaw))
 }
 
-func rememberedCompletionRecovery(scope string) int {
+func rememberedCompletionState(scope string) completionRecoveryState {
 	if scope == "" {
-		return 0
+		return completionRecoveryState{}
 	}
 	completionRecoveryStates.Lock()
 	defer completionRecoveryStates.Unlock()
 	state, ok := completionRecoveryStates.entries[scope]
 	if !ok {
-		return 0
+		return completionRecoveryState{}
 	}
 	if time.Since(state.updated) > completionRecoveryStateTTL {
 		delete(completionRecoveryStates.entries, scope)
-		return 0
+		return completionRecoveryState{}
 	}
-	return state.highest
+	return state
+}
+
+func rememberedCompletionRecovery(scope string) int {
+	return rememberedCompletionState(scope).highest
 }
 
 func rememberCompletionRecovery(scope string, output int) {
+	updateCompletionRecovery(scope, func(state *completionRecoveryState) {
+		state.highest = max(state.highest, output)
+	})
+}
+
+func rememberCompletionRunaway(scope string, runaway bool) {
+	if !runaway && !rememberedCompletionState(scope).runaway {
+		return // nothing to clear; do not create state for ordinary replies
+	}
+	updateCompletionRecovery(scope, func(state *completionRecoveryState) {
+		state.runaway = runaway
+	})
+}
+
+func updateCompletionRecovery(scope string, update func(*completionRecoveryState)) {
 	if scope == "" {
 		return
 	}
@@ -108,7 +128,7 @@ func rememberCompletionRecovery(scope string, output int) {
 		}
 	}
 	state := completionRecoveryStates.entries[scope]
-	state.highest = max(state.highest, output)
+	update(&state)
 	state.updated = now
 	completionRecoveryStates.entries[scope] = state
 	if len(completionRecoveryStates.entries) > completionRecoveryStateLimit {
@@ -140,12 +160,119 @@ func requestCompletionTokens(ctx context.Context, configured int) int {
 	return configured
 }
 
+// Output time on the SEC route is linear in tokens: on the 2026-10-13 21:14
+// scans replies took about 5 ms per token at the median and at most 10.8 ms
+// at any length. The largest output budget is what the request timeout can
+// deliver at the slowest rate, in 16K steps, never below the former fixed 32K
+// and never above 64K: a 600 s timeout gives 48K, 900 s gives 64K. Learned
+// starts stay at or below 32K so ordinary requests never carry it.
+const (
+	completionStandardCeiling  = 32768
+	completionMaxCeiling       = 65536
+	completionSlowestTokenTime = 11 * time.Millisecond
+)
+
+func completionTimeoutCeiling(timeout time.Duration) int {
+	if timeout <= 0 {
+		return completionStandardCeiling
+	}
+	tokens := int(timeout/completionSlowestTokenTime) / 16384 * 16384
+	return min(completionMaxCeiling, max(completionStandardCeiling, tokens))
+}
+
+type requestTimeoutProvider interface {
+	RequestTimeout() time.Duration
+}
+
+// The tightest timeout on the adapter chain bounds every request.
+func completionRequestTimeout(adapter LLMAdapter) time.Duration {
+	var timeout time.Duration
+	for depth := 0; adapter != nil && depth < 16; depth++ {
+		if provider, ok := adapter.(requestTimeoutProvider); ok {
+			if limit := provider.RequestTimeout(); limit > 0 && (timeout == 0 || limit < timeout) {
+				timeout = limit
+			}
+		}
+		switch a := adapter.(type) {
+		case *budgetedAdapter:
+			adapter = a.base
+		case *concurrencyLimitedAdapter:
+			if a.requestTimeout > 0 && (timeout == 0 || a.requestTimeout < timeout) {
+				timeout = a.requestTimeout
+			}
+			adapter = a.base
+		case *deterministicResponseCacheAdapter:
+			adapter = a.base
+		case *evidenceRecoveryRetryAdapter:
+			adapter = a.base
+		case *FatalLLMTrackingAdapter:
+			adapter = a.base
+		case *deterministicSeedAdapter:
+			adapter = a.base
+		case *llmReplayAdapter:
+			adapter = a.base
+		default:
+			return timeout
+		}
+	}
+	return timeout
+}
+
+// Per route (provider identity hash), what the route turned out not to
+// support: an output budget above 32K, or answering without thinking.
+var completionRouteLimits = struct {
+	sync.Mutex
+	beyondStandardRejected map[string]time.Time
+	thinkingSwitchUnusable map[string]time.Time
+}{beyondStandardRejected: map[string]time.Time{}, thinkingSwitchUnusable: map[string]time.Time{}}
+
+func routeLimitMarked(entries map[string]time.Time, route string) bool {
+	if route == "" {
+		return false
+	}
+	completionRouteLimits.Lock()
+	defer completionRouteLimits.Unlock()
+	marked, ok := entries[route]
+	if ok && time.Since(marked) > completionRecoveryStateTTL {
+		delete(entries, route)
+		return false
+	}
+	return ok
+}
+
+func markRouteLimit(entries map[string]time.Time, route string) {
+	if route == "" {
+		return
+	}
+	completionRouteLimits.Lock()
+	defer completionRouteLimits.Unlock()
+	if len(entries) >= completionRecoveryStateLimit {
+		for key := range entries {
+			delete(entries, key)
+			break
+		}
+	}
+	entries[route] = time.Now()
+}
+
+func completionOutputCeiling(adapter LLMAdapter, route string) int {
+	ceiling := completionTimeoutCeiling(completionRequestTimeout(adapter))
+	if routeLimitMarked(completionRouteLimits.beyondStandardRejected, route) {
+		ceiling = min(ceiling, completionStandardCeiling)
+	}
+	return ceiling
+}
+
 // SEC's reasoning tokens share max_tokens with the final JSON body. Retrying
 // the same exhausted 8192-token request as "format repair" cannot reliably
 // repair it. Grow only an observed truncated scan call, with source unchanged,
-// at most twice, bounded by the configured context and a 32K retry ceiling.
-// Each retry traverses the normal fair limiter and token meter. No reasoning
-// text becomes findings, and the operator's thinking mode is never changed.
+// doubling at most twice up to 32K. Above 32K only a reply whose answer had
+// already begun is continued, once, up to the timeout ceiling; a reply still
+// thinking at 32K or out of budget at the ceiling is a runaway, and the unit's
+// next call samples a new trajectory at the ceiling. If that also runs away,
+// one last attempt asks the route to answer without thinking. Each retry
+// traverses the normal fair limiter and token meter. No reasoning text
+// becomes findings.
 func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter, messages []Message, call func(context.Context, LLMAdapter, []Message) (string, error)) (string, error, bool) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -156,17 +283,28 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	budget := AdapterPromptBudget(adapter)
 	output := requestCompletionTokens(ctx, budget.MaxOutput)
 	initialOutput := output
-	ceiling := min(32768, budget.ContextWindow-budget.SafetyMargin-EstimateMessageTokens(messages))
 	scope := completionRecoveryScope(ctx, adapter, budget)
 	stageScope := completionStageScope(ctx, adapter, budget)
-	if learned := learnedStageStartBudget(stageScope, output, ceiling); learned > output {
+	route := ""
+	if scope != "" {
+		route = completionRecoveryAdapterIdentity(ctx, adapter)
+	}
+	ceiling := min(completionOutputCeiling(adapter, route), budget.ContextWindow-budget.SafetyMargin-EstimateMessageTokens(messages))
+	standard := min(completionStandardCeiling, ceiling)
+	if learned := learnedStageStartBudget(stageScope, output, standard); learned > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=stage_budget_learned output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, learned)
 		output = learned
 	}
-	highest := rememberedCompletionRecovery(scope)
-	if inherited := min(highest, ceiling); inherited > output {
+	remembered := rememberedCompletionState(scope)
+	if inherited := min(remembered.highest, ceiling); inherited > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=budget_inherited output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, inherited)
 		output = inherited
+	}
+	if _, overridden := requestTemperatureOverride(ctx); remembered.runaway && !overridden {
+		// A new trajectory also gets the largest budget the timeout allows.
+		ctx = withRunawayResample(ctx)
+		output = max(output, ceiling)
+		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=runaway_resample output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
 	}
 	var prior string
 	for attempt := 0; ; attempt++ {
@@ -180,13 +318,23 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if errors.Is(err, errEmptyCompletionTruncated) {
 			err = nil
 		}
+		if thinkingDisabledRequested(ctx) {
+			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
+		}
 		if attempt == 0 && output > initialOutput && completionLimitRejected(err) {
 			// A changed route may now reject an earlier accepted output budget.
-			// Retry once at this caller's original budget without deleting source.
+			// Retry once without deleting source: at 32K when only a larger
+			// budget was refused, otherwise at this caller's original budget.
 			forgetCompletionRecovery(scope)
 			rejectStageBudget(stageScope, output)
-			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=inherited_budget_rejected output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, initialOutput)
-			output, ceiling = initialOutput, min(ceiling, initialOutput)
+			fallback := initialOutput
+			if output > completionStandardCeiling {
+				markRouteLimit(completionRouteLimits.beyondStandardRejected, route)
+				fallback = max(initialOutput, standard)
+			}
+			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=inherited_budget_rejected output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, fallback)
+			output, ceiling = fallback, min(ceiling, fallback)
+			standard = min(standard, ceiling)
 			continue
 		}
 		if attempt == 0 && err == nil {
@@ -197,19 +345,68 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			// Later calls still contact the provider so a recovered gateway can answer.
 			rememberCompletionRecovery(scope, output)
 		}
+		// Still thinking at 32K, or out of budget at the ceiling: more budget on
+		// the same greedy trajectory replays it. The unit's next call (its
+		// repair) samples a new one instead.
+		runaway := err == nil && truncated && (output >= ceiling || output >= standard && strings.TrimSpace(response) == "")
+		if err == nil {
+			rememberCompletionRunaway(scope, runaway)
+		}
 		if attempt > 0 && completionLimitRejected(err) {
 			// Provider output ceilings differ from context limits. Fall back to
 			// existing batch/source recovery, never call the truncated result final.
+			if output > completionStandardCeiling {
+				markRouteLimit(completionRouteLimits.beyondStandardRejected, route)
+			}
 			return prior, nil, true
 		}
-		if err != nil || !truncated || adapter == nil || adapter.Name() != SECLLMProvider || llmRequestMetadata(ctx).Stage == "" || attempt >= 2 || output >= ceiling {
+		if runaway && runawayResampleRequested(ctx) && scope != "" && !routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route) {
+			ctx = withThinkingDisabled(ctx)
+			prior = response
+			output = min(ceiling, max(budget.MaxOutput, 8192)) // a direct answer is short
+			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=thinking_disabled_fallback output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
+			continue
+		}
+		if err != nil || !truncated || runaway || adapter == nil || adapter.Name() != SECLLMProvider || llmRequestMetadata(ctx).Stage == "" || output >= ceiling {
 			return response, err, truncated
 		}
+		next, reason := ceiling, "answer_started"
+		if output < standard {
+			if attempt >= 2 {
+				return response, err, truncated
+			}
+			next, reason = min(standard, max(output+1024, output*2)), "observed_truncation"
+		}
 		prior = response
-		next := min(ceiling, max(output+1024, output*2))
-		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s output_tokens_before=%d output_tokens_after=%d reason=observed_truncation attempt=%d/2", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, next, attempt+1)
+		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s output_tokens_before=%d output_tokens_after=%d reason=%s attempt=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, next, reason, attempt+1)
 		output = next
 	}
+}
+
+// The thinking-disabled attempt never makes a unit worse: a refused request
+// returns the earlier truncated reply, and a route that refuses or ignores the
+// switch (it still returned thinking text) is not asked again.
+func finishThinkingDisabledFallback(ctx context.Context, scope, route, prior, response string, err error, truncated bool, reasoningChars int) (string, error, bool) {
+	outcome := "answered"
+	switch {
+	case err != nil && ctx.Err() == nil && !IsFatalLLMProviderError(err):
+		if match := llmHTTPStatusPattern.FindStringSubmatch(strings.ToLower(err.Error())); len(match) > 1 && (match[1] == "400" || match[1] == "422") {
+			markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route) // the parameter itself was refused
+		}
+		outcome, response, err, truncated = "request_failed", prior, nil, true
+	case err != nil:
+		outcome = "aborted"
+	case reasoningChars > 0:
+		markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+		outcome = "switch_ignored"
+	case truncated:
+		outcome = "truncated"
+	}
+	if err == nil {
+		rememberCompletionRunaway(scope, false)
+	}
+	log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=thinking_disabled_result outcome=%s", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, outcome)
+	return response, err, truncated
 }
 
 func completionLimitRejected(err error) bool {

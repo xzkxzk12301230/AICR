@@ -138,7 +138,7 @@ func (a *deterministicResponseCacheAdapter) PromptBudget() PromptBudget {
 func (a *deterministicResponseCacheAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
 	// A larger completion budget is a different request. Replaying a cached
 	// 8K truncation into a 16K/32K retry defeats recovery without contacting SEC.
-	namespace := fmt.Sprintf("%s:output=%d:verification_json=%t:temperature=%s", a.namespace, requestCompletionTokens(ctx, a.PromptBudget().MaxOutput), verificationJSONRequested(ctx), requestTemperatureKey(ctx))
+	namespace := fmt.Sprintf("%s:output=%d:verification_json=%t:temperature=%s", a.namespace, requestCompletionTokens(ctx, a.PromptBudget().MaxOutput), verificationJSONRequested(ctx), requestDecodingKey(ctx))
 	key := deterministicResponseKey(namespace, messages)
 	waitStarted := time.Now()
 	for {

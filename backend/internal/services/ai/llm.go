@@ -90,6 +90,9 @@ func (a *OpenAIAdapter) Name() string {
 }
 
 // Chat 对话
+// RequestTimeout is the HTTP client limit on one request.
+func (a *OpenAIAdapter) RequestTimeout() time.Duration { return a.timeout }
+
 func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
 	baseURL := a.baseURL
 	if a.provider == SECLLMProvider {
@@ -118,6 +121,8 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		}
 		if a.disableThinking {
 			reqBody["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
+		} else if thinkingDisabledRequested(ctx) {
+			reqBody["chat_template_kwargs"] = map[string]bool{"enable_thinking": false, "thinking": false}
 		}
 	}
 	if seed, ok := deterministicSeedFromContext(ctx); ok {
@@ -926,7 +931,7 @@ func GetProviders() []ProviderInfo {
 		{
 			Value: SECLLMProvider, Label: "公司内部 LLM（SEC）", DefaultModel: SECLLMDefaultModel,
 			BaseURL: secLLMTestEndpoint(), Models: []string{"DeepSeek-V3.1-Terminus", "Qwen/Qwen3-235B-A22B"},
-			HelpText:        "公司内部 SEC LLM 网关；默认测试环境，可切换生产或填写公司 HTTPS 代理地址。保留模型 ID 大小写。实际扫描保持模型默认思考行为；仅连接测试对 Qwen 关闭思考。支持在下方开启 SSE 流式响应。",
+			HelpText:        "公司内部 SEC LLM 网关；默认测试环境，可切换生产或填写公司 HTTPS 代理地址。保留模型 ID 大小写。实际扫描保持模型默认思考行为，仅当某个审计单元推理失控且采样重试仍失控时，最后一次请求要求关闭思考；连接测试对 Qwen 关闭思考。支持在下方开启 SSE 流式响应。",
 			EndpointPresets: []ProviderEndpoint{{Label: "测试环境", BaseURL: secLLMTestEndpoint()}, {Label: "生产环境", BaseURL: secLLMProductionEndpoint()}},
 		},
 		{

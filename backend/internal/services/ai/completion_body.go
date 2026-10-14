@@ -114,6 +114,7 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 	if len(result.Choices) == 0 {
 		return "", errCompletionProtocol
 	}
+	markCompletionReasoning(ctx, utf8.RuneCountInString(message.reasoningText()))
 	reasoningEstimate := EstimateTextTokens(message.reasoningText())
 	if reasoningPresent {
 		reasoningEstimate = reasoningTokens

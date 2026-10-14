@@ -255,6 +255,7 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 			}
 			contentChars += utf8.RuneCountInString(delta.Content)
 			reasoningChars += utf8.RuneCountInString(delta.reasoningText())
+			markCompletionReasoning(ctx, utf8.RuneCountInString(delta.reasoningText()))
 			reasoningEstimate += EstimateTextTokens(delta.reasoningText())
 			if result.Len()+len(delta.Content) > 32<<20 {
 				return false, fmt.Errorf("LLM SSE 正文超过安全接收上限")

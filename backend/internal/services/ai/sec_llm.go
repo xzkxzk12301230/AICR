@@ -82,7 +82,8 @@ func NewSECLLMAdapter() *OpenAIAdapter {
 func testSECLLM(ctx context.Context, baseURL, apiKey, model string, messages []Message, stream ...bool) (string, error) {
 	// The existing generic 16-token health probe can consume its entire budget
 	// in reasoning. Disable thinking for the documented hybrid Qwen probe only;
-	// actual scans retain the model's default behavior and normal token budget.
+	// actual scans retain the model's default behavior except for the last
+	// fallback after a runaway (see chatWithCompletionRecoveryObserved).
 	a := &OpenAIAdapter{provider: SECLLMProvider, baseURL: baseURL, apiKey: strings.TrimSpace(apiKey), model: model, timeout: 30 * time.Second, params: llmParams{MaxTokens: 1024, TopP: 1}, disableThinking: model == "Qwen/Qwen3-235B-A22B"}
 	a.streamResponses = len(stream) > 0 && stream[0]
 	return a.Chat(ctx, messages)

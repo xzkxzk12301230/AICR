@@ -103,20 +103,22 @@ func TestCompletionRecoveryScopedBudgetAlwaysContactsProvider(t *testing.T) {
 			t.Fatalf("empty failure became a verdict: %q %v %t", response, err, truncated)
 		}
 	}
-	if !reflect.DeepEqual(base.outputs, []int{8192, 16384, 32768, 32768}) {
+	// The second call is the runaway's follow-up: resampled at the ceiling,
+	// then one thinking-disabled attempt at the configured budget.
+	if !reflect.DeepEqual(base.outputs, []int{8192, 16384, 32768, 32768, 8192}) {
 		t.Fatalf("identical request skipped provider or restarted budget: %v", base.outputs)
 	}
 	changed := []Message{{Role: "user", Content: "original source plus new evidence"}}
 	_, _, truncated := chatWithTransientRetryObserved(ctx, adapter, changed)
-	if !truncated || !reflect.DeepEqual(base.outputs, []int{8192, 16384, 32768, 32768, 32768}) {
+	if !truncated || !reflect.DeepEqual(base.outputs, []int{8192, 16384, 32768, 32768, 8192, 32768}) {
 		t.Fatalf("new source skipped or budget reset: %v", base.outputs)
 	}
 	_, _, _ = chatWithTransientRetryObserved(completionRecoveryTestContext(t.Name()+"-other-task", "candidate"), adapter, messages)
-	if !reflect.DeepEqual(base.outputs[5:], []int{8192, 16384, 32768}) {
+	if !reflect.DeepEqual(base.outputs[6:], []int{8192, 16384, 32768}) {
 		t.Fatalf("budget crossed tasks: %v", base.outputs)
 	}
 	_, _, _ = chatWithTransientRetryObserved(completionRecoveryTestContext(t.Name(), "other-candidate"), adapter, messages)
-	if !reflect.DeepEqual(base.outputs[8:], []int{8192, 16384, 32768}) {
+	if !reflect.DeepEqual(base.outputs[9:], []int{8192, 16384, 32768}) {
 		t.Fatalf("budget crossed units: %v", base.outputs)
 	}
 }
@@ -131,7 +133,7 @@ func TestCompletionRecoveryNonDeterministicEmptyStillCallsProvider(t *testing.T)
 			t.Fatal(err, truncated)
 		}
 	}
-	if !reflect.DeepEqual(base.outputs, []int{8192, 16384, 32768, 32768}) {
+	if !reflect.DeepEqual(base.outputs, []int{8192, 16384, 32768, 32768, 8192}) {
 		t.Fatalf("non-deterministic failure was memoized or budget reset: %v", base.outputs)
 	}
 }
@@ -201,7 +203,7 @@ func TestCompletionRecoveryChangedSourceBoundsInheritedBudget(t *testing.T) {
 		t.Fatalf("invalid test source ceiling: %d", want)
 	}
 	_, err, truncated := chatWithTransientRetryObserved(ctx, adapter, messages)
-	if err != nil || !truncated || len(base.outputs) != 4 || base.outputs[3] != want {
+	if err != nil || !truncated || len(base.outputs) != 5 || base.outputs[3] != want || base.outputs[4] != 8192 {
 		t.Fatalf("larger source lost context reservation: %v %t %v want=%d", err, truncated, base.outputs, want)
 	}
 }
@@ -231,7 +233,7 @@ func TestCompletionRecoverySeedRejectedDoesNotSkipRepeatedFailure(t *testing.T) 
 			t.Fatal(err, truncated)
 		}
 	}
-	if !reflect.DeepEqual(outputs, []int{8192, 16384, 32768, 32768}) {
+	if !reflect.DeepEqual(outputs, []int{8192, 16384, 32768, 32768, 8192}) {
 		t.Fatalf("unsupported seed inferred deterministic: %v", outputs)
 	}
 }
