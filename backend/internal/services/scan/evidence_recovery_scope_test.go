@@ -26,13 +26,14 @@ func TestRecoveryLineRequestDoesNotReadFileHead(t *testing.T) {
 }
 
 func TestRecoveryContinuationPreservesIntervalAndDoesNotCrawlImports(t *testing.T) {
-	code := "require('./unrelated');\n" + strings.Repeat("// selected\n", 600)
+	code := "require('./unrelated');\n" + strings.Repeat("// selected\n", 1200)
 	root, files, index := semanticFixture(t, map[string]string{"app.js": code, "unrelated.js": "const unrelated = true;"})
 	r := newRepositoryEvidenceResolver(root, files, index)
 	f := ai.FindingInput{EvidenceRecovery: &ai.EvidenceRecoveryTrace{}}
-	q := []ai.EvidenceRequest{{Kind: "source", FilePath: "app.js", Line: 201, EndLine: 550}}
+	// Longer than one lookup's eight 60-line pages (201-680).
+	q := []ai.EvidenceRequest{{Kind: "source", FilePath: "app.js", Line: 201, EndLine: 1000}}
 	out := r.resolve(context.Background(), f, q)
-	if out.Complete || len(out.Continuations) != 1 || out.Continuations[0].Line != 201 || out.Continuations[0].EndLine != 550 {
+	if out.Complete || len(out.Continuations) != 1 || out.Continuations[0].Line != 201 || out.Continuations[0].EndLine != 1000 {
 		t.Fatalf("scope lost: %+v", out)
 	}
 	for _, ref := range out.References {
@@ -43,7 +44,7 @@ func TestRecoveryContinuationPreservesIntervalAndDoesNotCrawlImports(t *testing.
 		t.Fatalf("tail incomplete: %+v", out)
 	}
 	for _, ref := range out.References {
-		if ref.FilePath != "app.js" || ref.Line < 441 || ref.EndLine > 550 {
+		if ref.FilePath != "app.js" || ref.Line < 681 || ref.EndLine > 1000 {
 			t.Fatalf("scope expanded/replayed: %+v", ref)
 		}
 	}

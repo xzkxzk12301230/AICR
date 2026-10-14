@@ -885,7 +885,7 @@ function LLMConfigTab() {
                     </Form.Item>
                   </Col>
                   <Col xs={24} sm={12}>
-                    <Form.Item label={t('settings.timeout')} name="llm_timeout" extra="单次请求总超时，开启流式响应后仍然生效。推理模型的单次输出上限按此推算：600 秒约 48K token，900 秒约 64K token。">
+                    <Form.Item label={t('settings.timeout')} name="llm_timeout" extra="单次请求总超时，开启流式响应后仍然生效。推理模型的单次输出上限按此推算（以高负载时约 18 毫秒/token 计）：600 秒为 32K token，900 秒约 48K token。">
                       <InputNumber min={30} max={900} style={{ width: '100%' }} />
                     </Form.Item>
                   </Col>

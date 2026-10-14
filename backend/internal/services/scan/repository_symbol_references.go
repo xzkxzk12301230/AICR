@@ -1,0 +1,183 @@
+package scan
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/aicr/platform/internal/services/ai"
+)
+
+// On 2026-10-14 four idurar audits stalled asking who uses a declaration:
+// "increaseBySettingKey callers / caller argument binding", "OrderForm 的调用方",
+// LocalSingleStorage requested again in files that do not mount it, and
+// helpers.image() call sites. Lookups resolve declarations, not their users,
+// so each round re-delivered the declaring file and ended as no new source.
+// A literal identifier search over the scanned source answers that question
+// (or states that nothing else references the name), without claiming
+// runtime reachability.
+const (
+	symbolReferenceMaxSites   = 40 // more occurrences: too generic to deliver
+	symbolReferenceMaxWindows = 12
+	symbolReferenceMaxFiles   = 8
+	symbolReferenceContext    = 12
+)
+
+var symbolReferenceIntent = regexp.MustCompile(`(?i)\b(?:callers?|call[ -]?sites?|usages?|used by|referenced by|importers?|imported by|required by|mount(?:ed|s|ing)?|who calls|invocations?)\b|调用方|调用点|调用者|调用位置|调用处|使用方|使用位置|使用处|被调用|引用位置|引用方|引用处|被引用|挂载|导入方|被导入|require 了`)
+
+var symbolReferenceToken = regexp.MustCompile(`[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*`)
+
+var symbolReferenceStopwords = map[string]bool{
+	"caller": true, "callers": true, "call": true, "calls": true, "site": true, "sites": true, "argument": true, "arguments": true,
+	"binding": true, "bindings": true, "usage": true, "usages": true, "used": true, "by": true, "reference": true, "references": true,
+	"referenced": true, "importer": true, "importers": true, "imported": true, "required": true, "require": true, "mount": true,
+	"mounted": true, "mounts": true, "mounting": true, "who": true, "the": true, "of": true, "and": true, "or": true, "to": true,
+	"from": true, "in": true, "its": true, "actual": true, "invocation": true, "invocations": true, "source": true, "line": true,
+	"lines": true, "context": true, "point": true, "points": true, "chain": true, "route": true, "routes": true,
+}
+
+func symbolReferenceRequested(q ai.EvidenceRequest) bool {
+	return symbolReferenceIntent.MatchString(q.Symbol)
+}
+
+// referenceIdentifier picks the declaration name a request is about: the first
+// non-stopword identifier in its symbol that occurs in the requested file, or
+// anywhere in the scanned source when no file is given.
+func (r *repositoryEvidenceResolver) referenceIdentifier(q ai.EvidenceRequest) string {
+	path := normalizeRelativePath(q.FilePath)
+	var fileCode string
+	if _, ok := r.allowed[path]; ok {
+		fileCode = r.source(path).code
+	}
+	for _, token := range symbolReferenceToken.FindAllString(q.Symbol, -1) {
+		token = strings.Trim(token, ".")
+		if len(token) < 3 || symbolReferenceStopwords[strings.ToLower(token)] {
+			continue
+		}
+		if fileCode != "" {
+			if symbolOccurrence(token).MatchString(fileCode) {
+				return token
+			}
+			continue
+		}
+		if len(r.symbolReferenceSites(context.Background(), token, "", 1)) > 0 {
+			return token
+		}
+	}
+	return ""
+}
+
+func symbolOccurrence(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `(?:$|[^A-Za-z0-9_$])`)
+}
+
+func symbolDeclaration(name string) *regexp.Regexp {
+	short := regexp.QuoteMeta(name[strings.LastIndex(name, ".")+1:])
+	return regexp.MustCompile(`\b(?:function\*?|class|const|let|var|def|func|interface|type|enum|struct|trait)\s+` + short + `\b` +
+		`|(?:^|[^A-Za-z0-9_$.])` + short + `\s*[:=]\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)` +
+		`|\bexports\.` + short + `\s*=`)
+}
+
+type symbolReferenceSite struct {
+	path string
+	line int // 1-based
+}
+
+// symbolReferenceSites lists literal occurrences of name outside skipFile,
+// ignoring comment-only lines; it stops after limit sites.
+func (r *repositoryEvidenceResolver) symbolReferenceSites(ctx context.Context, name, skipFile string, limit int) []symbolReferenceSite {
+	occurrence := symbolOccurrence(name)
+	paths := make([]string, 0, len(r.allowed))
+	for path := range r.allowed {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	var sites []symbolReferenceSite
+	for _, path := range paths {
+		if ctx.Err() != nil || len(sites) >= limit {
+			break
+		}
+		if path == skipFile {
+			continue
+		}
+		source := r.source(path)
+		if source.reason != "" || !strings.Contains(source.code, name) {
+			continue
+		}
+		for i, line := range strings.Split(source.code, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "<!--") {
+				continue
+			}
+			if occurrence.MatchString(line) {
+				sites = append(sites, symbolReferenceSite{path: path, line: i + 1})
+				if len(sites) >= limit {
+					break
+				}
+			}
+		}
+	}
+	return sites
+}
+
+// symbolDeclaration finds the file declaring name: the requested file when it
+// does, otherwise the first scanned file that does. Without a declaration it
+// returns the requested file and false.
+func (r *repositoryEvidenceResolver) symbolDeclaration(name, requested string) (string, bool) {
+	declaration := symbolDeclaration(name)
+	if _, ok := r.allowed[requested]; ok && declaration.MatchString(r.source(requested).code) {
+		return requested, true
+	}
+	short := name[strings.LastIndex(name, ".")+1:]
+	paths := make([]string, 0, len(r.allowed))
+	for path := range r.allowed {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		if source := r.source(path); source.reason == "" && strings.Contains(source.code, short) && declaration.MatchString(source.code) {
+			return path, true
+		}
+	}
+	return requested, false
+}
+
+// symbolReferenceEvidence returns source windows around each literal use of
+// name outside its declaring file, and feedback stating what was searched.
+func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context, name, requested string) ([]ai.RepositorySourceReference, string) {
+	declaring, _ := r.symbolDeclaration(name, normalizeRelativePath(requested))
+	sites := r.symbolReferenceSites(ctx, name, declaring, symbolReferenceMaxSites+1)
+	if len(sites) > symbolReferenceMaxSites {
+		return nil, fmt.Sprintf("%s 在扫描源码中出现超过 %d 处，过于通用，无法逐一提供引用；请指明具体的调用文件或调用表达式。", name, symbolReferenceMaxSites)
+	}
+	if len(sites) == 0 {
+		return nil, fmt.Sprintf("已按标识符逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件引用 %s。动态调用、字符串拼接或框架反射引用无法排除；这不等于安全结论。", declaring, name)
+	}
+	var refs []ai.RepositorySourceReference
+	var locations []string
+	files := map[string]bool{}
+	for i := 0; i < len(sites) && len(refs) < symbolReferenceMaxWindows; i++ {
+		site := sites[i]
+		if !files[site.path] && len(files) >= symbolReferenceMaxFiles {
+			continue
+		}
+		lines := strings.Split(r.source(site.path).code, "\n")
+		start, end := max(1, site.line-symbolReferenceContext), min(len(lines), site.line+symbolReferenceContext)
+		// Merge later sites of the same file that fall inside this window.
+		for i+1 < len(sites) && sites[i+1].path == site.path && sites[i+1].line-symbolReferenceContext <= end {
+			i++
+			end = min(len(lines), sites[i].line+symbolReferenceContext)
+		}
+		files[site.path] = true
+		locations = append(locations, fmt.Sprintf("%s:%d", site.path, site.line))
+		refs = append(refs, ai.RepositorySourceReference{
+			Kind: "symbol_reference_source", Symbol: name, FilePath: site.path, Line: start, EndLine: end, FocusLine: site.line,
+			Code:          strings.Join(lines[start-1:end], "\n"),
+			Applicability: "literal occurrence of " + name + " found by host text search; inspect whether it is a call, import, mount or JSX use and its arguments; a textual reference does not prove runtime reachability or safety",
+		})
+	}
+	feedback := fmt.Sprintf("已按标识符逐字检索 %s 在声明文件之外的引用（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", name, len(sites), strings.Join(locations, "、"))
+	return refs, feedback
+}

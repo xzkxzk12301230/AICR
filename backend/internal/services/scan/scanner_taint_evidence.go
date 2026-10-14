@@ -22,7 +22,10 @@ func findingRequiresTaintEvidence(key string) bool {
 }
 
 func findingRequiresLogicEvidence(key string, finding models.Finding) bool {
-	if findingHasExactCWE(finding, "601", "338") {
+	// Weak randomness is intrinsic, whichever detector raised it: on
+	// 2026-10-14 a logic-scanner CWE-330 reset-token finding (shortid) was held
+	// to the business-chain contract, which it can never satisfy.
+	if findingHasExactCWE(finding, "601", "330", "331", "338") {
 		return false
 	}
 	if findingIsDirectSecurityConfigurationWeakness(finding) {

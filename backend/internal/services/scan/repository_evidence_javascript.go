@@ -66,6 +66,9 @@ func (r *repositoryEvidenceResolver) jsModuleTarget(importer, spec string) strin
 					}
 				}
 			}
+			if target == "" {
+				target = r.jsDeclaredAliasTarget(dir, spec)
+			}
 			break // nearest package owns resolution; no parent alias guessing
 		}
 	}
@@ -76,6 +79,73 @@ func (r *repositoryEvidenceResolver) jsModuleTarget(importer, spec string) strin
 		p := target + suffix
 		if _, ok := r.allowed[p]; ok && jsEvidenceFile(p) {
 			return p
+		}
+	}
+	return ""
+}
+
+var jsViteAliasResolve = regexp.MustCompile(`['"]?([@~$][\w-]*)['"]?\s*:\s*(?:path\.)?resolve\(\s*__dirname\s*,\s*['"]([^'"\r\n]+)['"]\s*\)`)
+var jsViteAliasURL = regexp.MustCompile(`['"]?([@~$][\w-]*)['"]?\s*:\s*fileURLToPath\(\s*new\s+URL\(\s*['"]([^'"\r\n]+)['"]\s*,\s*import\.meta\.url\s*\)\s*\)`)
+var jsonLineComment = regexp.MustCompile(`(?m)^\s*//.*$`)
+
+// jsDeclaredAliasTarget resolves spec through aliases the package declares
+// for its editor or bundler: jsconfig/tsconfig compilerOptions.paths, and Vite
+// resolve.alias entries written as path.resolve(__dirname, dir) or
+// fileURLToPath(new URL(dir, import.meta.url)). On 2026-10-14 every idurar
+// frontend import used "@/", so the import graph had no frontend edges and
+// the caller of `request` in redux/adavancedCrud/actions.js stayed unresolved.
+// Nothing is inferred from file names.
+func (r *repositoryEvidenceResolver) jsDeclaredAliasTarget(dir, spec string) string {
+	safe := func(value string) bool {
+		return value != "" && !path.IsAbs(value) && !strings.Contains(value, ":") && !strings.Contains(value, "\\")
+	}
+	for _, name := range []string{"jsconfig.json", "tsconfig.json"} {
+		p := path.Join(dir, name)
+		if _, ok := r.allowed[p]; !ok {
+			continue
+		}
+		var cfg struct {
+			CompilerOptions struct {
+				BaseURL string              `json:"baseUrl"`
+				Paths   map[string][]string `json:"paths"`
+			} `json:"compilerOptions"`
+		}
+		if json.Unmarshal([]byte(jsonLineComment.ReplaceAllString(r.source(p).code, "")), &cfg) != nil {
+			continue
+		}
+		base := path.Join(dir, cfg.CompilerOptions.BaseURL)
+		keys := make([]string, 0, len(cfg.CompilerOptions.Paths))
+		for key := range cfg.CompilerOptions.Paths {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			return len(keys[i]) > len(keys[j]) || len(keys[i]) == len(keys[j]) && keys[i] < keys[j]
+		})
+		for _, key := range keys {
+			values := cfg.CompilerOptions.Paths[key]
+			if len(values) == 0 || !safe(values[0]) {
+				continue
+			}
+			if prefix, wildcard := strings.CutSuffix(key, "*"); wildcard && strings.HasPrefix(spec, prefix) && prefix != "" {
+				return path.Join(base, strings.Replace(values[0], "*", strings.TrimPrefix(spec, prefix), 1))
+			}
+			if spec == key {
+				return path.Join(base, values[0])
+			}
+		}
+	}
+	for _, name := range []string{"vite.config.js", "vite.config.ts", "vite.config.mjs", "vite.config.cjs"} {
+		p := path.Join(dir, name)
+		if _, ok := r.allowed[p]; !ok {
+			continue
+		}
+		code := r.source(p).code
+		for _, pattern := range []*regexp.Regexp{jsViteAliasResolve, jsViteAliasURL} {
+			for _, m := range pattern.FindAllStringSubmatch(code, -1) {
+				if key, value := m[1], m[2]; safe(value) && (spec == key || strings.HasPrefix(spec, key+"/")) {
+					return path.Join(dir, value, strings.TrimPrefix(strings.TrimPrefix(spec, key), "/"))
+				}
+			}
 		}
 	}
 	return ""
