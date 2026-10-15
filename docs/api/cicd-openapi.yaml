@@ -1,0 +1,606 @@
+openapi: 3.0.3
+info:
+  title: AICR CI/CD 与漏洞管理对接 API
+  version: "2026-10-15"
+  description: |
+    使用 API Token（请求头 `X-AICR-Token`）访问的接口。
+
+    **兼容性**：2026-10-15 的改造只新增接口和字段。带 `x-aicr-added: "2026-10-15"` 的接口、
+    参数和字段为本次新增；其余接口的路径、字段含义和状态码保持不变。
+
+    **错误格式**：新增接口统一返回 `{"error": {"code": "…", "message": "…"}}`；
+    401 未认证（令牌缺失、不存在、已停用或过期，或令牌所属用户被停用），403 无权限（缺少权限或项目不在范围内），
+    404 不存在，429 被限流。原有接口保留原错误格式（`{"error": "invalid_token"}` 等）。
+
+    **限流**：每个令牌每分钟默认 300 次（环境变量 `CICD_RATE_LIMIT_PER_MINUTE`，最低 60），
+    超限返回 429 并带 `Retry-After`；每个响应都带 `X-RateLimit-Limit`、`X-RateLimit-Remaining`、`X-RateLimit-Reset`。
+
+    **时间格式**：RFC3339，带服务器时区（如 `2026-10-15T10:20:00.123456+08:00`）。新增接口的时间带微秒，
+    以便同一秒内的两次更新仍能区分。
+
+    **分页**：列表接口使用游标分页，`page_size` 默认 100、最大 500；把上一页的 `next_cursor` 作为下一页的 `cursor`。
+    `next_cursor` 在最后一页也会返回（指向最后一条），可留作下次续拉。
+
+    **审计**：每次用有效令牌的调用写入审计日志（资源 `api_token`，记录令牌 ID 与前缀，不记录令牌明文）。
+servers:
+  - url: /api/v1/cicd
+security:
+  - AICRToken: []
+tags:
+  - name: scans
+    description: 发起与查询扫描
+  - name: findings
+    description: 发现（含跨扫描稳定标识）
+  - name: callbacks
+    description: 全局/项目级回调、投递记录与补发（新增）
+paths:
+  /scan:
+    post:
+      tags: [scans]
+      summary: 发起扫描
+      description: 权限 `scan:trigger`。可带 `callback_url` 登记按扫描回调。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id]
+              properties:
+                project_id: {type: string}
+                scan_type: {type: string, enum: [full, quick, agent, incremental], default: full}
+                priority: {type: integer}
+                config: {type: object}
+                changed_files: {type: array, items: {type: string}}
+                base_ref: {type: string}
+                head_ref: {type: string, description: 同时作为该扫描的分支（去掉 refs/heads/）}
+                base_sha: {type: string}
+                head_sha: {type: string}
+                callback_url: {type: string}
+                callback_token: {type: string}
+                trigger_source:
+                  type: string
+                  enum: [cicd, api]
+                  default: cicd
+                  x-aicr-added: "2026-10-15"
+                  description: 扫描来源标签；流水线用 cicd，漏洞管理系统等外部系统用 api
+                wait: {type: boolean}
+                timeout: {type: integer}
+      responses:
+        "202": {description: 已入队，返回 scan_id}
+        "200": {description: wait=true 且扫描已结束}
+        "400": {description: 参数错误}
+        "401": {description: 令牌无效}
+        "403": {description: 项目不可见或不在令牌项目范围内}
+        "404": {description: 项目不存在}
+        "408": {description: wait=true 超时}
+  /scan/{id}:
+    get:
+      tags: [scans]
+      summary: 查询扫描状态
+      description: |
+        权限 `scan:read`。原有字段保持不变（`status` 仍是 AICR 原始状态，如 `completed_with_warnings`），
+        并补充 R3 的扫描字段：`project_id`、`repo`、`branch`、`commit`、`normalized_status`、`raw_status`、
+        `trigger_source`、`triggered_by`、`created_at`、`finished_at`、`counts`。
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200":
+          description: 扫描状态
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - type: object
+                    properties:
+                      scan_id: {type: string}
+                      project: {type: string, description: 项目名称}
+                      status: {type: string, description: AICR 原始状态}
+                      scan_type: {type: string}
+                      total_files: {type: integer}
+                      scanned_files: {type: integer}
+                      findings: {type: integer}
+                      summary: {$ref: "#/components/schemas/SeverityCounts"}
+                      started_at: {type: string, nullable: true}
+                      completed_at: {type: string, nullable: true}
+                      error: {type: string}
+                  - $ref: "#/components/schemas/ScanIntegrationFields"
+        "401": {description: 令牌无效}
+        "403": {description: 无权访问}
+        "404": {description: 不存在}
+  /scan/{id}/findings:
+    get:
+      tags: [findings]
+      summary: 拉取某次扫描的发现（JSON）
+      description: |
+        权限 `finding:read` 或 `scan:read`。默认只返回已确认的正式发现；`include_review=true` 同时返回待复核候选。
+
+        每条记录保留原有全部字段（含原有 `fingerprint`、`status`、`cwe`、`confidence`，含义不变），
+        并新增：`finding_id`（稳定标识，尚未匹配时为 null）、`scan_id`、`repo`、`branch`、`commit`、`file`、
+        `line_start`、`line_end`、`rule_id`、`solution`、`first_seen_scan_id`、`last_seen_scan_id`、
+        `status_changed_at`、`reviewed_by`、`review_comment`、`extra`，以及完整的统一对象 `unified`（R1 字段表）。
+        `format=unified` 时 `findings` 直接是统一对象数组。
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - {name: severity, in: query, schema: {type: string}}
+        - {name: include_review, in: query, schema: {type: boolean}}
+        - name: format
+          in: query
+          x-aicr-added: "2026-10-15"
+          schema: {type: string, enum: [unified]}
+      responses:
+        "200": {description: 发现列表}
+        "401": {description: 令牌无效}
+        "403": {description: 无权访问}
+        "404": {description: 不存在}
+  /scan/{id}/sarif:
+    get:
+      tags: [findings]
+      summary: 拉取发现（SARIF 2.1.0）
+      description: 权限 `finding:read` 或 `scan:read`。已匹配的结果新增 `partialFingerprints.aicrFindingId/v1`（稳定 finding_id）。
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200": {description: SARIF 报告}
+  /scan/{id}/gate:
+    get:
+      tags: [scans]
+      summary: 质量门禁
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200": {description: 门禁结果}
+  /scan/{id}/callback:
+    post:
+      tags: [callbacks]
+      summary: 为单次扫描登记回调（原有）
+      description: |
+        权限 `scan:trigger`。请求体 `{"url": "...", "token": "..."}`。
+        改造后经由可靠投递队列发送（失败重试、投递记录），请求体在原有字段基础上增加扫描事件字段；
+        仅按扫描登记的接收方收到的 `status` 仍是 AICR 原始状态。与全局回调 url 和 token 相同时只发一次。
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200": {description: 已登记}
+  /findings:
+    get:
+      tags: [findings]
+      x-aicr-added: "2026-10-15"
+      summary: 跨扫描的增量发现（R2）
+      description: |
+        权限 `finding:read`。按 `updated_at` 升序、相同时间按 `finding_id` 升序返回；游标记录这两个值，
+        翻页期间的新增或更新既不丢也不重（被更新的发现以新版本出现在后面的页）。
+
+        同步建议：把响应的 `server_time` 减去几秒作为下一次的 `updated_since`，用 `finding_id` + `updated_at` 去重。
+
+        被删除的发现返回墓碑记录（`deleted: true`），保留 90 天；墓碑不受 `status`、`severity` 过滤影响。
+      parameters:
+        - {name: updated_since, in: query, description: RFC3339；返回 updated_at 晚于它的发现，不传从头开始, schema: {type: string, format: date-time}}
+        - {name: project_id, in: query, description: 可多个，逗号分隔, schema: {type: string}}
+        - {name: branch, in: query, schema: {type: string}}
+        - {name: status, in: query, description: "可多个，逗号分隔；默认 confirmed,false_positive,resolved", schema: {type: string}}
+        - {name: include_candidate, in: query, schema: {type: boolean}}
+        - {name: severity, in: query, description: 可多个，逗号分隔, schema: {type: string}}
+        - {name: scan_id, in: query, description: 只看该扫描发现过的发现, schema: {type: string}}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: 一页发现
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      oneOf:
+                        - $ref: "#/components/schemas/UnifiedFinding"
+                        - $ref: "#/components/schemas/Tombstone"
+                  next_cursor: {type: string}
+                  has_more: {type: boolean}
+                  server_time: {type: string, format: date-time}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+  /projects:
+    get:
+      tags: [scans]
+      x-aicr-added: "2026-10-15"
+      summary: 项目列表（R3）
+      description: 权限 `scan:list`。只返回令牌可见的项目（令牌所属用户可访问且在令牌项目范围内）。
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: 一页项目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/Project"}}
+                  next_cursor: {type: string}
+                  has_more: {type: boolean}
+                  server_time: {type: string}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /scans:
+    get:
+      tags: [scans]
+      x-aicr-added: "2026-10-15"
+      summary: 扫描列表（R3）
+      description: 权限 `scan:list`。包括网页、CI 和接口发起的扫描，按创建时间升序。
+      parameters:
+        - {name: project_id, in: query, description: 可多个，逗号分隔, schema: {type: string}}
+        - {name: branch, in: query, schema: {type: string}}
+        - {name: status, in: query, description: "queued、running、completed、failed、cancelled，可多个", schema: {type: string}}
+        - {name: created_since, in: query, schema: {type: string, format: date-time}}
+        - {name: finished_since, in: query, schema: {type: string, format: date-time}}
+        - {name: trigger_source, in: query, description: "web、cicd、api，可多个", schema: {type: string}}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: 一页扫描
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/Scan"}}
+                  next_cursor: {type: string}
+                  has_more: {type: boolean}
+                  server_time: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /callbacks:
+    post:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 创建回调（R4）
+      description: |
+        权限 `callback:manage`。`scope=token` 时令牌可见范围内所有项目的扫描都通知；`scope=project` 时只通知 `project_id`。
+        签名密钥 `secret` 可自带（至少 16 个字符），不传则生成；只在创建（或 `rotate_secret`）时返回一次。
+        只有在回调创建之后发生的事件才会投递给它。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CallbackInput"}
+            example:
+              name: 漏洞管理系统
+              scope: token
+              url: http://10.0.0.20:8080/hooks/aicr
+              token: "<回调令牌>"
+              events: [scan.completed, scan.failed, scan.cancelled]
+              enabled: true
+      responses:
+        "201":
+          description: 已创建（含一次性的 secret）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Callback"
+                  - type: object
+                    properties:
+                      secret: {type: string}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    get:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 列出令牌名下的回调
+      description: 权限 `callback:manage`。“令牌名下”包括同一令牌轮换前后的各代令牌。
+      parameters:
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: 回调列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/Callback"}}
+                  next_cursor: {type: string}
+                  has_more: {type: boolean}
+  /callbacks/{id}:
+    patch:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 修改回调（启用、停用、改地址、改事件、换令牌或密钥）
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CallbackInput"}
+      responses:
+        "200": {description: 修改后的回调；rotate_secret 或自带 secret 时含新 secret}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 删除回调（待重试的投递随之停止）
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200": {description: 已删除}
+        "404": {$ref: "#/components/responses/Error"}
+  /callbacks/{id}/test:
+    post:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 发送一条测试事件（callback.test）
+      description: 同步发送一次并返回投递记录；停用的回调也可测试。
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200":
+          description: 投递结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  event_id: {type: string}
+                  succeeded: {type: boolean}
+                  delivery: {$ref: "#/components/schemas/Delivery"}
+  /callbacks/{id}/deliveries:
+    get:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 投递记录（R5）
+      description: 权限 `callback:manage`。每次尝试一条记录，按时间倒序；保留 30 天。
+      parameters:
+        - $ref: "#/components/parameters/ID"
+        - {name: status, in: query, description: "pending、succeeded、failed，可多个", schema: {type: string}}
+        - {name: since, in: query, schema: {type: string, format: date-time}}
+        - $ref: "#/components/parameters/PageSize"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: 投递记录
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/Delivery"}}
+                  next_cursor: {type: string}
+                  has_more: {type: boolean}
+  /deliveries/{id}/redeliver:
+    post:
+      tags: [callbacks]
+      x-aicr-added: "2026-10-15"
+      summary: 手工补发一次
+      description: 使用原来的 `event_id` 同步发送一次，并新增一条投递记录。事件超过保留期返回 410。
+      parameters: [{$ref: "#/components/parameters/ID"}]
+      responses:
+        "200": {description: 补发结果}
+        "404": {$ref: "#/components/responses/Error"}
+        "410": {$ref: "#/components/responses/Error"}
+components:
+  securitySchemes:
+    AICRToken:
+      type: apiKey
+      in: header
+      name: X-AICR-Token
+      description: |
+        权限：`scan:trigger`、`scan:read`、`finding:read`、`project:read`，以及新增的 `scan:list`、`callback:manage`。
+        新权限需在创建令牌时显式勾选，旧令牌的权限不变。令牌可限定项目范围（`project_ids`）、设置过期时间，
+        并可通过 `POST /api/v1/api-tokens/{id}/rotate`（网页登录态）轮换。
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+    PageSize:
+      name: page_size
+      in: query
+      schema: {type: integer, default: 100, maximum: 500}
+    Cursor:
+      name: cursor
+      in: query
+      schema: {type: string}
+  responses:
+    Error:
+      description: 错误
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: {type: string, example: insufficient_scope}
+            message: {type: string}
+    SeverityCounts:
+      type: object
+      properties:
+        critical: {type: integer}
+        high: {type: integer}
+        medium: {type: integer}
+        low: {type: integer}
+        info: {type: integer}
+    UnifiedFinding:
+      type: object
+      x-aicr-added: "2026-10-15"
+      description: R1 统一发现对象，反映该问题在该分支上的最新状态。
+      properties:
+        finding_id: {type: string, example: fnd_9f3a1c2b4d5e6f7a8b9c0d1e, description: 稳定标识；同一项目同一分支的多次扫描中不变}
+        fingerprint: {type: string, example: "sha256:4be0c2…", description: 由项目、规则编号、规范化路径、规范化代码片段哈希生成；不含行号和提交号}
+        project_id: {type: string}
+        repo: {type: string, description: 仓库地址（去掉凭据）或上传项目的名称}
+        branch: {type: string, description: 扫描分支；上传源码的项目为 main 或 default}
+        commit: {type: string, description: 最近一次扫描的提交号；上传源码时为空}
+        scan_id: {type: string, description: 最近一次涉及它的扫描（resolved 时为判定已修复的扫描）}
+        first_seen_scan_id: {type: string}
+        last_seen_scan_id: {type: string, description: 最近一次仍然发现它的扫描}
+        file: {type: string}
+        line_start: {type: integer}
+        line_end: {type: integer}
+        rule_id: {type: string, description: 工具规则编号；模型发现为 aicr.cwe-<n>}
+        cwe: {type: array, items: {type: string}}
+        title: {type: string}
+        description: {type: string}
+        solution: {type: string}
+        severity: {type: string, enum: [critical, high, medium, low, info]}
+        confidence: {type: string, enum: [high, medium, low, ""]}
+        status: {type: string, enum: [candidate, confirmed, false_positive, resolved]}
+        status_changed_at: {type: string, format: date-time}
+        reviewed_by: {type: string}
+        review_comment: {type: string, description: 误报一定有理由（审核人填写的理由，或 AICR 自动复核的结论）}
+        code_snippet: {type: string}
+        created_at: {type: string, format: date-time, description: 首次发现时间（首次发现它的扫描的创建时间）}
+        updated_at: {type: string, format: date-time, description: 任何字段或状态变化时更新}
+        extra:
+          type: object
+          description: AICR 原始信息，如 aicr_finding_id、aicr_status、verification_status、confidence_tier、scanner、status_source
+    Tombstone:
+      type: object
+      x-aicr-added: "2026-10-15"
+      properties:
+        finding_id: {type: string}
+        deleted: {type: boolean, enum: [true]}
+        project_id: {type: string}
+        branch: {type: string}
+        updated_at: {type: string, format: date-time}
+    Project:
+      type: object
+      x-aicr-added: "2026-10-15"
+      properties:
+        project_id: {type: string}
+        name: {type: string}
+        repo: {type: string}
+        repo_type: {type: string}
+        default_branch: {type: string}
+        branches: {type: array, items: {type: string}}
+        created_at: {type: string}
+        updated_at: {type: string}
+    ScanIntegrationFields:
+      type: object
+      x-aicr-added: "2026-10-15"
+      properties:
+        project_id: {type: string}
+        repo: {type: string}
+        branch: {type: string}
+        commit: {type: string}
+        normalized_status: {type: string, enum: [queued, running, completed, failed, cancelled]}
+        raw_status: {type: string, description: "AICR 原始状态：pending、running、paused、completed、completed_with_warnings、failed、cancelled"}
+        trigger_source: {type: string, enum: [web, cicd, api]}
+        triggered_by: {type: string}
+        created_at: {type: string}
+        started_at: {type: string}
+        finished_at: {type: string}
+        counts:
+          type: object
+          properties:
+            by_severity: {$ref: "#/components/schemas/SeverityCounts"}
+            by_status:
+              type: object
+              properties:
+                candidate: {type: integer}
+                confirmed: {type: integer}
+                false_positive: {type: integer}
+    Scan:
+      x-aicr-added: "2026-10-15"
+      allOf:
+        - type: object
+          properties:
+            scan_id: {type: string}
+            status: {type: string, enum: [queued, running, completed, failed, cancelled], description: paused 计为 running}
+            scan_type: {type: string}
+            error: {type: string}
+        - $ref: "#/components/schemas/ScanIntegrationFields"
+    CallbackInput:
+      type: object
+      properties:
+        name: {type: string}
+        scope: {type: string, enum: [token, project], default: token}
+        project_id: {type: string, description: scope=project 时必填}
+        url: {type: string, description: 不能是回环或链路本地地址，内网地址可以}
+        token: {type: string, description: 放在 Authorization Bearer 和 X-AICR-Callback-Token；传空字符串清除}
+        secret: {type: string, minLength: 16, description: 签名密钥；不传则生成}
+        rotate_secret: {type: boolean, description: 仅修改时使用，生成新密钥}
+        events:
+          type: array
+          items: {type: string, enum: [scan.completed, scan.failed, scan.cancelled, finding.updated]}
+          description: 默认三种扫描事件
+        enabled: {type: boolean, default: true}
+    Callback:
+      type: object
+      properties:
+        callback_id: {type: string}
+        name: {type: string}
+        scope: {type: string}
+        project_id: {type: string, nullable: true}
+        url: {type: string}
+        events: {type: array, items: {type: string}}
+        enabled: {type: boolean}
+        has_token: {type: boolean}
+        signing: {type: object}
+        created_at: {type: string}
+        updated_at: {type: string}
+    Delivery:
+      type: object
+      properties:
+        delivery_id: {type: string}
+        callback_id: {type: string}
+        event_id: {type: string}
+        event: {type: string}
+        attempt: {type: integer}
+        url: {type: string}
+        status_code: {type: integer, description: 0 表示没有拿到 HTTP 响应（超时、连接失败）}
+        error: {type: string}
+        duration_ms: {type: integer}
+        created_at: {type: string}
+        next_retry_at: {type: string, description: 计划的下一次重试时间，没有则为空}
+        final_status: {type: string, enum: [pending, succeeded, failed]}
+    ScanEvent:
+      type: object
+      x-aicr-added: "2026-10-15"
+      description: |
+        `scan.completed`、`scan.failed`、`scan.cancelled` 的请求体（POST 到回调地址）。同时包含原按扫描回调的全部字段
+        （scan_type、total_files、scanned_files、findings、summary、started_at、completed_at、error）。
+
+        请求头：`Content-Type: application/json`；`Authorization: Bearer <token>` 与 `X-AICR-Callback-Token`（登记了令牌时）；
+        `X-AICR-Event-Id`（= event_id）；`X-AICR-Event`；`X-AICR-Delivery-Id`；
+        `X-AICR-Timestamp`（Unix 秒）与 `X-AICR-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + 原始请求体)>`（全局/项目回调）。
+
+        投递规则：超时 15 秒，2xx 成功；5xx、408、429、超时与连接失败依次在 30 秒、2 分钟、10 分钟、1 小时、6 小时后重试（共 5 次），
+        429 按 `Retry-After` 等待；其他 4xx 不重试。重试与补发的 event_id 不变，接收方据此幂等。
+      properties:
+        event_id: {type: string, example: evt_7c1d9a…}
+        event: {type: string, enum: [scan.completed, scan.failed, scan.cancelled]}
+        occurred_at: {type: string}
+        scan_id: {type: string}
+        project_id: {type: string}
+        repo: {type: string}
+        branch: {type: string}
+        commit: {type: string}
+        trigger_source: {type: string, enum: [web, cicd, api]}
+        status: {type: string, description: "规范化状态；仅按扫描登记的接收方收到 AICR 原始状态"}
+        raw_status: {type: string}
+        counts: {$ref: "#/components/schemas/SeverityCounts"}
+        confirmed_count: {type: integer}
+        candidate_count: {type: integer}
+    FindingUpdatedEvent:
+      type: object
+      x-aicr-added: "2026-10-15"
+      description: 同一项目一分钟内的发现状态变化合并为一条，仅作提示，明细以 GET /findings 为准。
+      properties:
+        event_id: {type: string}
+        event: {type: string, enum: [finding.updated]}
+        occurred_at: {type: string}
+        project_id: {type: string}
+        count: {type: integer}
+        finding_ids: {type: array, maxItems: 100, items: {type: string}}
+        truncated: {type: boolean}
+        window_start: {type: string}
+        window_end: {type: string}

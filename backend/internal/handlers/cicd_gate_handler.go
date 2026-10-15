@@ -15,7 +15,7 @@ import (
 // baseline: empty (none), "latest" (latest finished full scan of the project
 // before this one) or a scan id of the same project.
 func (h *Handler) CICDGetQualityGate(c *gin.Context) {
-	user, err := h.validateAPIToken(c.GetString("api_token"), "finding:read", "scan:read")
+	principal, err := h.cicdAuthenticate(c, "finding:read", "scan:read")
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
 		return
@@ -25,7 +25,7 @@ func (h *Handler) CICDGetQualityGate(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canUserAccessProject(user, task.Project) {
+	if !h.principalCanAccessProject(principal, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}

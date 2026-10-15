@@ -1275,7 +1275,8 @@ func isAllowedFindingStatus(status string) bool {
 func (h *Handler) UpdateFindingStatus(c *gin.Context) {
 	id := c.Param("id")
 	var req struct {
-		Status string `json:"status" binding:"required,oneof=open confirmed fixed false_positive ignored"`
+		Status        string `json:"status" binding:"required,oneof=open confirmed fixed false_positive ignored"`
+		ReviewComment string `json:"review_comment"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
@@ -1311,6 +1312,7 @@ func (h *Handler) UpdateFindingStatus(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge_update_failed"})
 		return
 	}
+	h.syncFindingReview(c, []string{finding.ID}, req.ReviewComment)
 	c.JSON(http.StatusOK, gin.H{"message": "状态已更新"})
 }
 

@@ -1,6 +1,6 @@
 # AICR 文档索引
 
-`backend/configs/` 以前混放了配置说明、实现记录和扫描复盘。现在按用途分为三类：
+`backend/configs/` 以前混放了配置说明、实现记录和扫描复盘。现在按用途分为三类，另有接口说明放在 `api/`：
 
 | 目录 | 内容 | 什么时候看 |
 |---|---|---|
@@ -10,12 +10,19 @@
 
 文件名中的日期是写作日期，内容可能已被后续改动覆盖；以代码和测试为准。
 
+## api
+
+| 文件 | 主题 |
+|---|---|
+| [cicd-openapi.yaml](api/cicd-openapi.yaml) | `/api/v1/cicd` 接口的 OpenAPI 说明（标注了 2026-10-15 新增的接口和字段） |
+
 ## guides
 
 | 文件 | 主题 |
 |---|---|
 | [SUPPORT_MATRIX.md](guides/SUPPORT_MATRIX.md) | 语言、框架、入口识别与安全模型支持矩阵 |
 | [CI_INTEGRATION.md](guides/CI_INTEGRATION.md) | CLI、质量门禁、基线对比、PR/MR 评论、SARIF 上传 |
+| [VULN_MGMT_INTEGRATION.md](guides/VULN_MGMT_INTEGRATION.md) | 漏洞管理系统对接：稳定发现标识、增量同步、全局回调、签名校验 |
 | [EVALUATION.md](guides/EVALUATION.md) | 标注集评测、公开基准导入、回放与稳定性指标 |
 | [AUDIT_KNOWLEDGE.md](guides/AUDIT_KNOWLEDGE.md) | 审计知识包准入流程 |
 | [SEC_LLM_PROVIDER.md](guides/SEC_LLM_PROVIDER.md) | 公司内部 SEC LLM 提供方接入 |
@@ -27,6 +34,7 @@
 
 | 日期 | 文件 | 主题 |
 |---|---|---|
+| 2026-10-15 | [VULN_MGMT_INTEGRATION_20261015.md](changes/VULN_MGMT_INTEGRATION_20261015.md) | 对接漏洞管理系统的接口改造（R1–R7）与变更日志 |
 | 2026-10-13 | [HARDENING_20261013.md](changes/HARDENING_20261013.md) | 提示词注入防护、评测与 CI、覆盖面、成本、CI/CD 与修复闭环、平台安全、工程化 |
 | 2026-10-13 | [FP_REDUCTION_AND_RECALL_20261013.md](changes/FP_REDUCTION_AND_RECALL_20261013.md) | 降低误报与提高检出率 |
 | 2026-09-17 | [PROMPT_AUTH_LOGIN_LIMIT_FIX_20260917.md](changes/PROMPT_AUTH_LOGIN_LIMIT_FIX_20260917.md) | 提示词全局权限与登录限流 |

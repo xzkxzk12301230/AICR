@@ -159,9 +159,18 @@ func EnqueueScan(db *gorm.DB, task *models.ScanTask, submissionContexts ...conte
 	if task.QueuedAt == nil {
 		task.QueuedAt = &now
 	}
+	// Fix the branch at queue time: findings are tracked per project branch
+	// and the project's configured branch may change later.
+	if strings.TrimSpace(task.Branch) == "" {
+		task.Branch = strings.TrimPrefix(strings.TrimSpace(project.RepoBranch), "refs/heads/")
+	}
+	if strings.TrimSpace(task.CommitSHA) == "" {
+		task.CommitSHA = PrimarySourceRevision(task, &project)
+	}
 	if err := db.Model(&models.ScanTask{}).Where("id = ?", task.ID).Updates(map[string]interface{}{
 		"status": "pending", "phase": "queued", "priority": task.Priority,
 		"max_attempts": task.MaxAttempts, "queued_at": task.QueuedAt, "config": task.Config,
+		"branch": task.Branch, "commit_sha": task.CommitSHA,
 	}).Error; err != nil {
 		return err
 	}

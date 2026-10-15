@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -27,8 +26,7 @@ type cicdCallbackConfig struct {
 }
 
 func (h *Handler) CICDRegisterCallback(c *gin.Context) {
-	token := c.GetString("api_token")
-	user, err := h.validateAPIToken(token, "scan:trigger")
+	principal, err := h.cicdAuthenticate(c, "scan:trigger")
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
 		return
@@ -40,7 +38,7 @@ func (h *Handler) CICDRegisterCallback(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canUserAccessProject(user, task.Project) {
+	if !h.principalCanAccessProject(principal, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -67,22 +65,31 @@ func (h *Handler) CICDRegisterCallback(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"message": "callback registered", "url": req.URL})
 }
 
-func (h *Handler) saveCICDCallback(scanID, callbackURL, token string) error {
-	callbackURL = strings.TrimSpace(callbackURL)
+// validateCallbackURL applies the callback address rule shared by per-scan
+// and registered callbacks: a URL whose host does not resolve to a loopback
+// or link-local address (private network addresses are allowed).
+func validateCallbackURL(raw string) (string, error) {
+	callbackURL := strings.TrimSpace(raw)
 	parsed, err := url.ParseRequestURI(callbackURL)
 	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
-		return fmt.Errorf("invalid callback url")
+		return "", fmt.Errorf("invalid callback url")
 	}
-
-	host := parsed.Hostname()
-	ips, err := net.LookupIP(host)
+	ips, err := net.LookupIP(parsed.Hostname())
 	if err != nil {
-		return fmt.Errorf("unable to resolve host")
+		return "", fmt.Errorf("unable to resolve host")
 	}
 	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-			return fmt.Errorf("callback url cannot point to loopback or link-local addresses")
+		if !callbackAddressAllowed(ip) {
+			return "", fmt.Errorf("callback url cannot point to loopback or link-local addresses")
 		}
+	}
+	return callbackURL, nil
+}
+
+func (h *Handler) saveCICDCallback(scanID, callbackURL, token string) error {
+	callbackURL, err := validateCallbackURL(callbackURL)
+	if err != nil {
+		return err
 	}
 	encryptedToken := ""
 	if strings.TrimSpace(token) != "" {
@@ -133,50 +140,12 @@ func (h *Handler) waitAndDispatchCICDCallback(scanID string) {
 	}
 }
 
+// dispatchCICDCallback notifies the receivers of a finished scan. Delivery
+// goes through the durable callback queue (retries, delivery records); the
+// per-scan callback is merged with registered callbacks that share its url
+// and token, and is still sent at most once.
 func (h *Handler) dispatchCICDCallback(scanID string) {
-	if h.cicdCallbackAlreadySent(scanID) {
-		return
-	}
-	cfg, err := h.loadCICDCallback(scanID)
-	if err != nil || cfg == nil || cfg.URL == "" {
-		return
-	}
-
-	var task models.ScanTask
-	if err := h.DB.First(&task, "id = ?", scanID).Error; err != nil {
-		return
-	}
-	if !isTerminalScanStatus(task.Status) {
-		return
-	}
-
-	payload, _ := json.Marshal(callbackPayload(&task))
-	req, err := http.NewRequest(http.MethodPost, cfg.URL, bytes.NewReader(payload))
-	if err != nil {
-		h.recordCICDCallbackResult(scanID, false, callbackError(err))
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "AICR-CICD-Callback/1.0")
-	if cfg.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+cfg.Token)
-		req.Header.Set("X-AICR-Callback-Token", cfg.Token)
-	}
-
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		h.recordCICDCallbackResult(scanID, false, callbackError(err))
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		h.recordCICDCallbackResult(scanID, false, fmt.Sprintf("callback status %d", resp.StatusCode))
-		return
-	}
-
-	h.markCICDCallbackSent(scanID)
-	h.recordCICDCallbackResult(scanID, true, "ok")
+	h.emitScanEvent(scanID)
 }
 
 func (h *Handler) cicdCallbackAlreadySent(scanID string) bool {

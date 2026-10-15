@@ -399,9 +399,10 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Status     string   `json:"status"`
-		Confidence *float64 `json:"confidence"`
-		Suggestion string   `json:"suggestion"`
+		Status        string   `json:"status"`
+		Confidence    *float64 `json:"confidence"`
+		Suggestion    string   `json:"suggestion"`
+		ReviewComment string   `json:"review_comment"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
@@ -450,6 +451,9 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 				return
 			}
 			h.refreshScanFindingCounts(task.ID)
+			h.syncFindingReview(c, []string{finding.ID}, req.ReviewComment)
+		} else {
+			h.syncFindingRows(finding.ID)
 		}
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "finding updated"})

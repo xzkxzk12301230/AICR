@@ -12,6 +12,7 @@ import (
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/auth"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
 
 // ==================== 成员管理 ====================
@@ -344,6 +345,9 @@ func (h *Handler) ListAPITokens(c *gin.Context) {
 			"token_prefix":  token.TokenPrefix,
 			"token_preview": token.TokenPrefix,
 			"scopes":        parseAPITokenScopes(token.Scopes),
+			"project_ids":   nonNilStrings(parseAPITokenProjectIDs(token.ProjectIDs)),
+			"lineage_id":    apiTokenLineage(token),
+			"rotated_from":  token.RotatedFromID,
 			"last_used_at":  token.LastUsedAt,
 			"expires_at":    token.ExpiresAt,
 			"is_active":     token.IsActive,
@@ -361,9 +365,14 @@ func (h *Handler) CreateAPIToken(c *gin.Context) {
 		ExpiresAt   *string  `json:"expires_at"` // ISO8601
 		ExpiresDays int      `json:"expires_days"`
 		Scopes      []string `json:"scopes"`
+		ProjectIDs  []string `json:"project_ids"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+		return
+	}
+	projectIDs, ok := h.validateTokenProjectIDs(c, req.ProjectIDs)
+	if !ok {
 		return
 	}
 
@@ -385,17 +394,25 @@ func (h *Handler) CreateAPIToken(c *gin.Context) {
 		expiresAt = &value
 	}
 
+	projectIDsRaw, _ := json.Marshal(projectIDs)
+	tokenID := uuid.New().String()
 	apiToken := models.APIToken{
+		Base:        models.Base{ID: tokenID},
 		UserID:      userID,
 		Name:        req.Name,
 		TokenHash:   hashed,
 		TokenPrefix: token[:12],
 		Scopes:      string(scopesRaw),
+		ProjectIDs:  string(projectIDsRaw),
+		LineageID:   tokenID,
 		ExpiresAt:   expiresAt,
 		IsActive:    true,
 	}
 
-	h.DB.Create(&apiToken)
+	if err := h.DB.Create(&apiToken).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "create_failed"})
+		return
+	}
 
 	// 只在创建时返回完整 token
 	c.JSON(http.StatusCreated, gin.H{
@@ -404,6 +421,8 @@ func (h *Handler) CreateAPIToken(c *gin.Context) {
 		"token":        token, // 完整 token，仅此一次显示
 		"token_prefix": apiToken.TokenPrefix,
 		"scopes":       scopes,
+		"project_ids":  projectIDs,
+		"lineage_id":   apiToken.LineageID,
 		"expires_at":   apiToken.ExpiresAt,
 		"created_at":   apiToken.CreatedAt,
 	})
@@ -453,10 +472,12 @@ func parseAPITokenScopes(raw string) []string {
 
 func normalizeAPITokenScopes(values []string) []string {
 	allowed := map[string]bool{
-		"scan:trigger": true,
-		"scan:read":    true,
-		"project:read": true,
-		"finding:read": true,
+		scopeScanTrigger:    true,
+		scopeScanRead:       true,
+		scopeProjectRead:    true,
+		scopeFindingRead:    true,
+		scopeScanList:       true,
+		scopeCallbackManage: true,
 	}
 	defaults := []string{"scan:trigger", "scan:read", "project:read", "finding:read"}
 	if len(values) == 0 {

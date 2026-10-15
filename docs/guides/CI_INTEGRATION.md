@@ -6,7 +6,7 @@
 
 ## 1. 准备
 
-1. 在 AICR 中为 CI 创建 API Token，作用域至少包含 `scan:trigger`、`scan:read`、`finding:read`。
+1. 在 AICR 中为 CI 创建 API Token，作用域至少包含 `scan:trigger`、`scan:read`、`finding:read`。可在「项目范围」里只勾选流水线涉及的项目；令牌可轮换，旧令牌在宽限期内仍可使用。对接漏洞管理系统（列出扫描、全局回调、增量同步发现）见 [VULN_MGMT_INTEGRATION.md](VULN_MGMT_INTEGRATION.md)。
 2. 在 CI 中保存为密钥 `AICR_TOKEN`，并配置 `AICR_SERVER`（如 `https://aicr.example.com`）和 `AICR_PROJECT`（项目 ID）。
 
 ## 2. 常用命令

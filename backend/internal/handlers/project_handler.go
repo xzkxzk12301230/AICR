@@ -201,6 +201,7 @@ func (h *Handler) DeleteProject(c *gin.Context) {
 		return
 	}
 	h.DB.Delete(&models.Project{}, "id = ?", id)
+	h.syncProjectFindingTracks(id)
 	h.recordAuditLog(middleware.GetUserID(c), "delete_project", "project", id, c)
 	c.JSON(http.StatusOK, gin.H{"message": "已删除"})
 }
@@ -232,6 +233,7 @@ func (h *Handler) RestoreProject(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "restore_error"})
 		return
 	}
+	h.syncProjectFindingTracks(id)
 	h.recordAuditLog(middleware.GetUserID(c), "restore_project", "project", id, c)
 	c.JSON(http.StatusOK, gin.H{"message": "project restored"})
 }
@@ -251,6 +253,7 @@ func (h *Handler) PermanentDeleteProject(c *gin.Context) {
 		_ = os.RemoveAll(filepath.Join("./uploads", project.ID))
 	}
 	h.DB.Unscoped().Delete(&models.Project{}, "id = ?", id)
+	h.syncProjectFindingTracks(id)
 	h.recordAuditLog(middleware.GetUserID(c), "permanent_delete_project", "project", id, c)
 	c.JSON(http.StatusOK, gin.H{"message": "project permanently deleted"})
 }

@@ -95,7 +95,7 @@ func scheduleCoverageContinuation(db *gorm.DB, task *models.ScanTask, uncovered 
 		return decision
 	}
 	raw, _ := json.Marshal(config)
-	next := &models.ScanTask{ProjectID: task.ProjectID, UserID: task.UserID, Status: "pending", ScanType: "incremental", Config: string(raw), Priority: task.Priority}
+	next := &models.ScanTask{ProjectID: task.ProjectID, UserID: task.UserID, Status: "pending", ScanType: "incremental", Config: string(raw), Priority: task.Priority, TriggerSource: task.TriggerSource, Branch: task.Branch, CommitSHA: task.CommitSHA}
 	if err := db.Create(next).Error; err != nil {
 		decision.Scheduled, decision.Reason = false, "create_failed"
 		return decision

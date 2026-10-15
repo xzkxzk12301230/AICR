@@ -347,7 +347,7 @@ func (h *Handler) ReceiveRepositoryWebhook(c *gin.Context) {
 		return
 	}
 	defer releaseSubmission()
-	task := models.ScanTask{ProjectID: hook.ProjectID, UserID: hook.CreatorID, Status: "pending", ScanType: hook.ScanType, Config: string(cfg)}
+	task := models.ScanTask{ProjectID: hook.ProjectID, UserID: hook.CreatorID, Status: "pending", ScanType: hook.ScanType, Config: string(cfg), TriggerSource: "cicd"}
 	if h.DB.Create(&task).Error != nil {
 		c.JSON(500, gin.H{"error": "task_create_failed"})
 		return

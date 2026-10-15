@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { Card, Table, Button, Modal, Form, Input, Select, Tag, Space, message, Popconfirm, Tabs, InputNumber, Avatar } from 'antd'
-import { PlusOutlined, EditOutlined, DeleteOutlined, KeyOutlined, CopyOutlined, LockOutlined, TeamOutlined } from '@ant-design/icons'
+import { PlusOutlined, EditOutlined, DeleteOutlined, KeyOutlined, CopyOutlined, LockOutlined, TeamOutlined, SyncOutlined } from '@ant-design/icons'
 import PageHeader from '@/components/PageHeader'
 import { StatusPill, PageStats, TableToolbar } from '@/components/Pills'
-import { memberAPI } from '@/lib/api'
+import { memberAPI, projectAPI } from '@/lib/api'
 import { useAuthStore, ROLE_LABELS } from '@/store/auth'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
@@ -33,6 +33,10 @@ export default function Members() {
   const [tokenModal, setTokenModal] = useState(false)
   const [newToken, setNewToken] = useState('')
   const [tokenForm] = Form.useForm()
+  const [projectOptions, setProjectOptions] = useState<{ value: string; label: string }[]>([])
+  const [rotating, setRotating] = useState<any>(null)
+  const [rotatedToken, setRotatedToken] = useState('')
+  const [rotateForm] = Form.useForm()
 
   const isSuperAdmin = user?.role === 'super_admin'
 
@@ -59,6 +63,35 @@ export default function Members() {
       setTokens(res?.items || res || [])
     } catch {
       // The shared API interceptor reports the request error.
+    }
+  }
+
+  const loadProjectOptions = async () => {
+    try {
+      const res: any = await projectAPI.list({ page: 1, page_size: 500 })
+      setProjectOptions((res?.items || []).map((p: any) => ({ value: p.id, label: p.name })))
+    } catch {
+      // The shared API interceptor reports the request error.
+    }
+  }
+
+  const projectName = (id: string) => projectOptions.find((p) => p.value === id)?.label || id.slice(0, 8)
+
+  const openRotate = (record: any) => {
+    setRotating(record)
+    setRotatedToken('')
+    rotateForm.setFieldsValue({ grace_days: 7 })
+  }
+
+  const handleRotateToken = async () => {
+    try {
+      const values = await rotateForm.validateFields()
+      const res: any = await memberAPI.rotateToken(rotating.id, { grace_days: values.grace_days ?? 7 })
+      setRotatedToken(res.token || '')
+      loadTokens()
+      message.success(t('members.tokenRotateSuccess', '已生成新 Token，旧 Token 将在宽限期后失效'))
+    } catch {
+      // Validation and request errors are presented by the form or API interceptor.
     }
   }
 
@@ -235,7 +268,7 @@ export default function Members() {
                 <>
                   <TableToolbar
                     right={
-                      <Button type="primary" icon={<KeyOutlined />} onClick={() => { setTokenModal(true); setNewToken(''); tokenForm.resetFields() }}>
+                      <Button type="primary" icon={<KeyOutlined />} onClick={() => { setTokenModal(true); setNewToken(''); tokenForm.resetFields(); loadProjectOptions() }}>
                         {t('members.createToken', '创建 Token')}
                       </Button>
                     }
@@ -254,6 +287,12 @@ export default function Members() {
                         render: (v: string[]) => v?.map((s) => <Tag key={s}>{s}</Tag>),
                       },
                       {
+                        title: t('members.tokenProjects', '项目范围'),
+                        dataIndex: 'project_ids',
+                        key: 'project_ids',
+                        render: (v: string[]) => v?.length ? v.map((id) => <Tag key={id} color="blue">{projectName(id)}</Tag>) : <span className="table-sub-text">{t('members.allAccessibleProjects', '全部可访问项目')}</span>,
+                      },
+                      {
                         title: t('members.lastUsed', '最后使用'),
                         dataIndex: 'last_used_at',
                         key: 'last_used_at',
@@ -269,9 +308,12 @@ export default function Members() {
                         title: t('members.action', '操作'),
                         key: 'action',
                         render: (_: any, r: any) => (
-                          <Popconfirm title={t('members.deleteTokenConfirm', '确定删除此 Token？')} onConfirm={async () => { await memberAPI.deleteToken(r.id); loadTokens() }}>
-                            <Button size="small" danger icon={<DeleteOutlined />} />
-                          </Popconfirm>
+                          <Space>
+                            <Button size="small" icon={<SyncOutlined />} disabled={!r.is_active} title={t('members.rotateToken', '轮换')} onClick={() => openRotate(r)} />
+                            <Popconfirm title={t('members.deleteTokenConfirm', '确定删除此 Token？')} onConfirm={async () => { await memberAPI.deleteToken(r.id); loadTokens() }}>
+                              <Button size="small" danger icon={<DeleteOutlined />} />
+                            </Popconfirm>
+                          </Space>
                         ),
                       },
                     ]}
@@ -280,7 +322,7 @@ export default function Members() {
               ),
             },
           ]}
-          onChange={(key) => { if (key === 'tokens') loadTokens() }}
+          onChange={(key) => { if (key === 'tokens') { loadTokens(); loadProjectOptions() } }}
         />
       </Card>
 
@@ -359,11 +401,46 @@ export default function Members() {
                   { value: 'scan:read', label: t('members.scopeScanRead', '读取扫描结果') },
                   { value: 'project:read', label: t('members.scopeProjectRead', '读取项目') },
                   { value: 'finding:read', label: t('members.scopeFindingRead', '读取漏洞') },
+                  { value: 'scan:list', label: t('members.scopeScanList', '列出项目与扫描') },
+                  { value: 'callback:manage', label: t('members.scopeCallbackManage', '管理回调与投递记录') },
                 ]}
               />
             </Form.Item>
+            <Form.Item name="project_ids" label={t('members.tokenProjectsLabel', '项目范围（留空 = 我可访问的全部项目）')}>
+              <Select mode="multiple" allowClear optionFilterProp="label" options={projectOptions} placeholder={t('members.tokenProjectsPlaceholder', '不限')} />
+            </Form.Item>
             <Form.Item name="expires_days" label={t('members.expiresDays', '有效期（天，0=永久）')}>
               <InputNumber min={0} max={365} placeholder="0" style={{ width: '100%' }} />
+            </Form.Item>
+          </Form>
+        )}
+      </Modal>
+
+      {/* Token 轮换 */}
+      <Modal
+        title={t('members.rotateApiToken', '轮换 API Token')}
+        open={Boolean(rotating)}
+        onCancel={() => setRotating(null)}
+        footer={rotatedToken ? [<Button key="close" onClick={() => setRotating(null)}>{t('common.close', '关闭')}</Button>] : [
+          <Button key="cancel" onClick={() => setRotating(null)}>{t('common.cancel', '取消')}</Button>,
+          <Button key="rotate" type="primary" onClick={handleRotateToken}>{t('members.rotateToken', '轮换')}</Button>,
+        ]}
+      >
+        {rotatedToken ? (
+          <div className="space-y-3">
+            <p className="text-orange-500 font-medium">⚠️ {t('members.tokenSaveWarning', '请妥善保存，此 Token 仅显示一次！')}</p>
+            <Input.Group compact>
+              <Input value={rotatedToken} readOnly style={{ width: 'calc(100% - 80px)' }} />
+              <Button type="primary" icon={<CopyOutlined />} onClick={() => { navigator.clipboard.writeText(rotatedToken); message.success(t('members.copied', '已复制')) }}>
+                {t('common.copy', '复制')}
+              </Button>
+            </Input.Group>
+          </div>
+        ) : (
+          <Form form={rotateForm} layout="vertical">
+            <p className="table-sub-text">{t('members.rotateHint', '新 Token 继承原 Token 的权限、项目范围与已登记的回调；旧 Token 在宽限期内仍可使用，便于对接方切换。')}</p>
+            <Form.Item name="grace_days" label={t('members.graceDays', '旧 Token 宽限期（天，0 = 立即停用）')}>
+              <InputNumber min={0} max={90} style={{ width: '100%' }} />
             </Form.Item>
           </Form>
         )}
