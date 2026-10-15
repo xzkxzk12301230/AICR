@@ -70,7 +70,48 @@ func (r *repositoryEvidenceResolver) referenceIdentifier(q ai.EvidenceRequest) s
 }
 
 func symbolOccurrence(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `(?:$|[^A-Za-z0-9_$])`)
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(` + regexp.QuoteMeta(name) + `)(?:$|[^A-Za-z0-9_$])`)
+}
+
+// symbolCall matches name( : the call form of a generic function name.
+func symbolCall(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(` + regexp.QuoteMeta(name) + `)\s*\(`)
+}
+
+// functionDeclaration reports whether code declares name as a function.
+func functionDeclaration(name, code string) bool {
+	short := regexp.QuoteMeta(name[strings.LastIndex(name, ".")+1:])
+	value := `\s*[:=]\s*(?:async\s+)?(?:function\b|\(|[A-Za-z_$][A-Za-z0-9_$]*\s*=>)`
+	return regexp.MustCompile(`\b(?:function\*?|def|func)\s+` + short + `\b` +
+		`|(?:^|[^A-Za-z0-9_$.])` + short + value + `|\bexports\.` + short + value).MatchString(code)
+}
+
+// referenceInCode reports whether the line uses the name outside a string
+// literal. On 2026-10-14 a search for idurar's helpers `image` returned 33
+// "uses", mostly MIME strings such as 'image/png' in upload filters.
+func referenceInCode(line string, occurrence *regexp.Regexp) bool {
+	for _, loc := range occurrence.FindAllStringSubmatchIndex(line, -1) {
+		if !insideStringLiteral(line, loc[2]) {
+			return true
+		}
+	}
+	return false
+}
+
+// insideStringLiteral tracks ', " and ` quotes up to pos on one line.
+func insideStringLiteral(line string, pos int) bool {
+	var quote byte
+	for i := 0; i < pos && i < len(line); i++ {
+		switch c := line[i]; {
+		case quote != 0 && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"' || c == '`'):
+			quote = c
+		}
+	}
+	return quote != 0
 }
 
 func symbolDeclaration(name string) *regexp.Regexp {
@@ -88,7 +129,10 @@ type symbolReferenceSite struct {
 // symbolReferenceSites lists literal occurrences of name outside skipFile,
 // ignoring comment-only lines; it stops after limit sites.
 func (r *repositoryEvidenceResolver) symbolReferenceSites(ctx context.Context, name, skipFile string, limit int) []symbolReferenceSite {
-	occurrence := symbolOccurrence(name)
+	return r.symbolSites(ctx, name, symbolOccurrence(name), skipFile, limit)
+}
+
+func (r *repositoryEvidenceResolver) symbolSites(ctx context.Context, name string, occurrence *regexp.Regexp, skipFile string, limit int) []symbolReferenceSite {
 	paths := make([]string, 0, len(r.allowed))
 	for path := range r.allowed {
 		paths = append(paths, path)
@@ -111,7 +155,7 @@ func (r *repositoryEvidenceResolver) symbolReferenceSites(ctx context.Context, n
 			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "<!--") {
 				continue
 			}
-			if occurrence.MatchString(line) {
+			if referenceInCode(line, occurrence) {
 				sites = append(sites, symbolReferenceSite{path: path, line: i + 1})
 				if len(sites) >= limit {
 					break
@@ -147,12 +191,23 @@ func (r *repositoryEvidenceResolver) symbolDeclaration(name, requested string) (
 // symbolReferenceEvidence returns source windows around each literal use of
 // name outside its declaring file, and feedback stating what was searched.
 func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context, name, requested string) ([]ai.RepositorySourceReference, string) {
-	declaring, _ := r.symbolDeclaration(name, normalizeRelativePath(requested))
+	declaring, declared := r.symbolDeclaration(name, normalizeRelativePath(requested))
 	sites := r.symbolReferenceSites(ctx, name, declaring, symbolReferenceMaxSites+1)
+	searched := name
+	if len(sites) > symbolReferenceMaxSites && declared && functionDeclaration(name, r.source(declaring).code) {
+		// 2026-10-14 idurar helpers.icon/helpers.image: the bare names recur
+		// as antd icon props and image MIME types, so the search was dropped
+		// as too generic and the audit paged four whole templates instead.
+		// Their call sites are few.
+		sites, searched = r.symbolSites(ctx, name, symbolCall(name), declaring, symbolReferenceMaxSites+1), name+"("
+	}
 	if len(sites) > symbolReferenceMaxSites {
-		return nil, fmt.Sprintf("%s 在扫描源码中出现超过 %d 处，过于通用，无法逐一提供引用；请指明具体的调用文件或调用表达式。", name, symbolReferenceMaxSites)
+		return nil, fmt.Sprintf("%s 在扫描源码中出现超过 %d 处，过于通用，无法逐一提供引用；请指明具体的调用文件或调用表达式。", searched, symbolReferenceMaxSites)
 	}
 	if len(sites) == 0 {
+		if searched != name {
+			return nil, fmt.Sprintf("%s 作为名称在扫描源码中出现超过 %d 处（多为同名属性或字符串）；已按调用形式 %s 逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件调用它。作为值传递、动态调用或框架反射引用无法排除；这不等于安全结论。", name, symbolReferenceMaxSites, searched, declaring)
+		}
 		return nil, fmt.Sprintf("已按标识符逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件引用 %s。动态调用、字符串拼接或框架反射引用无法排除；这不等于安全结论。", declaring, name)
 	}
 	var refs []ai.RepositorySourceReference
@@ -178,6 +233,6 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 			Applicability: "literal occurrence of " + name + " found by host text search; inspect whether it is a call, import, mount or JSX use and its arguments; a textual reference does not prove runtime reachability or safety",
 		})
 	}
-	feedback := fmt.Sprintf("已按标识符逐字检索 %s 在声明文件之外的引用（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", name, len(sites), strings.Join(locations, "、"))
+	feedback := fmt.Sprintf("已按标识符逐字检索 %s 在声明文件之外的引用（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"))
 	return refs, feedback
 }

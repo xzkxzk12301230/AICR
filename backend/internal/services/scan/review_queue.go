@@ -53,6 +53,12 @@ func ClassifyManualReviewCandidate(finding models.Finding) ManualReviewClassific
 				Reason: "需要人工取得自动扫描范围外的证据：" + strings.TrimSpace(value),
 			}
 		}
+		if findingBusinessRuleGap(finding, normalized) {
+			return ManualReviewClassification{
+				Eligible: true, Category: "external_evidence_gap",
+				Reason: "源码未定义该业务规则，需要业务方确认：" + strings.TrimSpace(value),
+			}
+		}
 	}
 	for _, value := range missing {
 		normalized := normalizeReviewEvidenceKey(value)

@@ -344,6 +344,43 @@ func verificationDecisionHasExternalGap(decision findingVerificationDecision) bo
 	return false
 }
 
+// findingDecisionHasExternalGap also accepts "business_rule:<invariant>" for
+// logic candidates whose open question is the intended rule itself (which
+// status transitions the product allows, whether a paid invoice stays
+// editable). Source can show that no check exists, not what a product owner
+// intended. Taint and intrinsic findings never use it.
+func findingDecisionHasExternalGap(f FindingInput, decision findingVerificationDecision) bool {
+	if verificationDecisionHasExternalGap(decision) {
+		return true
+	}
+	if !findingUsesLogicEvidence(f) {
+		return false
+	}
+	for _, gap := range normalizeMissingEvidence(decision.MissingEvidence) {
+		if businessRuleGap(gap) {
+			return true
+		}
+	}
+	return false
+}
+
+func businessRuleGap(gap string) bool {
+	rule, ok := strings.CutPrefix(gap, "business_rule:")
+	return ok && strings.Trim(rule, "_ ") != ""
+}
+
+// recoveryGapsAllExternal reports whether every remaining missing_evidence
+// entry names an explicit external category for this finding.
+func recoveryGapsAllExternal(f FindingInput, decision findingVerificationDecision) bool {
+	gaps := normalizeMissingEvidence(decision.MissingEvidence)
+	for _, gap := range gaps {
+		if !findingDecisionHasExternalGap(f, findingVerificationDecision{MissingEvidence: []string{gap}}) {
+			return false
+		}
+	}
+	return len(gaps) > 0
+}
+
 func tightenVerificationDecisionForCoverage(base FindingInput, decision findingVerificationDecision, input AgentInput) (findingVerificationDecision, string) {
 	decision = normalizeFindingVerificationDecision(decision)
 	if base.VerificationMethod == "independent_blind_review" && decision.VerificationStatus == "needs_review" {
@@ -476,7 +513,7 @@ func tightenLogicVerificationDecisionForCoverage(base FindingInput, decision fin
 		if base.RepositoryEvidence != nil && !base.RepositoryEvidence.Complete {
 			return decision, "logic_repository_evidence_incomplete"
 		}
-		if verificationDecisionHasExternalGap(decision) {
+		if findingDecisionHasExternalGap(base, decision) {
 			return decision, "logic_external_review_preserved"
 		}
 		// Logic candidates can be disproved by global middleware, sibling

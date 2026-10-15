@@ -175,6 +175,19 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			result.Feedback = appendUniqueString(result.Feedback, "已定位同一源码范围内唯一同名模板："+corrected.FilePath+"；只提供模板源码，不证明渲染路径、参数来源或输入安全。")
 			request = corrected
 		}
+		if request.Kind == "source" && selectedTemplateFile(request.FilePath) && requestedSymbol != "" {
+			if _, selected := r.allowed[normalizeRelativePath(request.FilePath)]; selected {
+				template := r.source(normalizeRelativePath(request.FilePath))
+				name := strings.TrimSuffix(requestedSymbol, "()")
+				if template.reason == "" && evidenceIdentifierSymbol(name) && !symbolOccurrence(name[strings.LastIndexAny(name, ".#")+1:]).MatchString(template.code) {
+					// 2026-10-14 idurar: "icon" was requested in four templates
+					// that never use it; each was paged whole until the audit
+					// ran out of requests. Where it is used is answered below.
+					result.Feedback = appendUniqueString(result.Feedback, "已逐字检索模板 "+normalizeRelativePath(request.FilePath)+"：其中没有 "+name+"。如需完整模板，请不带 symbol 请求该文件。")
+					continue
+				}
+			}
+		}
 		if request.Kind == "source" && selectedTemplateFile(request.FilePath) && request.Symbol != "" {
 			if _, selected := r.allowed[normalizeRelativePath(request.FilePath)]; selected {
 				result.Feedback = appendUniqueString(result.Feedback, "模板表达式 "+request.Symbol+" 按完整模板源码检索；该标签不作为已解析函数声明。")
