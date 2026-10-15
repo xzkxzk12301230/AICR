@@ -28,7 +28,7 @@ func (h *Handler) DownloadScanSARIF(c *gin.Context) {
 // checks as the other CI/CD endpoints (the middleware only requires a token
 // header to be present).
 func (h *Handler) CICDDownloadScanSARIF(c *gin.Context) {
-	user, err := h.validateAPIToken(c.GetString("api_token"), "finding:read", "scan:read")
+	principal, err := h.cicdAuthenticate(c, "finding:read", "scan:read")
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
 		return
@@ -39,7 +39,7 @@ func (h *Handler) CICDDownloadScanSARIF(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canUserAccessProject(user, task.Project) {
+	if !h.principalCanAccessProject(principal, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -66,7 +66,7 @@ func buildSARIFReport(task models.ScanTask, findings []models.Finding) gin.H {
 				},
 			}
 		}
-		results = append(results, gin.H{
+		result := gin.H{
 			"ruleId":  ruleID,
 			"level":   sarifLevel(finding),
 			"rank":    sarifConfidenceRank(finding),
@@ -89,7 +89,12 @@ func buildSARIFReport(task models.ScanTask, findings []models.Finding) gin.H {
 				"evidence_grade":      finding.EvidenceGrade,
 				"evidence_json":       finding.EvidenceJSON,
 			},
-		})
+		}
+		if finding.TrackID != "" {
+			// The stable finding_id lets SARIF consumers match results across scans.
+			result["partialFingerprints"] = gin.H{"aicrFindingId/v1": finding.TrackID}
+		}
+		results = append(results, result)
 	}
 	rules := make([]gin.H, 0, len(rulesByID))
 	for _, rule := range rulesByID {

@@ -175,6 +175,9 @@ type AppConfig struct {
 
 	// CORS 配置
 	CORSOrigins []string
+
+	// CI/CD API: requests allowed per API token per minute (429 beyond).
+	CICDRateLimitPerMinute int
 }
 
 // Load 加载配置，优先级：环境变量 > .env 文件 > 默认值
@@ -307,6 +310,8 @@ func Load() error {
 		EncryptionKey:      getEnv("ENCRYPTION_KEY", ""),
 
 		CORSOrigins: getEnvSlice("CORS_ORIGINS", defaultCORSOrigins(environment)),
+
+		CICDRateLimitPerMinute: getEnvInt("CICD_RATE_LIMIT_PER_MINUTE", 300),
 	}
 
 	if Config.IsProduction() {

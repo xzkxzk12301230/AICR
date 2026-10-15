@@ -91,6 +91,7 @@ func (h *Handler) CreateManualFinding(c *gin.Context) {
 		return
 	}
 	h.refreshScanFindingCounts(task.ID)
+	h.syncFindingRows(finding.ID)
 	c.JSON(http.StatusCreated, finding)
 }
 
@@ -144,6 +145,10 @@ func (h *Handler) UpdateFinding(c *gin.Context) {
 	h.refreshScanFindingCounts(finding.ScanTaskID)
 	if status, ok := updates["status"].(string); ok {
 		_ = h.recordFindingReviewKnowledge(c, finding, status)
+		comment, _ := payload["review_comment"].(string)
+		h.syncFindingReview(c, []string{finding.ID}, comment)
+	} else {
+		h.syncFindingRows(finding.ID)
 	}
 	c.JSON(http.StatusOK, finding)
 }
@@ -164,6 +169,7 @@ func (h *Handler) DeleteManualFinding(c *gin.Context) {
 	}
 	h.DB.Delete(&finding)
 	h.refreshScanFindingCounts(finding.ScanTaskID)
+	h.syncFindingTracks(finding.TrackID)
 	c.JSON(http.StatusOK, gin.H{"message": "finding_deleted"})
 }
 

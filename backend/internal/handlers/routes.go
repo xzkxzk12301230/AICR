@@ -2,9 +2,11 @@
 package handlers
 
 import (
+	"log"
 	"net/http"
 
 	"github.com/aicr/platform/internal/middleware"
+	"github.com/aicr/platform/internal/services/findingtrack"
 	"github.com/aicr/platform/internal/services/license"
 	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
@@ -22,7 +24,14 @@ func NewHandler(db *gorm.DB, lic *license.Service) *Handler {
 	handler := &Handler{DB: db, License: lic}
 	scan.SetCompletionHook(func(taskID string) {
 		go handler.createScanCompletionNotification(taskID)
-		go handler.dispatchCICDCallback(taskID)
+		go func() {
+			// Match findings to their stable identities first, so a receiver
+			// that pulls findings on the callback sees this scan's results.
+			if err := findingtrack.ObserveScan(handler.DB, taskID); err != nil {
+				log.Printf("[FindingTrack] observe scan %s failed: %v", taskID, err)
+			}
+			handler.dispatchCICDCallback(taskID)
+		}()
 		go handler.dispatchRepositoryScanResult(taskID)
 	})
 	return handler
@@ -240,6 +249,7 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		authed.GET("/api-tokens", h.ListAPITokens)
 		authed.POST("/api-tokens", canWrite, h.CreateAPIToken)
 		authed.DELETE("/api-tokens/:id", canWrite, h.DeleteAPIToken)
+		authed.POST("/api-tokens/:id/rotate", canWrite, h.RotateAPIToken)
 
 		// LLM 供应商信息（所有认证用户可查看）
 		authed.GET("/llm/providers", middleware.RequireRole("super_admin"), h.GetLLMProviders)
@@ -321,8 +331,21 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 	}
 
 	// CI/CD API（使用 API Token 认证）
-	cicd := r.Group("/api/v1/cicd")
+	h.registerCICDRoutes(r.Group("/api/v1/cicd"))
+
+	// 健康检查
+	r.POST("/api/v1/webhooks/repositories/:webhook_id", h.ReceiveRepositoryWebhook)
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "AICR"})
+	})
+}
+
+// registerCICDRoutes mounts the API-token endpoints for CI/CD pipelines and
+// external systems such as vulnerability management.
+func (h *Handler) registerCICDRoutes(cicd *gin.RouterGroup) {
 	cicd.Use(middleware.APITokenAuth())
+	cicd.Use(h.cicdRateLimit())
+	cicd.Use(h.cicdAuditLog())
 	{
 		cicd.POST("/scan", h.CICDTriggerScan)             // 触发扫描
 		cicd.GET("/scan/:id", h.CICDGetScanStatus)        // 查询扫描状态
@@ -330,11 +353,17 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		cicd.GET("/scan/:id/sarif", h.CICDDownloadScanSARIF)
 		cicd.GET("/scan/:id/gate", h.CICDGetQualityGate)        // 质量门禁
 		cicd.POST("/scan/:id/callback", h.CICDRegisterCallback) // 注册回调
-	}
 
-	// 健康检查
-	r.POST("/api/v1/webhooks/repositories/:webhook_id", h.ReceiveRepositoryWebhook)
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "AICR"})
-	})
+		// 漏洞管理系统对接（新增）
+		cicd.GET("/findings", h.CICDListFindings) // 跨扫描增量发现
+		cicd.GET("/projects", h.CICDListProjects) // 项目列表
+		cicd.GET("/scans", h.CICDListScans)       // 扫描列表
+		cicd.POST("/callbacks", h.CICDCreateCallback)
+		cicd.GET("/callbacks", h.CICDListCallbacks)
+		cicd.PATCH("/callbacks/:id", h.CICDUpdateCallback)
+		cicd.DELETE("/callbacks/:id", h.CICDDeleteCallback)
+		cicd.POST("/callbacks/:id/test", h.CICDTestCallback)
+		cicd.GET("/callbacks/:id/deliveries", h.CICDListCallbackDeliveries)
+		cicd.POST("/deliveries/:id/redeliver", h.CICDRedeliver)
+	}
 }

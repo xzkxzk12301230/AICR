@@ -19,11 +19,12 @@ func (h *Handler) CICDTriggerScan(c *gin.Context) {
 		return
 	}
 
-	user, err := h.validateAPIToken(token, "scan:trigger")
+	principal, err := h.cicdAuthenticate(c, "scan:trigger")
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token", "message": err.Error()})
 		return
 	}
+	user := &principal.User
 
 	var req CICDTriggerScanRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -36,8 +37,16 @@ func (h *Handler) CICDTriggerScan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "project_not_found"})
 		return
 	}
-	if !h.canUserAccessProject(user, &project) {
+	if !h.principalCanAccessProject(principal, &project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	triggerSource := strings.ToLower(strings.TrimSpace(req.TriggerSource))
+	if triggerSource == "" {
+		triggerSource = "cicd"
+	}
+	if triggerSource != "cicd" && triggerSource != "api" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_trigger_source", "message": "trigger_source must be cicd or api"})
 		return
 	}
 
@@ -68,6 +77,9 @@ func (h *Handler) CICDTriggerScan(c *gin.Context) {
 		ScanType:  scanType,
 		Priority:  req.Priority,
 		Config:    configJSON,
+
+		TriggerSource: triggerSource,
+		Branch:        branchFromRef(req.HeadRef),
 	}
 	if err := h.DB.Create(&task).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "create_error"})
@@ -185,6 +197,16 @@ func buildCICDScanConfig(req CICDTriggerScanRequest) (string, error) {
 		return "", err
 	}
 	return string(raw), nil
+}
+
+// branchFromRef returns the branch named by a head ref, or "" when the ref
+// is a commit id (the project's configured branch then applies).
+func branchFromRef(ref string) string {
+	ref = strings.TrimPrefix(strings.TrimSpace(ref), "refs/heads/")
+	if len(ref) >= 7 && len(ref) <= 64 && strings.Trim(strings.ToLower(ref), "0123456789abcdef") == "" {
+		return ""
+	}
+	return ref
 }
 
 func uniqueConfigStrings(values []string) []string {

@@ -331,3 +331,51 @@ func checkoutPinnedSourceRevision(ctx context.Context, destination, branch, revi
 	}
 	return nil
 }
+
+// PrimarySourceRevision returns the commit a task scanned (or will scan) for
+// the project's primary source: an explicit head_sha/commit_sha in the task
+// config, the revision pinned at queue time, or the revision recorded in the
+// source snapshot. It returns "" when none is known (uploaded archives).
+func PrimarySourceRevision(task *models.ScanTask, project *models.Project) string {
+	if task == nil {
+		return ""
+	}
+	values := map[string]interface{}{}
+	if json.Unmarshal([]byte(task.Config), &values) == nil && values != nil {
+		if revision := configuredSourceRevision(values); revision != "" {
+			return revision
+		}
+		if project != nil {
+			if revision := taskPinnedSourceRevision(task.Config, project.RepoURL, project.RepoBranch); revision != "" {
+				return revision
+			}
+		}
+	}
+	var snapshot struct {
+		Source struct {
+			Repositories []struct {
+				Prefix   string `json:"prefix"`
+				Revision string `json:"revision"`
+			} `json:"repositories"`
+		} `json:"source"`
+	}
+	if json.Unmarshal([]byte(task.SnapshotJSON), &snapshot) == nil {
+		fallback := ""
+		for _, repository := range snapshot.Source.Repositories {
+			revision := strings.ToLower(strings.TrimSpace(repository.Revision))
+			if !validGitRevision(revision) {
+				continue
+			}
+			if strings.TrimSpace(repository.Prefix) == "" {
+				return revision
+			}
+			if fallback == "" {
+				fallback = revision
+			}
+		}
+		if fallback != "" {
+			return fallback
+		}
+	}
+	return ""
+}

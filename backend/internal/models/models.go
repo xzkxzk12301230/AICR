@@ -175,6 +175,13 @@ type APIToken struct {
 	ExpiresAt   *time.Time `json:"expires_at"`
 	Scopes      string     `gorm:"type:jsonb;default:'[]'" json:"-"`
 	IsActive    bool       `gorm:"default:true" json:"is_active"`
+	// ProjectIDs limits the token to these projects (JSON array); an empty
+	// array keeps the token's reach equal to its owner's project access.
+	ProjectIDs string `gorm:"type:jsonb;default:'[]'" json:"-"`
+	// LineageID is shared by a token and the tokens rotated from it, so
+	// callbacks registered by one generation stay manageable by the next.
+	LineageID     string  `gorm:"size:40;index" json:"lineage_id"`
+	RotatedFromID *string `gorm:"type:uuid" json:"rotated_from_id,omitempty"`
 
 	User *User `gorm:"foreignKey:UserID" json:"user,omitempty"`
 }
@@ -425,35 +432,46 @@ type ScanTask struct {
 	MaxAttempts           int        `gorm:"default:2" json:"max_attempts"`
 	QueuedAt              *time.Time `gorm:"index" json:"queued_at"`
 	Base
-	ProjectID            string            `gorm:"type:uuid;index;not null" json:"project_id"`
-	UserID               string            `gorm:"type:uuid;index;not null" json:"user_id"`
-	Status               string            `gorm:"size:40;default:pending;index" json:"status"` // pending, running, paused, completed, completed_with_warnings, failed, cancelled
-	ScanType             string            `gorm:"size:20;default:full" json:"scan_type"`       // full, quick, agent, incremental
-	Priority             int               `gorm:"default:0" json:"priority"`
-	TotalFiles           int               `json:"total_files"`
-	ScannedFiles         int               `json:"scanned_files"`
-	Findings             int               `json:"findings"`
-	Critical             int               `json:"critical"`
-	High                 int               `json:"high"`
-	Medium               int               `json:"medium"`
-	Low                  int               `json:"low"`
-	Info                 int               `json:"info"`
-	StartedAt            *time.Time        `json:"started_at"`
-	CompletedAt          *time.Time        `json:"completed_at"`
-	ErrorMsg             string            `gorm:"text" json:"error_msg"`
-	Config               string            `gorm:"type:jsonb;default:'{}'" json:"config"` // 扫描配置 JSON
-	Phase                string            `gorm:"size:40;index" json:"phase"`
-	QualityScore         float64           `json:"quality_score"`
-	RiskScore            float64           `json:"risk_score"`
-	QualityMetricsJSON   string            `gorm:"type:jsonb;default:'{}'" json:"quality_metrics_json"`
-	BenchmarkMetricsJSON string            `gorm:"type:jsonb;default:'{}'" json:"benchmark_metrics_json"`
-	SnapshotJSON         string            `gorm:"type:jsonb;default:'{}'" json:"snapshot_json"`
-	Project              *Project          `gorm:"foreignKey:ProjectID" json:"project,omitempty"`
-	User                 *User             `gorm:"foreignKey:UserID" json:"user,omitempty"`
-	Findings2            []Finding         `gorm:"foreignKey:ScanTaskID" json:"findings_list,omitempty"`
-	AgentEvents          []AgentEvent      `gorm:"foreignKey:TaskID" json:"agent_events,omitempty"`
-	AgentCheckpoints     []AgentCheckpoint `gorm:"foreignKey:TaskID" json:"agent_checkpoints,omitempty"`
-	LLMUsage             *LLMUsageSummary  `gorm:"-" json:"llm_usage,omitempty"`
+	ProjectID            string     `gorm:"type:uuid;index;not null" json:"project_id"`
+	UserID               string     `gorm:"type:uuid;index;not null" json:"user_id"`
+	Status               string     `gorm:"size:40;default:pending;index" json:"status"` // pending, running, paused, completed, completed_with_warnings, failed, cancelled
+	ScanType             string     `gorm:"size:20;default:full" json:"scan_type"`       // full, quick, agent, incremental
+	Priority             int        `gorm:"default:0" json:"priority"`
+	TotalFiles           int        `json:"total_files"`
+	ScannedFiles         int        `json:"scanned_files"`
+	Findings             int        `json:"findings"`
+	Critical             int        `json:"critical"`
+	High                 int        `json:"high"`
+	Medium               int        `json:"medium"`
+	Low                  int        `json:"low"`
+	Info                 int        `json:"info"`
+	StartedAt            *time.Time `json:"started_at"`
+	CompletedAt          *time.Time `json:"completed_at"`
+	ErrorMsg             string     `gorm:"text" json:"error_msg"`
+	Config               string     `gorm:"type:jsonb;default:'{}'" json:"config"` // 扫描配置 JSON
+	Phase                string     `gorm:"size:40;index" json:"phase"`
+	QualityScore         float64    `json:"quality_score"`
+	RiskScore            float64    `json:"risk_score"`
+	QualityMetricsJSON   string     `gorm:"type:jsonb;default:'{}'" json:"quality_metrics_json"`
+	BenchmarkMetricsJSON string     `gorm:"type:jsonb;default:'{}'" json:"benchmark_metrics_json"`
+	SnapshotJSON         string     `gorm:"type:jsonb;default:'{}'" json:"snapshot_json"`
+	// TriggerSource records where the scan was started: web, cicd or api.
+	TriggerSource string `gorm:"size:20;default:web;index" json:"trigger_source"`
+	// Branch and CommitSHA identify the scanned source for cross-scan finding
+	// tracking; Branch is fixed at queue time, CommitSHA once it is known.
+	Branch    string `gorm:"size:200;index" json:"branch"`
+	CommitSHA string `gorm:"size:80" json:"commit"`
+	// TracksSyncedAt marks that this finished scan's findings were matched to
+	// their stable identities; EventsEmittedAt that its end-of-scan callback
+	// event was created.
+	TracksSyncedAt   *time.Time        `gorm:"index" json:"-"`
+	EventsEmittedAt  *time.Time        `gorm:"index" json:"-"`
+	Project          *Project          `gorm:"foreignKey:ProjectID" json:"project,omitempty"`
+	User             *User             `gorm:"foreignKey:UserID" json:"user,omitempty"`
+	Findings2        []Finding         `gorm:"foreignKey:ScanTaskID" json:"findings_list,omitempty"`
+	AgentEvents      []AgentEvent      `gorm:"foreignKey:TaskID" json:"agent_events,omitempty"`
+	AgentCheckpoints []AgentCheckpoint `gorm:"foreignKey:TaskID" json:"agent_checkpoints,omitempty"`
+	LLMUsage         *LLMUsageSummary  `gorm:"-" json:"llm_usage,omitempty"`
 }
 
 func (ScanTask) TableName() string { return "scan_tasks" }
@@ -664,6 +682,9 @@ type Finding struct {
 	// ConfidenceTier separates deterministic proof from model-only agreement:
 	// confirmed, likely, needs_review, rejected, informational.
 	ConfidenceTier string `gorm:"size:20;index" json:"confidence_tier"`
+	// TrackID is the stable finding_id shared by the observations of one issue
+	// across scans of the same project branch (see FindingTrack).
+	TrackID string `gorm:"size:40;index" json:"stable_id,omitempty"`
 
 	ScanTask *ScanTask `gorm:"foreignKey:ScanTaskID" json:"scan_task,omitempty"`
 }
@@ -1200,5 +1221,10 @@ func AllModels() []interface{} {
 		&RepositoryWebhook{},
 		&FixProposal{},
 		&AuditLog{},
+		&FindingTrack{},
+		&CICDCallback{},
+		&CICDCallbackEvent{},
+		&CICDCallbackJob{},
+		&CICDCallbackDelivery{},
 	}
 }

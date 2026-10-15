@@ -37,6 +37,8 @@ func (h *Handler) SubmitFalsePositiveFeedback(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_feedback", "message": err.Error()})
 		return
 	}
+	// The stated reason becomes the review comment of the false positive.
+	h.syncFindingReview(c, []string{finding.ID}, falsePositiveFeedbackComment(feedback))
 	if entry == nil {
 		c.JSON(http.StatusOK, gin.H{"entry": nil, "message": "已记录原因；该原因属于业务意图，不生成可复用的防御条目"})
 		return

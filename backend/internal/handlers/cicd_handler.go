@@ -6,7 +6,6 @@ package handlers
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -14,7 +13,6 @@ import (
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 type CICDTriggerScanRequest struct {
@@ -31,8 +29,11 @@ type CICDTriggerScanRequest struct {
 	HeadSHA       string      `json:"head_sha"`
 	CallbackURL   string      `json:"callback_url"`
 	CallbackToken string      `json:"callback_token"`
-	Wait          bool        `json:"wait"`
-	Timeout       int         `json:"timeout"`
+	// TriggerSource labels the scan "cicd" (default, a pipeline) or "api"
+	// (another system such as a vulnerability-management platform).
+	TriggerSource string `json:"trigger_source"`
+	Wait          bool   `json:"wait"`
+	Timeout       int    `json:"timeout"`
 }
 
 // CICDTriggerScan CI/CD 触发扫描
@@ -148,8 +149,7 @@ func (h *Handler) cicdTriggerScanLegacy(c *gin.Context) {
 // CICDGetScanStatus 查询扫描状态
 // GET /api/v1/cicd/scan/:id
 func (h *Handler) CICDGetScanStatus(c *gin.Context) {
-	token := c.GetString("api_token")
-	user, err := h.validateAPIToken(token, "scan:read")
+	principal, err := h.cicdAuthenticate(c, "scan:read")
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
 		return
@@ -163,12 +163,12 @@ func (h *Handler) CICDGetScanStatus(c *gin.Context) {
 	}
 
 	// 验证权限
-	if !h.canUserAccessProject(user, task.Project) {
+	if !h.principalCanAccessProject(principal, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	response := gin.H{
 		"scan_id":       task.ID,
 		"project":       task.Project.Name,
 		"status":        task.Status,
@@ -186,14 +186,21 @@ func (h *Handler) CICDGetScanStatus(c *gin.Context) {
 		"started_at":   task.StartedAt,
 		"completed_at": task.CompletedAt,
 		"error":        task.ErrorMsg,
-	})
+	}
+	// Integration fields (R3) are added alongside; existing keys keep their
+	// meaning, so "status" stays the raw AICR status.
+	for key, value := range h.scanIntegrationFields([]models.ScanTask{task})[task.ID] {
+		if _, exists := response[key]; !exists {
+			response[key] = value
+		}
+	}
+	c.JSON(http.StatusOK, response)
 }
 
 // CICDGetFindings 获取扫描发现
 // GET /api/v1/cicd/scan/:id/findings
 func (h *Handler) CICDGetFindings(c *gin.Context) {
-	token := c.GetString("api_token")
-	user, err := h.validateAPIToken(token, "finding:read", "scan:read")
+	principal, err := h.cicdAuthenticate(c, "finding:read", "scan:read")
 	if err != nil {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
 		return
@@ -208,7 +215,7 @@ func (h *Handler) CICDGetFindings(c *gin.Context) {
 		return
 	}
 
-	if !h.canUserAccessProject(user, task.Project) {
+	if !h.principalCanAccessProject(principal, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -226,9 +233,17 @@ func (h *Handler) CICDGetFindings(c *gin.Context) {
 	var findings []models.Finding
 	query.Order("severity DESC").Find(&findings)
 
+	if strings.EqualFold(c.Query("format"), "unified") {
+		c.JSON(http.StatusOK, gin.H{
+			"scan_id":  id,
+			"findings": h.unifiedScanFindings(&task, findings),
+			"total":    len(findings),
+		})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"scan_id":  id,
-		"findings": findings,
+		"findings": h.withTrackFields(&task, findings),
 		"total":    len(findings),
 	})
 }
@@ -283,41 +298,11 @@ func (h *Handler) cicdRegisterCallbackLegacy(c *gin.Context) {
 
 // validateAPIToken 验证 API Token 并返回用户
 func (h *Handler) validateAPIToken(token string, requiredScopes ...string) (*models.User, error) {
-	// 哈希 token 进行查找
-	hashed := hashSHA256(token)
-
-	var apiToken models.APIToken
-	if err := h.DB.Where("token_hash = ? AND is_active = ?", hashed, true).First(&apiToken).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return nil, fmt.Errorf("token not found or inactive")
-		}
+	principal, err := h.authenticateAPIToken(token, requiredScopes...)
+	if err != nil {
 		return nil, err
 	}
-
-	// 检查过期
-	if apiToken.ExpiresAt != nil && apiToken.ExpiresAt.Before(time.Now()) {
-		return nil, fmt.Errorf("token expired")
-	}
-
-	// 更新最后使用时间
-	if len(requiredScopes) > 0 && !apiTokenAllowsScope(apiToken.Scopes, requiredScopes...) {
-		return nil, fmt.Errorf("insufficient token scope")
-	}
-
-	now := time.Now()
-	h.DB.Model(&apiToken).Update("last_used_at", now)
-
-	// 获取用户
-	var user models.User
-	if err := h.DB.First(&user, "id = ?", apiToken.UserID).Error; err != nil {
-		return nil, fmt.Errorf("user not found")
-	}
-
-	if !user.IsActive {
-		return nil, fmt.Errorf("user disabled")
-	}
-
-	return &user, nil
+	return &principal.User, nil
 }
 
 func apiTokenAllowsScope(raw string, requiredScopes ...string) bool {

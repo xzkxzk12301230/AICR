@@ -360,6 +360,7 @@ export const memberAPI = {
   listTokens: () => api.get('/api-tokens'),
   createToken: (data: any) => api.post('/api-tokens', data),
   deleteToken: (id: string) => api.delete(`/api-tokens/${id}`),
+  rotateToken: (id: string, data: { grace_days?: number; expires_days?: number; name?: string }) => api.post(`/api-tokens/${id}/rotate`, data),
 }
 
 // ==================== 系统 API ====================

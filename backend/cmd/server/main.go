@@ -128,6 +128,7 @@ func main() {
 
 	// 6. 注册路由
 	h := handlers.NewHandler(database.DB, licSvc)
+	h.StartIntegrationWorkers()
 	scan.StartScheduler(database.DB)
 	go scan.BackfillConfidenceTiers(database.DB)
 	defer scan.StopScheduler()

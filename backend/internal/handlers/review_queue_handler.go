@@ -131,7 +131,8 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 }
 
 type updateReviewClusterRequest struct {
-	Status string `json:"status" binding:"required"`
+	Status        string `json:"status" binding:"required"`
+	ReviewComment string `json:"review_comment"`
 }
 
 // UpdateFindingReviewCluster applies one analyst verdict to every active
@@ -213,6 +214,11 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 	for taskID := range tasks {
 		h.refreshScanFindingCounts(taskID)
 	}
+	memberIDs := make([]string, 0, len(members))
+	for _, member := range members {
+		memberIDs = append(memberIDs, member.ID)
+	}
+	h.syncFindingReview(c, memberIDs, req.ReviewComment)
 	c.JSON(http.StatusOK, gin.H{"message": "review_cluster_updated", "updated": len(members), "cluster_id": clusterID})
 }
 
