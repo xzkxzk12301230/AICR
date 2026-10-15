@@ -287,6 +287,11 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 
 func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJob, budget int) ai.BusinessChainPacket {
 	packet := ai.BusinessChainPacket{Gaps: append([]string(nil), job.Gaps...)}
+	if x.resolver != nil {
+		if fact := x.resolver.tenantScopeFact(ctx); fact != "" {
+			packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
+		}
+	}
 	if job.SourceFingerprint != x.fingerprint {
 		packet.Gaps = append(packet.Gaps, "summary_snapshot_mismatch")
 		return packet

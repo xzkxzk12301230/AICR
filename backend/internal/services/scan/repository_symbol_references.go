@@ -70,7 +70,35 @@ func (r *repositoryEvidenceResolver) referenceIdentifier(q ai.EvidenceRequest) s
 }
 
 func symbolOccurrence(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])` + regexp.QuoteMeta(name) + `(?:$|[^A-Za-z0-9_$])`)
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(` + regexp.QuoteMeta(name) + `)(?:$|[^A-Za-z0-9_$])`)
+}
+
+// referenceInCode reports whether the line uses the name outside a string
+// literal. On 2026-10-14 a search for idurar's helpers `image` returned 33
+// "uses", mostly MIME strings such as 'image/png' in upload filters.
+func referenceInCode(line string, occurrence *regexp.Regexp) bool {
+	for _, loc := range occurrence.FindAllStringSubmatchIndex(line, -1) {
+		if !insideStringLiteral(line, loc[2]) {
+			return true
+		}
+	}
+	return false
+}
+
+// insideStringLiteral tracks ', " and ` quotes up to pos on one line.
+func insideStringLiteral(line string, pos int) bool {
+	var quote byte
+	for i := 0; i < pos && i < len(line); i++ {
+		switch c := line[i]; {
+		case quote != 0 && c == '\\':
+			i++
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"' || c == '`'):
+			quote = c
+		}
+	}
+	return quote != 0
 }
 
 func symbolDeclaration(name string) *regexp.Regexp {
@@ -111,7 +139,7 @@ func (r *repositoryEvidenceResolver) symbolReferenceSites(ctx context.Context, n
 			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "<!--") {
 				continue
 			}
-			if occurrence.MatchString(line) {
+			if referenceInCode(line, occurrence) {
 				sites = append(sites, symbolReferenceSite{path: path, line: i + 1})
 				if len(sites) >= limit {
 					break

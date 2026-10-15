@@ -134,3 +134,20 @@ func TestWeakRandomnessIsNotHeldToTheLogicContract(t *testing.T) {
 		t.Fatal("an object-authorization logic finding lost its contract")
 	}
 }
+
+// 2026-10-14: helpers `image` "uses" were mostly MIME strings in upload filters.
+func TestReferenceSearchIgnoresStringLiterals(t *testing.T) {
+	r := referenceFixture(t, map[string]string{
+		"app/backend/src/pdf/helpers.js":                   "exports.image = (name) => fs.readFileSync(path.join(__dirname, name));\n",
+		"app/backend/src/middlewares/upload/fileFilter.js": "const allowed = ['image/png', \"image/jpeg\", `image/gif`];\n",
+		"app/backend/src/pdf/Invoice.pug":                  "img(src=helpers.image(settings.logo))\n",
+	})
+	out := r.resolve(context.Background(), ai.FindingInput{FilePath: "app/backend/src/pdf/helpers.js", LineNumber: 1},
+		[]ai.EvidenceRequest{{Kind: "source", Symbol: "image 的实际调用点", FilePath: "app/backend/src/pdf/helpers.js"}})
+	if len(out.References) != 1 || out.References[0].FilePath != "app/backend/src/pdf/Invoice.pug" {
+		t.Fatalf("string literals were reported as references: %+v", out.References)
+	}
+	if !insideStringLiteral(`f('a\'b', image)`, 4) || insideStringLiteral(`f('a\'b', image)`, 10) {
+		t.Fatal("escaped quotes must not end a literal early")
+	}
+}

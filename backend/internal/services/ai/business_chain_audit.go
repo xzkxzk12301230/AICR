@@ -8,15 +8,19 @@ import (
 	"sync"
 )
 
-const BusinessChainPolicy = "business-chain-v5-source-reconciliation"
+const BusinessChainPolicy = "business-chain-v6-tenant-scope-facts-12-rounds"
 
 // A job only reaches the round limit while every lookup still delivers new
 // source (a stalled one ends as no_new_chain_source first). Frontend entries
 // cross UI, request client, routes, controllers and models; on 2026-10-13, 14
 // of 17 round-limited idurar jobs were still adding source in their last
-// round at 6 rounds / 8 calls. The bound stays hard, two rounds wider.
-const businessChainMaxRounds = 8
-const businessChainMaxCalls = 10
+// round at 6 rounds / 8 calls. Once "@/" frontend imports resolved
+// (2026-10-14), 9 idurar jobs stopped at 8 rounds, 7 of them still adding
+// source in their last lookup, walking component, redux action, request
+// client, API route, generic CRUD controller and model. The bound stays hard,
+// four rounds wider.
+const businessChainMaxRounds = 12
+const businessChainMaxCalls = 14
 
 // Facts are navigation metadata extracted locally, never a vulnerability or a
 // claim that a guard actually protects a route. Full source stays outside the
@@ -70,6 +74,9 @@ type BusinessChainPacket struct {
 	Summaries  []FunctionSecuritySummary   `json:"navigation_summaries"`
 	References []RepositorySourceReference `json:"source_references"`
 	Gaps       []string                    `json:"gaps,omitempty"`
+	// Repository-wide facts the host established by searching all scanned
+	// source (for example whether any tenant scoping exists); not verdicts.
+	RepositoryFacts []string `json:"repository_facts,omitempty"`
 }
 
 type BusinessChainCheck struct {
@@ -142,6 +149,8 @@ Navigation summaries are local syntactic hints, NOT security evidence. A guard n
 Return ONE JSON object: {"job_id":"exact job id","checks":[{"dimension":"one of six dimensions","status":"no_issue_observed|candidate|unknown|not_applicable","reason":"中文理由","evidence":[{"file_path":"exact relative path","line":1,"evidence":"exact source line without numbering"}]}],"findings":[],"evidence_requests":[],"additional_context_requests":[]}.
 Every dimension must appear exactly once. no_issue_observed is only a bounded audit observation, NEVER proof of global safety. A non-unknown check (including not_applicable) needs real quoted source, not a summary: cite the actual operation establishing its bounded applicability; otherwise use unknown. Code uses ORIGINAL_LINE | source: quote source without the prefix, and use that original line, not the excerpt offset. Use unknown for missing code or unresolved deployment facts. Each remaining LOCAL source gap needs an actionable evidence_requests target; a prose reason without a retrieval target cannot drive lookup. External deployment/runtime facts may remain unknown without invented local requests. Request exact local source with evidence_requests [{"kind":"source|service_callee|policy|mapper_query|global_auth_config|database_constraint|transaction_locking|tenant_plugin|payment_callback_validation","file_path":"...","symbol":"...","line":1,"end_line":20}]. If the file boundary is not known, use line=0 without end_line to request complete source rather than guessing an interval. Do not invent paths. inventory_feedback is host navigation feedback, not security proof; use real paths from it and source_references. source_continuations are unfinished exact intervals.
 evidence_requests are BLOCKING sources still necessary to support the current bounded checks or a concrete candidate's call binding. Request the missing caller/model/policy, not the already-supplied sink or navigation list. Put only optional broader background investigations that do not affect any current check or candidate in additional_context_requests. This classification must reflect the actual source boundary; do not move a required source to additional_context_requests to finish. Unknown checks, missing exact intervals and unresolved required proof remain incomplete. source_lookup_review is host source-availability feedback, not proof: read its current_source in packet.source_references, do not infer protection from a filename or fingerprint.
+tenant_isolation concerns source that scopes data by tenant, organization, company or workspace. packet.repository_facts states what the host found by searching all scanned source. When it reports no such scoping identifier, tenant middleware or ORM tenant plugin, mark tenant_isolation not_applicable, quoting a supplied query or model that shows the actual scope (for example a lookup filtered only by _id); a deployment running one instance per customer is not a source defect and is not a reason to keep it unknown. Isolation between users of the same deployment belongs to object_ownership. When tenant identifiers exist, audit how they are enforced.
+When inventory_feedback states that a file is absent from the uploaded source (not merely excluded), that module does not exist in this codebase: decide from the code that actually serves the path (for example a generic handler or a route table built from the existing models), or record that nothing serves it, instead of keeping checks unknown while waiting for the absent file.
 Only produce findings for concrete supported risks, not one candidate per unchecked dimension. Findings must include file_path, line_number, code_snippet (an exact source line), title, description, category, cwe, severity and suggestion in Chinese, plus real chain_nodes when available. These findings will undergo independent Analyzer/Confirmer review. Return findings:[] for no candidate; never write a fake "safe" or "unknown" vulnerability. Do not use outside benchmark labels or previous verdicts.`
 
 func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input AgentInput) (*AgentOutput, error) {

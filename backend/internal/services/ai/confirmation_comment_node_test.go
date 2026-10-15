@@ -83,3 +83,12 @@ func TestQualityDefectsAreIntrinsicInBlindReview(t *testing.T) {
 		t.Fatal("a security taint finding became intrinsic")
 	}
 }
+
+func TestBusinessChainPromptCarriesRepositoryFacts(t *testing.T) {
+	packet := BusinessChainPacket{RepositoryFacts: []string{"主机检索：在全部 2 个扫描源码文件中未发现租户/组织/公司/工作区作用域标识"}}
+	messages := businessChainMessagesWithLookupReview(BusinessChainJob{ID: "job"}, packet, nil, nil, nil, 200000, nil)
+	joined := messages[0].Content + messages[1].Content
+	if !strings.Contains(joined, `"repository_facts":["主机检索`) || !strings.Contains(joined, "mark tenant_isolation not_applicable") || !strings.Contains(joined, "absent from the uploaded source (not merely excluded), that module does not exist") {
+		t.Fatalf("the tenant scope fact or its rule did not reach the model: %s", joined)
+	}
+}
