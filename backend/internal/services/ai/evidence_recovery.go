@@ -222,10 +222,11 @@ func recoveryRequests(f FindingInput, d findingVerificationDecision) []EvidenceR
 			{Kind: "persistence_mapping", FilePath: f.FilePath, Symbol: f.ClassName},
 		}
 	}
+	nodeRequests := unsuppliedChainNodeRequests(f, d)
 	if d.VerificationStatus == "confirmed" && len(d.EvidenceRequests) == 0 {
-		return []EvidenceRequest{{Kind: "source", FilePath: f.FilePath, Line: f.LineNumber}}
+		return append(nodeRequests, EvidenceRequest{Kind: "source", FilePath: f.FilePath, Line: f.LineNumber})
 	}
-	result := append([]EvidenceRequest(nil), d.EvidenceRequests...)
+	result := append(nodeRequests, d.EvidenceRequests...)
 	explicitKinds := map[string]bool{}
 	for _, request := range d.EvidenceRequests {
 		explicitKinds[request.Kind] = true
@@ -255,7 +256,7 @@ func recoveryRequests(f FindingInput, d findingVerificationDecision) []EvidenceR
 			result = append(result, EvidenceRequest{Kind: kind, Symbol: symbol})
 		}
 	}
-	if len(result) == 0 && !verificationDecisionHasExternalGap(d) {
+	if len(result) == 0 && !findingDecisionHasExternalGap(f, d) {
 		result = append(result, EvidenceRequest{Kind: "source", FilePath: f.FilePath, Line: f.LineNumber})
 		// Intrinsic findings (credentials, crypto/configuration) do not have a
 		// service/mapper/tenant chain. Inventing those gaps makes closure impossible.
@@ -381,6 +382,40 @@ func recoveryRequestIdentity(request EvidenceRequest) string {
 
 // A field repair can reveal a real missing declaration. That is new retrieval
 // work, not permission to replay the same incomplete confirmation indefinitely.
+// unsuppliedChainNodeRequests turns the chain nodes of a verdict that cite a
+// location absent from the supplied evidence into exact source requests. On
+// 2026-10-14 the idurar emailVerfication.js judge confirmed with a source
+// node at updateProfile.js:24, a file it was never given, without requesting
+// it; the contract voided the node and recovery had nothing left to fetch.
+func unsuppliedChainNodeRequests(f FindingInput, d findingVerificationDecision) []EvidenceRequest {
+	if d.VerificationStatus != "confirmed" && d.VerificationStatus != "rejected" {
+		return nil
+	}
+	var requests []EvidenceRequest
+	requested := map[string]bool{}
+	for _, node := range d.ChainNodes {
+		path := strings.TrimSpace(node.FilePath)
+		if path == "" || node.Line <= 0 || requested[path] || len(requests) >= 4 || evidenceCoversLine(f, path, node.Line) {
+			continue
+		}
+		requested[path] = true
+		requests = append(requests, EvidenceRequest{Kind: "source", FilePath: path, Line: node.Line})
+	}
+	return requests
+}
+
+func evidenceCoversLine(f FindingInput, path string, line int) bool {
+	if f.RepositoryEvidence == nil {
+		return false
+	}
+	for _, ref := range f.RepositoryEvidence.References {
+		if ref.Line <= line && line <= ref.EndLine && agentCoveragePathsOverlap(ref.FilePath, path) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasUnattemptedRecoveryTarget(requests []EvidenceRequest, attempted map[string]bool) bool {
 	for _, request := range requests {
 		if recoveryRequestKind(request.Kind) && (strings.TrimSpace(request.FilePath) != "" || strings.TrimSpace(request.Symbol) != "") &&
@@ -413,7 +448,7 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 	}
 	d.MissingEvidence = withoutPreviousRecoveryFailure(d.MissingEvidence)
 	f.MissingEvidence = withoutPreviousRecoveryFailure(f.MissingEvidence)
-	trace := EvidenceRecoveryTrace{Version: "evidence-recovery-v11-source-bound-repair", Stage: string(stage), Mode: "missing_evidence"}
+	trace := EvidenceRecoveryTrace{Version: "evidence-recovery-v12-business-rule-cited-node-sources", Stage: string(stage), Mode: "missing_evidence"}
 	// Queue retries reuse this exact source-bound call, not a new lookup round.
 	// Otherwise already-retained source would trigger the novelty gate and stop
 	// recovery before the unsent request ever reached the provider.
@@ -774,7 +809,7 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 			trace.PendingRequests = prioritizeExactRecoveryRequests(append(append([]EvidenceRequest(nil), continuation...), recoveryRequests(f, next)...))
 			trace.RemainingGaps = remainingRecoveryGaps(next.MissingEvidence, packet.Gaps)
 			trace.Steps = append(trace.Steps, step)
-			if round < 4 && (!fieldRepairUsed || hasUnattemptedRecoveryTarget(next.EvidenceRequests, attempted) || hasUnattemptedRecoveryTarget(continuation, attempted)) {
+			if round < 4 && (!fieldRepairUsed || hasUnattemptedRecoveryTarget(append(unsuppliedChainNodeRequests(f, next), next.EvidenceRequests...), attempted) || hasUnattemptedRecoveryTarget(continuation, attempted)) {
 				continue
 			}
 			break
@@ -794,6 +829,15 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		// establish coverage of additional local evidence requested afterwards.
 		trace.Blocked = !packet.Complete || len(recoveryRequests(f, d)) > 0
 		trace.StopReason = "round_limit"
+		if recoveryGapsAllExternal(f, d) {
+			// 2026-10-14 idurar invoiceController/update.js: after four rounds
+			// the confirmer's only gap was the invoice workflow rule the source
+			// never states, and its last request browsed another form for it.
+			// More lookups cannot supply a product decision. A later round, if
+			// any, overwrites this.
+			trace.StopReason = "external_evidence_required"
+			trace.Blocked = false
+		}
 		trace.PendingRequests = prioritizeExactRecoveryRequests(append(append([]EvidenceRequest(nil), continuation...), recoveryRequests(f, d)...))
 		trace.RemainingGaps = remainingRecoveryGaps(d.MissingEvidence, packet.Gaps)
 	}

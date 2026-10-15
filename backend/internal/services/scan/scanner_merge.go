@@ -267,8 +267,15 @@ func mergeFindingVerification(base, incoming models.Finding) models.Finding {
 	if chainNodeCount(incoming.ChainNodes) > chainNodeCount(base.ChainNodes) {
 		base.ChainNodes = incoming.ChainNodes
 	}
+	// Missing evidence follows the verification that won. On 2026-10-14 a
+	// confirmed forgetPassword.js kept automated_verification_incomplete from
+	// a merged duplicate whose recovery had not finished.
+	finalStatus := normalizeAgentVerificationStatus(base.VerificationStatus)
+	decided := finalStatus == "confirmed" || finalStatus == "rejected"
 	if strings.TrimSpace(incoming.MissingEvidence) != "" && strings.TrimSpace(incoming.MissingEvidence) != "[]" {
-		base.MissingEvidence = incoming.MissingEvidence
+		if !decided || incomingStatus == finalStatus {
+			base.MissingEvidence = incoming.MissingEvidence
+		}
 	} else if normalizeAgentVerificationStatus(incoming.VerificationStatus) == "confirmed" || normalizeAgentVerificationStatus(incoming.VerificationStatus) == "rejected" {
 		base.MissingEvidence = "[]"
 	}

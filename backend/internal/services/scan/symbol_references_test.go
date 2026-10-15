@@ -151,3 +151,42 @@ func TestReferenceSearchIgnoresStringLiterals(t *testing.T) {
 		t.Fatal("escaped quotes must not end a literal early")
 	}
 }
+
+// 2026-10-14 idurar helpers.js:24: "icon" and "image" recur as antd props
+// and MIME types, so their reference search was dropped as too generic. The
+// audit then asked for "icon" in four templates that never use it, received
+// each template whole, and ran out of requests.
+func TestGenericFunctionNamesFallBackToCallSites(t *testing.T) {
+	var props strings.Builder
+	for i := 0; i < symbolReferenceMaxSites+5; i++ {
+		fmt.Fprintf(&props, "const item%d = { label: 'x', icon: <EditOutlined />, image: logo };\n", i)
+	}
+	r := referenceFixture(t, map[string]string{
+		"app/backend/src/helpers.js":      "exports.icon = (name) => fs.readFileSync(`./public/images/icons/${name}.svg`);\n\nexports.image = (name) => fs.readFileSync(`./public/images/photos/${name}.jpg`);\n",
+		"app/frontend/src/menu/items.jsx": props.String(),
+		"app/backend/src/pdf/Invoice.pug": "html\n  body\n    p= invoice.number\n",
+		"app/backend/src/pdf/Quote.pug":   "html\n  body\n    img(src=helpers.image(settings.logo))\n",
+	})
+	f := ai.FindingInput{FilePath: "app/backend/src/helpers.js", LineNumber: 3}
+	first := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", Symbol: "image", FilePath: "app/backend/src/helpers.js", Line: 3}})
+	f.EvidenceRecovery = &ai.EvidenceRecoveryTrace{}
+	for _, ref := range first.References {
+		f.EvidenceRecovery.Seen = append(f.EvidenceRecovery.Seen, ai.EvidenceReferenceFingerprint(ref))
+	}
+
+	again := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", Symbol: "image", FilePath: "app/backend/src/helpers.js", Line: 3}, {Kind: "source", Symbol: "icon", FilePath: "app/backend/src/helpers.js", Line: 1}})
+	joined := strings.Join(again.Feedback, "\n")
+	if len(again.References) != 1 || again.References[0].FilePath != "app/backend/src/pdf/Quote.pug" || !strings.Contains(joined, "按调用形式 icon(") || !strings.Contains(joined, "没有任何文件调用它") {
+		t.Fatalf("generic function names were not answered by their call sites: %+v\n%s", again.References, joined)
+	}
+
+	template := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", Symbol: "icon", FilePath: "app/backend/src/pdf/Invoice.pug", Line: 1}})
+	for _, ref := range template.References {
+		if ref.FilePath == "app/backend/src/pdf/Invoice.pug" {
+			t.Fatalf("a template without the requested name was delivered whole: %+v", template.References)
+		}
+	}
+	if joined := strings.Join(template.Feedback, "\n"); !strings.Contains(joined, "其中没有 icon") || !strings.Contains(joined, "没有任何文件调用它") {
+		t.Fatalf("the template answer did not say the name is absent and where it is used: %s", joined)
+	}
+}

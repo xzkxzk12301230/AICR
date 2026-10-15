@@ -44,6 +44,20 @@ func (r *repositoryEvidenceResolver) qualifiedDeclarationRequest(q ai.EvidenceRe
 			}
 		}
 	}
+	if len(classes) > 1 && q.FilePath != "" {
+		// JavaSecurity declares de.dominikschadow.javasecurity.WebSecurityConfig
+		// in every module. On 2026-10-14 a chain asked three times for that
+		// header in one exact file and got only its methods.
+		var inFile []*semanticClass
+		for _, c := range classes {
+			if c.source.path == normalizeRelativePath(q.FilePath) {
+				inFile = append(inFile, c)
+			}
+		}
+		if len(inFile) == 1 {
+			classes = inFile
+		}
+	}
 	if len(classes) != 1 {
 		return q
 	}

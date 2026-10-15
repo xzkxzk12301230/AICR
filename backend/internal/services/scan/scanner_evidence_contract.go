@@ -538,8 +538,19 @@ func findingHasExternalEvidenceGap(finding models.Finding) bool {
 				return true
 			}
 		}
+		if findingBusinessRuleGap(finding, gap) {
+			return true
+		}
 	}
 	return false
+}
+
+// findingBusinessRuleGap: a logic candidate whose open question is the
+// product's intended rule (see ai.findingDecisionHasExternalGap) is a human
+// decision, not an unproven candidate to auto-reject.
+func findingBusinessRuleGap(finding models.Finding, gap string) bool {
+	rule, ok := strings.CutPrefix(gap, "business_rule:")
+	return ok && strings.Trim(rule, "_ ") != "" && findingRequiresLogicEvidence("", finding)
 }
 
 func agentAutomatedEvidenceReviewComplete(db *gorm.DB, task *models.ScanTask) bool {

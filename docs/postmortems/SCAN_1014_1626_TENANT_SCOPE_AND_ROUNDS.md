@@ -55,14 +55,54 @@ idurar 后端的路由由已有模型生成，缺失的模块意味着该接口�
 - `decided-candidate-or-supplied-source-12-rounds-truncation-defer-v3`
 - 检索策略：`...-code-symbol-references-declared-aliases-upload-state-tenant-scope-20261015`
 
-## 未修改
+## 第二轮：上一版“未修改”项的复查
 
-- **idurar 补证的 4 个候选：**
-  - `helpers.js` 一个在翻阅更多模板时用完额度，另一个达到轮次上限；
-  - `update.js` 的状态流转业务规则在源码中没有定义；
-  - `AppSettingForm.jsx` 请求的 `routes/index.js` 不在上传中；
-  - `emailVerfication.js` 的盲审没有拿到 `updateProfile.js`，模型也没有请求它。
+上一版把剩余项归为“模型的取舍”。逐条复查后，其中四项是主机侧可以修正的问题，一项需要新增约定。
 
-  这些都属于模型的取舍。
-- **java 业务链 1 条：** 模型反复请求已经提供过的 `WebSecurityConfig`，其余检查已判定。
-- **合并发现上的过期标记：** 由多处重复候选合并而来的 `forgetPassword.js` 已确认，但 `missing_evidence` 中仍残留 `automated_verification_incomplete`，属于显示问题，只此一例。
+### java 业务链：类头从未送达
+
+模型三次请求 `WebSecurityConfig.java` 第 1-36 行，`symbol` 为全限定类名 `de.dominikschadow.javasecurity.WebSecurityConfig`，用于确认类上的 `@EnableGlobalMethodSecurity(prePostEnabled = true)` 是否让 `@PostAuthorize` 生效。主机每次只返回 `configureGlobal`（37-51）和 `configure`（53-73）两个方法，所以 `object_ownership` 一直是 unknown。
+
+原因：JavaSecurity 的每个模块都声明了同名的全限定类。`qualifiedDeclarationRequest` 只对简单类名按文件过滤，按全限定名会匹配到所有模块，候选数大于 1，于是不改写请求。之后的符号分支按类名匹配到该文件的全部方法，类头和类注解从未送达。
+
+修复（`scan/repository_inherited_lookup.go`）：全限定名匹配到多个类，且请求给出的精确文件中恰好有其中一个时，取该文件中的类，按完整类源码返回。
+
+### idurar `update.js`（CWE-841）：业务规则无法从源码取得
+
+盲审只能看到 CWE 身份（行为工作流执行不当），看不到“已支付发票可被修改”这类具体主张，这是有意的设计。模型四轮都在找“发票状态允许怎样流转”，最后一个缺口是 `business_rule:_发票状态的工作流不变量……未在源码中定义`。源码只能证明没有校验，无法说明产品希望怎样，继续检索也找不到。
+
+修复：
+- 业务逻辑类候选（仅限逻辑类，污点类和固有类不适用）可以用 `business_rule:<产品负责人需要明确的规则>` 声明这一缺口，提示词中写明用法和禁止用法（`ai/prompts/business_logic_verification.md`）。
+- 补证达到轮次上限时，如果剩余缺口全部是显式的外部类别，结束原因为 `external_evidence_required`，不再标记为“自动验证未完成”（`ai/evidence_recovery.go`）。
+- 扫描侧：逻辑类候选带有业务规则缺口时，不会因“未证明”被自动驳回，而是进入人工复核队列，原因写为“源码未定义该业务规则，需要业务方确认”（`scan/scanner_evidence_contract.go`、`scan/review_queue.go`）。
+
+结论不变（仍是待复核，不会变成确认或误报），只是从“补证重试”变为“业务方确认”。同一文件第 11 行的同类候选已被确认。
+
+### idurar `helpers.js`（CWE-22）：在不使用该名称的模板中翻页
+
+模型想知道 `helpers.icon` / `helpers.image` 在哪里被调用：
+- 第 1 轮请求声明本身（已提供过），主机的停滞回退检索了引用，但 `icon`、`image` 在前端大量作为 antd 属性名和 MIME 字符串出现，超过 40 处，被当作“过于通用”丢弃；
+- 第 2、3 轮在 `Invoice/Payment/Offer/Quote.pug` 中请求 `icon`，主机每次返回整份模板（每轮 12 页），第 4 轮请求额度用尽。
+
+修复（`scan/repository_symbol_references.go`、`scan/repository_evidence_lookup.go`）：
+- 声明为函数的名称如果超过 40 处，改按调用形式 `icon(` 检索；没有调用时明确说明“除声明文件外没有任何文件调用它”，并注明作为值传递、动态调用无法排除。
+- 在不包含该标识符的模板中请求它，直接回答“模板中没有 icon”，不再返回整份模板；如需完整模板，可不带 symbol 请求。
+
+六次 idurar 导出中，带 symbol 的模板请求全部是 `icon`/`image`。
+
+### idurar `emailVerfication.js`（CWE-79）：裁决引用了未提供的源码
+
+盲审给出确认，source 节点引用 `updateProfile.js:24`（`name: req.body.name,`），但这个文件从未提供给它，它也没有请求。合同作废该节点，补证在第 1 轮后就结束：字段修复已用过，模型的 `evidence_requests` 为空，主机认为没有可检索的目标。
+
+修复（`ai/evidence_recovery.go`）：确认或驳回的裁决中，链节点引用了已提供证据之外的精确位置时，该位置本身就是检索请求（最多 4 个）。主机取回源码后，模型必须逐字引用，才能绑定该节点。
+
+### 合并发现上的过期标记
+
+`forgetPassword.js` 已确认，但合并时带入了另一条重复候选的 `automated_verification_incomplete`。原因：合并时只要后到的一条有缺口就覆盖，不论哪一条的验证结论胜出。
+
+修复（`scan/scanner_merge.go`）：缺口跟随胜出的验证结论。已确认或已驳回的结果，不再继承未完成重复项的缺口。
+
+### 策略版本
+
+- 补证：`evidence-recovery-v12-business-rule-cited-node-sources`
+- 检索：`...-tenant-scope-class-in-file-call-sites-20261015`
