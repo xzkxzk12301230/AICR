@@ -84,6 +84,8 @@ func TestRecoveryRoundLimitPersistsExactRemainingTargets(t *testing.T) {
 		`{"verification_status":"needs_review","verification_reason":"需要第二页","evidence_requests":[{"kind":"source","file_path":"Second.java","line":10,"end_line":15}],"missing_evidence":["second page"]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要第三页","evidence_requests":[{"kind":"source","file_path":"Third.java","line":20,"end_line":25}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要第四页","evidence_requests":[{"kind":"source","file_path":"Fourth.java","line":30,"end_line":35}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要第五页","evidence_requests":[{"kind":"source","file_path":"Fifth.java","line":36,"end_line":38}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要第六页","evidence_requests":[{"kind":"source","file_path":"Sixth.java","line":39,"end_line":39}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要最终守卫","evidence_requests":[{"kind":"source","file_path":"Guard.java","line":40,"end_line":45}],"missing_evidence":["guard activation"]}`,
 	}}
 	lookups := 0
@@ -94,10 +96,11 @@ func TestRecoveryRoundLimitPersistsExactRemainingTargets(t *testing.T) {
 	}}
 	updated, d, _, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, recoveryCandidate(), findingVerificationDecision{VerificationStatus: "needs_review", EvidenceRequests: []EvidenceRequest{{Kind: "source", FilePath: "First.java", Line: 1}}}, AgentAnalyzer)
 	trace := updated.EvidenceRecovery
-	if err != nil || len(llm.prompts) != 4 || trace.StopReason != "round_limit" || !trace.Blocked || d.VerificationStatus != "needs_review" {
-		t.Fatalf("remaining retrieval bypassed four-round bounds: err=%v trace=%+v d=%+v", err, trace, d)
+	// Every round adds source, so the progress allowance applies, and stops.
+	if err != nil || len(llm.prompts) != evidenceRecoveryProgressRounds || trace.StopReason != "round_limit" || !trace.Blocked || d.VerificationStatus != "needs_review" {
+		t.Fatalf("remaining retrieval bypassed the progress round bound: err=%v trace=%+v d=%+v", err, trace, d)
 	}
-	if len(trace.PendingRequests) < 2 || trace.PendingRequests[len(trace.PendingRequests)-1] != (EvidenceRequest{Kind: "source", FilePath: "Guard.java", Line: 40, EndLine: 45}) || !containsRecoveryGap(trace.RemainingGaps, "guard_activation") || !containsRecoveryGap(trace.RemainingGaps, "lookup_source_continuation:"+trace.Steps[3].Requests[0].FilePath) {
+	if len(trace.PendingRequests) < 2 || trace.PendingRequests[len(trace.PendingRequests)-1] != (EvidenceRequest{Kind: "source", FilePath: "Guard.java", Line: 40, EndLine: 45}) || !containsRecoveryGap(trace.RemainingGaps, "guard_activation") || !containsRecoveryGap(trace.RemainingGaps, "lookup_source_continuation:"+trace.Steps[evidenceRecoveryProgressRounds-1].Requests[0].FilePath) {
 		t.Fatalf("round-limit checkpoint lost exact pending target or continuation: %+v", trace)
 	}
 }

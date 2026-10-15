@@ -43,9 +43,9 @@ func TestBusinessRuleIsExternalOnlyForLogicFindings(t *testing.T) {
 // Four rounds browsing for a rule the source never states end as a business
 // question, not as unfinished automation.
 func TestRoundLimitWithOnlyABusinessRuleGapIsNotBlocked(t *testing.T) {
-	run := func(f FindingInput, gaps string) (FindingInput, findingVerificationDecision) {
+	run := func(f FindingInput, gaps string, rounds int) (FindingInput, findingVerificationDecision) {
 		var replies []string
-		for i := 0; i < 4; i++ {
+		for i := 0; i < evidenceRecoveryProgressRounds; i++ {
 			replies = append(replies, fmt.Sprintf(`{"verification_status":"needs_review","verification_reason":"源码未定义状态机","missing_evidence":[%s],"evidence_requests":[{"kind":"source","file_path":"Form%d.jsx"}]}`, gaps, i))
 		}
 		llm := &recoveryLLM{replies: replies}
@@ -53,14 +53,15 @@ func TestRoundLimitWithOnlyABusinessRuleGapIsNotBlocked(t *testing.T) {
 			return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef(strings.TrimSuffix(r[0].FilePath, ".jsx"))}}
 		}}
 		f, d, validation, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, f, findingVerificationDecision{VerificationStatus: "needs_review", EvidenceRequests: []EvidenceRequest{{Kind: "source", FilePath: "create.js"}}}, AgentConfirmer)
-		if err != nil || len(llm.prompts) != 4 {
-			t.Fatalf("fixture: %v after %d rounds", err, len(llm.prompts))
+		if err != nil || len(llm.prompts) != rounds {
+			t.Fatalf("fixture: %v after %d rounds, want %d", err, len(llm.prompts), rounds)
 		}
 		d, _ = tightenVerificationDecisionForCoverage(f, d, validation)
 		return f, d
 	}
 
-	f, d := run(workflowCandidate(), `"`+invoiceRuleGap+`"`)
+	// Lookups cannot supply a business rule: no progress rounds for it.
+	f, d := run(workflowCandidate(), `"`+invoiceRuleGap+`"`, evidenceRecoveryRounds)
 	if f.EvidenceRecovery.Blocked || f.EvidenceRecovery.StopReason != "external_evidence_required" || d.VerificationStatus != "needs_review" {
 		t.Fatalf("a business-rule-only gap stayed unfinished automation: %#v %#v", f.EvidenceRecovery, d)
 	}
@@ -68,7 +69,8 @@ func TestRoundLimitWithOnlyABusinessRuleGapIsNotBlocked(t *testing.T) {
 		t.Fatalf("the business rule must be the only remaining gap, without incomplete markers: %v", d.MissingEvidence)
 	}
 
-	// A local gap beside the rule, or a taint finding, keeps the old stop.
+	// A local gap beside the rule, or a taint finding, keeps progressing to
+	// the round bound and stops blocked.
 	for name, c := range map[string]struct {
 		f    FindingInput
 		gaps string
@@ -76,7 +78,7 @@ func TestRoundLimitWithOnlyABusinessRuleGapIsNotBlocked(t *testing.T) {
 		"local gap":     {workflowCandidate(), `"` + invoiceRuleGap + `","invoice status guard"`},
 		"taint finding": {recoveryCandidate(), `"` + invoiceRuleGap + `"`},
 	} {
-		f, _ := run(c.f, c.gaps)
+		f, _ := run(c.f, c.gaps, evidenceRecoveryProgressRounds)
 		if !f.EvidenceRecovery.Blocked || f.EvidenceRecovery.StopReason != "round_limit" {
 			t.Fatalf("%s: left the round limit unblocked: %#v", name, f.EvidenceRecovery)
 		}

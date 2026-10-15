@@ -308,13 +308,34 @@ func TestEvidenceRecoveryRoundLimitRetainsUnsearchedGaps(t *testing.T) {
 		`{"verification_status":"needs_review","verification_reason":"需要实际执行器","evidence_requests":[{"kind":"service_callee","symbol":"Executor"}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要 guard","evidence_requests":[{"kind":"service_callee","symbol":"Guard"}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要 context","evidence_requests":[{"kind":"service_callee","symbol":"Context"}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要 policy","evidence_requests":[{"kind":"service_callee","symbol":"Policy"}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要 config","evidence_requests":[{"kind":"service_callee","symbol":"Config"}]}`,
 	}}
 	input := AgentInput{Context: map[string]string{"verification_source_complete": "true"}, ResolveFindingEvidence: func(_ context.Context, _ FindingInput, r []EvidenceRequest) EvidenceLookupResult {
 		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef(r[0].Symbol)}}
 	}}
 	f, d, validation, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, recoveryCandidate(), findingVerificationDecision{VerificationStatus: "needs_review", EvidenceRequests: []EvidenceRequest{{Kind: "service_callee", Symbol: "Service"}}}, AgentAnalyzer)
 	d, _ = tightenVerificationDecisionForCoverage(f, d, validation)
-	if err != nil || !f.EvidenceRecovery.Blocked || f.EvidenceRecovery.StopReason != "round_limit" || d.VerificationStatus != "needs_review" || len(llm.prompts) != 4 {
+	if err != nil || !f.EvidenceRecovery.Blocked || f.EvidenceRecovery.StopReason != "round_limit" || d.VerificationStatus != "needs_review" || len(llm.prompts) != evidenceRecoveryProgressRounds {
 		t.Fatalf("unsearched next-round gap disappeared: %v %#v %#v", err, f.EvidenceRecovery, d)
+	}
+}
+
+// 2026-10-13 and 2026-10-14 idurar AppSettingForm.jsx (CWE-434): the analyzer
+// walked form -> module -> redux action -> backend route one hop per round
+// and stopped at round 4 while still adding source.
+func TestProgressingRecoveryContinuesPastTheBaseRounds(t *testing.T) {
+	var replies []string
+	for _, hop := range []string{"Module", "Form", "Action", "Route"} {
+		replies = append(replies, `{"verification_status":"needs_review","verification_reason":"继续追踪上传链路","evidence_requests":[{"kind":"service_callee","symbol":"`+hop+`"}]}`)
+	}
+	replies = append(replies, `{"verification_status":"rejected","verification_reason":"服务端按魔数和大小校验上传","dangerous_call":"disproven","defense_effectiveness":"effective"}`)
+	llm := &recoveryLLM{replies: replies}
+	input := AgentInput{ResolveFindingEvidence: func(_ context.Context, _ FindingInput, r []EvidenceRequest) EvidenceLookupResult {
+		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef(r[0].Symbol)}}
+	}}
+	f, d, _, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, recoveryCandidate(), findingVerificationDecision{VerificationStatus: "needs_review", EvidenceRequests: []EvidenceRequest{{Kind: "service_callee", Symbol: "Service"}}}, AgentAnalyzer)
+	if err != nil || len(llm.prompts) != evidenceRecoveryRounds+1 || f.EvidenceRecovery.StopReason != "decision_reached" || f.EvidenceRecovery.Blocked || d.VerificationStatus != "rejected" {
+		t.Fatalf("a chain still adding source stopped at the base rounds: %v calls=%d %#v %q", err, len(llm.prompts), f.EvidenceRecovery, d.VerificationStatus)
 	}
 }

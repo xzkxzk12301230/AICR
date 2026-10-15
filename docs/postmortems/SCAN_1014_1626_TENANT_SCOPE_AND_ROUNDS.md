@@ -102,7 +102,18 @@ idurar 后端的路由由已有模型生成，缺失的模块意味着该接口�
 
 修复（`scan/scanner_merge.go`）：缺口跟随胜出的验证结论。已确认或已驳回的结果，不再继承未完成重复项的缺口。
 
+### idurar `AppSettingForm.jsx`（CWE-434）：仍在推进时撞上 4 轮上限
+
+每轮都取到了新源码（1013-2114：2/4/5/5；1014-1626：9/5/1/1），模型沿“表单 → 模块 → redux action → 后端路由”一轮走一跳，第 4 轮时还没走完。最近三次 idurar 导出中，共有 6 个候选在推进中撞上上限，其中 `update.js` 和 `helpers.js` 已由上面的修复覆盖。
+
+修复（`ai/evidence_recovery.go`）：基础仍是 4 轮。只有同时满足以下条件时才继续，最多到第 6 轮：
+- 上一轮送达了新源码；
+- 仍有未检索过的目标；
+- 剩余缺口不全是外部类别（业务规则、部署事实无法靠检索补齐）。
+
+6 轮与现有“每候选每阶段 6 次补证调用”的预算一致，调用成本上限不变；停滞的候选仍按“没有新证据”提前结束。
+
 ### 策略版本
 
-- 补证：`evidence-recovery-v12-business-rule-cited-node-sources`
+- 补证：`evidence-recovery-v12-business-rule-cited-nodes-progress-rounds`
 - 检索：`...-tenant-scope-class-in-file-call-sites-20261015`
