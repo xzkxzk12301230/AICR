@@ -66,7 +66,7 @@ func findingUsesIntrinsicEvidence(finding FindingInput) bool {
 	evidence := strings.ToLower(strings.Join([]string{
 		finding.CodeSnippet, finding.FunctionCode, finding.CodeContext, finding.DataFlow,
 	}, "\n"))
-	if strings.Contains(text, "h2") && strings.Contains(evidence, "h2-console") && strings.Contains(evidence, "permitall") {
+	if strings.Contains(text, "h2") && H2ConsoleExposed(evidence) {
 		return true
 	}
 	if textContainsAnyAgent(text, "salt", "私有盐", "固定盐", "硬编码盐", "硬编码私有盐") && strings.Contains(evidence, "private_salt") {
@@ -74,7 +74,7 @@ func findingUsesIntrinsicEvidence(finding FindingInput) bool {
 	}
 	return textContainsAnyAgent(text,
 		"cwe-16", "cwe-295", "cwe-312", "cwe-319", "cwe-321", "cwe-325", "cwe-326", "cwe-327", "cwe-328", "cwe-329",
-		"cwe-330", "cwe-331", "cwe-338", "cwe-347", "cwe-532", "cwe-614", "cwe-759", "cwe-760", "cwe-780", "cwe-798", "cwe-916", "cwe-1004",
+		"cwe-330", "cwe-331", "cwe-338", "cwe-347", "cwe-489", "cwe-532", "cwe-614", "cwe-759", "cwe-760", "cwe-780", "cwe-798", "cwe-916", "cwe-1004",
 		"weak crypt", "insecure crypt", "broken crypt", "weak hash", "password hash", "hard-coded cryptographic key", "hardcoded cryptographic key",
 		"aes", "rsa", "dsa", "pbkdf2", "cipher", "initialization vector", "cryptographic padding", "signature algorithm",
 		"cleartext keyset", "cleartext storage", "cleartext transmission", "hard-coded credential", "hardcoded credential",
@@ -82,6 +82,19 @@ func findingUsesIntrinsicEvidence(finding FindingInput) bool {
 		"弱加密", "不安全的加密", "弱哈希", "口令哈希", "密码哈希", "硬编码加密密钥", "加密实现", "初始化向量", "签名算法", "迭代次数过低", "明文存储", "明文传输",
 		"硬编码凭据", "日志中写入敏感信息", "cookie 安全属性", "安全配置不当",
 	)
+}
+
+var h2ConsoleEnabled = regexp.MustCompile(`h2\.console\.enabled\s*[=:]\s*true|h2:\s*\n(?:\s*\d+\s*\|)?\s*console:\s*\n(?:\s*\d+\s*\|)?\s*enabled:\s*true`)
+
+// H2ConsoleExposed reports an H2 web console opened by configuration: a
+// security chain permitting /h2-console, or spring.h2.console.enabled=true in
+// properties or nested YAML. That statement is the weakness, whatever CWE a
+// model attaches: the JavaSecurity application.yml finding was labelled
+// CWE-200, -284, -489 or -16 across four scans and only CWE-16 reached the
+// configuration contract.
+func H2ConsoleExposed(code string) bool {
+	code = strings.ToLower(code)
+	return strings.Contains(code, "h2-console") && strings.Contains(code, "permitall") || h2ConsoleEnabled.MatchString(code)
 }
 
 func intrinsicVerificationInstruction() string {

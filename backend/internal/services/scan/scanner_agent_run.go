@@ -369,6 +369,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 
 	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
 	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
+	lookups := newLookupAudit(evidenceResolver, func(violation LookupViolation) {
+		recordAgentCheckpoint(db, task.ID, "verification", lookupAuditAgent, "lookup_audit", 0, map[string]interface{}{"violation": violation})
+	})
+	defer recordLookupAuditTotals(db, task, lookups)
 	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile).withCalleeSummaries(securityModels)
 	input := ai.AgentInput{
 		// The physical workspace contains the task UUID. It is not usable by the
@@ -386,7 +390,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		// Index-owned evidence first (it rebuilds RepositoryEvidence), then the
 		// deterministic prefetch merges predictable references on top.
 		PrepareFindingEvidence: composeFindingEvidencePreparers(semanticIndex.prepareFindingsObserved(db, task), prefetcher.prefetch),
-		ResolveFindingEvidence: evidenceResolver.resolve,
+		ResolveFindingEvidence: lookups.resolve,
 		EvidenceRecoveryBudget: ai.NewCandidateEvidenceRecoveryBudget(6),
 		EvidenceRecoveryProgress: func(event ai.EvidenceRecoveryEvent) {
 			recordAgentCheckpoint(db, task.ID, "verification", "Evidence Recovery", "evidence_recovery", len(event.Trace.Steps), map[string]interface{}{"finding_id": event.CandidateID, "file_path": event.FilePath, "trace": event.Trace})

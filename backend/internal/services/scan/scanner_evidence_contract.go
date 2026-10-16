@@ -547,10 +547,19 @@ func findingHasExternalEvidenceGap(finding models.Finding) bool {
 
 // findingBusinessRuleGap: a logic candidate whose open question is the
 // product's intended rule (see ai.findingDecisionHasExternalGap) is a human
-// decision, not an unproven candidate to auto-reject.
+// decision, not an unproven candidate to auto-reject. Authorization is not a
+// business rule: the source's role and ownership model decides it.
 func findingBusinessRuleGap(finding models.Finding, gap string) bool {
 	rule, ok := strings.CutPrefix(gap, "business_rule:")
-	return ok && strings.Trim(rule, "_ ") != "" && findingRequiresLogicEvidence("", finding)
+	if !ok || strings.Trim(rule, "_ ") == "" {
+		return false
+	}
+	key, _ := findingTaxonomy(finding)
+	switch key {
+	case "class:authorization", "class:object_authorization", "class:function_authorization", "class:role_escalation":
+		return false
+	}
+	return findingRequiresLogicEvidence(key, finding)
 }
 
 func agentAutomatedEvidenceReviewComplete(db *gorm.DB, task *models.ScanTask) bool {

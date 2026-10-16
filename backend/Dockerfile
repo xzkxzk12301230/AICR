@@ -30,7 +30,8 @@ RUN EFFECTIVE_BUILD_TIME="${BUILD_TIME}" && \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
       -ldflags="-s -w -X main.Version=${VERSION} -X main.BuildTime=${EFFECTIVE_BUILD_TIME}" \
       -o /aicr-server \
-      ./cmd/server
+      ./cmd/server && \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /scancheck ./cmd/scancheck
 
 # ---- 阶段2: 运行 ----
 FROM alpine:3.19
@@ -44,6 +45,8 @@ WORKDIR /app
 
 # 复制二进制
 COPY --from=builder /aicr-server /app/aicr-server
+# 扫描自检与检索回放（离线诊断工具，见 docs/guides/SCAN_HEALTH.md）
+COPY --from=builder /scancheck /app/scancheck
 
 # 创建必要目录
 RUN mkdir -p /app/logs /app/uploads /app/reports

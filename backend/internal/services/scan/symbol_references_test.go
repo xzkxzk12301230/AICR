@@ -190,3 +190,58 @@ func TestGenericFunctionNamesFallBackToCallSites(t *testing.T) {
 		t.Fatalf("the template answer did not say the name is absent and where it is used: %s", joined)
 	}
 }
+
+// 2026-10-15 idurar helpers.js:24: "image" requested in Quote.pug matched CSS
+// background-image, and lines 1-202 of styles were delivered instead of the
+// helpers.image() call further down.
+func TestTemplateFunctionRequestDeliversCallSitesNotStyles(t *testing.T) {
+	var quote strings.Builder
+	quote.WriteString("html\n  head\n    style.\n      .logo { background-image: url(logo.png); }\n")
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&quote, "      .col-%d { width: 25%%; }\n", i)
+	}
+	quote.WriteString("  body\n    img(src=helpers.image(settings.logo))\n")
+	r := referenceFixture(t, map[string]string{
+		"app/backend/src/helpers.js":      "exports.image = (name) => fs.readFileSync(`./public/images/photos/${name}.jpg`);\n",
+		"app/backend/src/pdf/Quote.pug":   quote.String(),
+		"app/backend/src/pdf/Payment.pug": "html\n  head\n    style.\n      .logo { background-image: url(logo.png); }\n  body\n    p= payment.number\n",
+	})
+	f := ai.FindingInput{FilePath: "app/backend/src/helpers.js", LineNumber: 1}
+	out := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", Symbol: "image", FilePath: "app/backend/src/pdf/Quote.pug", Line: 102}})
+	callLine := 206
+	if len(out.References) != 1 || out.References[0].FocusLine != callLine || !strings.Contains(out.References[0].Code, "helpers.image(settings.logo)") || strings.Contains(out.References[0].Code, "background-image") {
+		t.Fatalf("the template call site was not delivered on its own: %+v", out.References)
+	}
+	if joined := strings.Join(out.Feedback, "\n"); !strings.Contains(joined, "image(") || !strings.Contains(joined, fmt.Sprintf("Quote.pug:%d", callLine)) {
+		t.Fatalf("feedback did not name the call site: %s", joined)
+	}
+
+	none := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", Symbol: "image", FilePath: "app/backend/src/pdf/Payment.pug", Line: 1}})
+	for _, ref := range none.References {
+		if ref.FilePath == "app/backend/src/pdf/Payment.pug" {
+			t.Fatalf("a template with only CSS background-image was delivered: %+v", none.References)
+		}
+	}
+	if !strings.Contains(strings.Join(none.Feedback, "\n"), "其中没有 image(") {
+		t.Fatalf("the template without calls was not stated: %v", none.Feedback)
+	}
+}
+
+// 2026-10-15 JavaSecurity csrf: only index.jsp and pom.xml were scanned. After
+// CSRFTokenHandler.java was reported absent, the request for the module's
+// source directory ended blocked as "no new evidence".
+func TestDirectoryUnderAbsentModuleSourceIsNotInScan(t *testing.T) {
+	r := referenceFixture(t, map[string]string{
+		"JavaSecurity-main/csrf/src/main/webapp/index.jsp": "<input type=\"hidden\" value=\"<%= CSRFTokenHandler.getToken(request.getSession(false)) %>\"/>\n",
+		"JavaSecurity-main/csrf/pom.xml":                   "<project></project>\n",
+	})
+	f := ai.FindingInput{FilePath: "JavaSecurity-main/csrf/src/main/webapp/index.jsp", LineNumber: 1}
+	out := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", Symbol: "CSRFTokenHandler.getToken", FilePath: "JavaSecurity-main/csrf/src/main/java"}})
+	if !strings.Contains(strings.Join(out.Missing, " "), "source_not_in_scan:JavaSecurity-main/csrf/src/main/java") || !strings.Contains(strings.Join(out.Feedback, " "), "所请求目录下没有任何扫描源码") {
+		t.Fatalf("an unscanned module directory was not reported as not in scan: %v %v", out.Missing, out.Feedback)
+	}
+	invented := r.resolve(context.Background(), f, []ai.EvidenceRequest{{Kind: "source", FilePath: "nowhere/src/main/java"}})
+	if strings.Contains(strings.Join(invented.Missing, " "), "source_not_in_scan") {
+		t.Fatalf("an invented root was reported as unscanned source: %v", invented.Missing)
+	}
+}

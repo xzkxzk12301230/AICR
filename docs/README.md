@@ -24,6 +24,7 @@
 | [CI_INTEGRATION.md](guides/CI_INTEGRATION.md) | CLI、质量门禁、基线对比、PR/MR 评论、SARIF 上传 |
 | [VULN_MGMT_INTEGRATION.md](guides/VULN_MGMT_INTEGRATION.md) | 漏洞管理系统对接：稳定发现标识、增量同步、全局回调、签名校验 |
 | [EVALUATION.md](guides/EVALUATION.md) | 标注集评测、公开基准导入、回放与稳定性指标 |
+| [SCAN_HEALTH.md](guides/SCAN_HEALTH.md) | 扫描自检报告、检索不变式与检索回放 |
 | [AUDIT_KNOWLEDGE.md](guides/AUDIT_KNOWLEDGE.md) | 审计知识包准入流程 |
 | [SEC_LLM_PROVIDER.md](guides/SEC_LLM_PROVIDER.md) | 公司内部 SEC LLM 提供方接入 |
 | [SEC_SCAN_DIAGNOSTICS.md](guides/SEC_SCAN_DIAGNOSTICS.md) | SEC 扫描诊断与恢复 |

@@ -348,12 +348,16 @@ func verificationDecisionHasExternalGap(decision findingVerificationDecision) bo
 // logic candidates whose open question is the intended rule itself (which
 // status transitions the product allows, whether a paid invoice stays
 // editable). Source can show that no check exists, not what a product owner
-// intended. Taint and intrinsic findings never use it.
+// intended. Taint and intrinsic findings never use it, and neither do
+// authorization findings: who may act is decided by the source's own role and
+// ownership model. On 2026-10-15, 12 idurar admin-vs-admin IDOR candidates,
+// rejected a scan earlier under the single-owner rule, became business_rule
+// questions for human review.
 func findingDecisionHasExternalGap(f FindingInput, decision findingVerificationDecision) bool {
 	if verificationDecisionHasExternalGap(decision) {
 		return true
 	}
-	if !findingUsesLogicEvidence(f) {
+	if !findingUsesLogicEvidence(f) || confirmationCategory(f) == "authorization" {
 		return false
 	}
 	for _, gap := range normalizeMissingEvidence(decision.MissingEvidence) {

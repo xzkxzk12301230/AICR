@@ -1,0 +1,25 @@
+{
+  "description": "2026-10-14 idurar：请求 increaseBySettingKey 的调用方时，检索只能返回声明文件，调用它的发票控制器从未送达。",
+  "lookups": [
+    {
+      "origin": "chain",
+      "finding": {
+        "file_path": "backend/src/middlewares/settings/increaseBySettingKey.js",
+        "line_number": 1
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "increaseBySettingKey callers / caller argument binding",
+          "file_path": "backend/src/middlewares/settings/increaseBySettingKey.js"
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "backend/src/controllers/invoiceController/create.js",
+      "contains": "settingKey: 'last_invoice_number'"
+    }
+  ]
+}

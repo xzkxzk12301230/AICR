@@ -1,0 +1,22 @@
+{
+  "description": "2026-10-15 JavaSecurity csrf：模块只有 index.jsp 和 pom.xml 被扫描；请求 csrf/src/main/java 目录时以“无新证据”阻塞，应说明源码不在扫描中。",
+  "lookups": [
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "csrf/src/main/webapp/index.jsp",
+        "line_number": 1
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "CSRFTokenHandler.getToken",
+          "file_path": "csrf/src/main/java"
+        }
+      ]
+    }
+  ],
+  "must_missing": [
+    "source_not_in_scan:csrf/src/main/java"
+  ]
+}

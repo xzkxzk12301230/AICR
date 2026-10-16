@@ -176,16 +176,15 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			request = corrected
 		}
 		if request.Kind == "source" && selectedTemplateFile(request.FilePath) && requestedSymbol != "" {
-			if _, selected := r.allowed[normalizeRelativePath(request.FilePath)]; selected {
-				template := r.source(normalizeRelativePath(request.FilePath))
-				name := strings.TrimSuffix(requestedSymbol, "()")
-				if template.reason == "" && evidenceIdentifierSymbol(name) && !symbolOccurrence(name[strings.LastIndexAny(name, ".#")+1:]).MatchString(template.code) {
-					// 2026-10-14 idurar: "icon" was requested in four templates
-					// that never use it; each was paged whole until the audit
-					// ran out of requests. Where it is used is answered below.
-					result.Feedback = appendUniqueString(result.Feedback, "已逐字检索模板 "+normalizeRelativePath(request.FilePath)+"：其中没有 "+name+"。如需完整模板，请不带 symbol 请求该文件。")
-					continue
+			if refs, feedback, answered := r.templateSymbolEvidence(normalizeRelativePath(request.FilePath), strings.TrimSuffix(requestedSymbol, "()")); answered {
+				// 2026-10-14 idurar: "icon" was requested in four templates
+				// that never use it; each was paged whole until the audit ran
+				// out of requests. Where it is used is answered below.
+				for _, ref := range refs {
+					add(ref)
 				}
+				result.Feedback = appendUniqueString(result.Feedback, feedback)
+				continue
 			}
 		}
 		if request.Kind == "source" && selectedTemplateFile(request.FilePath) && request.Symbol != "" {
@@ -390,7 +389,11 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				if r.sourceTreeAbsent(path) {
 					// Rerunning cannot retrieve source the upload does not contain.
 					result.Missing = appendUniqueString(result.Missing, "source_not_in_scan:"+path)
-					result.Feedback = appendUniqueString(result.Feedback, "所请求文件所在模块在本次扫描源码中没有任何同类型（"+strings.ToLower(filepath.Ext(path))+"）源码，上传内容不包含这部分代码："+path+"。请把依赖它的事实保留为未知并说明缺少的源码，不要继续请求或猜测文件名。")
+					if ext := strings.ToLower(filepath.Ext(path)); ext != "" {
+						result.Feedback = appendUniqueString(result.Feedback, "所请求文件所在模块在本次扫描源码中没有任何同类型（"+ext+"）源码，上传内容不包含这部分代码："+path+"。请把依赖它的事实保留为未知并说明缺少的源码，不要继续请求或猜测文件名。")
+					} else {
+						result.Feedback = appendUniqueString(result.Feedback, "所请求目录下没有任何扫描源码，上传内容不包含这部分代码："+path+"。请把依赖它的事实保留为未知并说明缺少的源码，不要继续请求或猜测路径。")
+					}
 				}
 				if nearby := r.nearestSelectedPaths(path, request.Symbol, 8); len(nearby) > 0 {
 					result.Feedback = appendUniqueString(result.Feedback, "扫描清单中与 "+path+" 最接近的真实文件："+strings.Join(nearby, "、")+"。仅用于重新选择检索目标；它们不是缺失文件的替代证明，也不证明调用关系或防护有效。")

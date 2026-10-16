@@ -120,7 +120,7 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			"code_sag_timeout_seconds": int(codeSagTimeout() / time.Second), "code_sag_concurrency": codeSagConcurrency(),
 			"code_sag_timeout_policy": "inventory_windows_2000", "code_sag_max_timeout_seconds": int(codeSagTimeoutCeiling() / time.Second),
 			"evidence_recovery_requests_per_candidate_per_stage": 6,
-			"evidence_lookup_policy":                             "selected-signature-template-source-review-nearest-paths-requested-file-source-not-in-scan-code-symbol-references-declared-aliases-upload-state-tenant-scope-class-in-file-call-sites-20261015",
+			"evidence_lookup_policy":                             "selected-signature-template-source-review-nearest-paths-requested-file-source-not-in-scan-code-symbol-references-declared-aliases-upload-state-tenant-scope-class-in-file-call-sites-template-calls-absent-dirs-20261016",
 			"business_chain_audit_policy":                        ai.BusinessChainPolicy,
 			"business_chain_completion_policy":                   "decided-candidate-or-supplied-source-12-rounds-truncation-defer-v3",
 			"llm_gateway_retry_policy":                           "gateway-403-500-502-503-504-30-60-120s-v2",

@@ -43,7 +43,7 @@ func findingRequiresLogicEvidence(key string, finding models.Finding) bool {
 func findingIsDirectSecurityConfigurationWeakness(finding models.Finding) bool {
 	identity := strings.ToLower(strings.Join([]string{finding.Title, finding.Category, finding.VulnerabilityType}, " "))
 	code := strings.ToLower(strings.Join([]string{finding.CodeSnippet, finding.FunctionCode, finding.CodeContext, finding.DataFlow}, "\n"))
-	return strings.Contains(identity, "h2") && strings.Contains(code, "h2-console") && strings.Contains(code, "permitall")
+	return strings.Contains(identity, "h2") && ai.H2ConsoleExposed(code)
 }
 
 func findingHasVerifiedLogicChain(finding models.Finding, key string) bool {

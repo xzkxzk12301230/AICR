@@ -140,11 +140,14 @@ func (r *repositoryEvidenceResolver) nearestSelectedPaths(requested, symbol stri
 func (r *repositoryEvidenceResolver) sourceTreeAbsent(requested string) bool {
 	requested = normalizeRelativePath(requested)
 	ext := strings.ToLower(path.Ext(requested))
-	if requested == "" || ext == "" || strings.Contains(requested, "..") {
+	if requested == "" || strings.Contains(requested, "..") {
 		return false
 	}
 	if _, selected := r.allowed[requested]; selected {
 		return false
+	}
+	if ext == "" {
+		return r.directoryTreeAbsent(requested)
 	}
 	for dir := path.Dir(requested); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
 		prefix := dir + "/"
@@ -160,6 +163,27 @@ func (r *repositoryEvidenceResolver) sourceTreeAbsent(requested string) bool {
 		}
 		if containsSelection {
 			return !containsLanguage
+		}
+	}
+	return false // no part of the path is in the selection: likely an invented root
+}
+
+// directoryTreeAbsent: nothing beneath the requested directory is scanned,
+// yet an enclosing directory is. On 2026-10-15 the JavaSecurity csrf module
+// had no Java source in the scan; after CSRFTokenHandler.java was reported
+// absent, a request for csrf/src/main/java ended blocked as no new evidence.
+func (r *repositoryEvidenceResolver) directoryTreeAbsent(dir string) bool {
+	prefix := strings.TrimSuffix(dir, "/") + "/"
+	for p := range r.allowed {
+		if strings.HasPrefix(p, prefix) {
+			return false
+		}
+	}
+	for parent := path.Dir(strings.TrimSuffix(dir, "/")); parent != "." && parent != "/" && parent != ""; parent = path.Dir(parent) {
+		for p := range r.allowed {
+			if strings.HasPrefix(p, parent+"/") {
+				return true
+			}
 		}
 	}
 	return false // no part of the path is in the selection: likely an invented root

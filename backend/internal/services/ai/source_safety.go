@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -11,7 +12,7 @@ import (
 // to every model request. Scanned repositories are attacker-controllable (a
 // malicious pull request, vendored third-party code), so no stage may rely on
 // its own prompt remembering that source text is data.
-const UntrustedSourcePolicyVersion = "untrusted-source-v1"
+const UntrustedSourcePolicyVersion = "untrusted-source-v2-padding-not-hidden-text"
 
 const untrustedSourcePolicyMarker = "AICR UNTRUSTED-SOURCE POLICY"
 
@@ -65,7 +66,7 @@ func DetectPromptInjection(text string, limit int) []PromptInjectionMarker {
 		if len(line) > 4096 {
 			line = line[:4096]
 		}
-		if hiddenUnicodePattern.MatchString(line) {
+		if suspiciousHiddenUnicode(line) {
 			markers = append(markers, PromptInjectionMarker{Kind: "hidden_unicode", Line: index + 1, Excerpt: injectionExcerpt(visibleHiddenUnicode(line))})
 			continue
 		}
@@ -77,6 +78,34 @@ func DetectPromptInjection(text string, limit int) []PromptInjectionMarker {
 		}
 	}
 	return markers
+}
+
+// suspiciousHiddenUnicode reports bidirectional controls anywhere, and
+// zero-width characters that touch a word character, where they can split or
+// disguise an identifier, keyword or string ("a\u200Bb"). Runs of invisible
+// padding between markup or spaces are not: react-email fills its hidden
+// preview div with "\u00a0\u200c\u200b\u200d\u200e\u200f\ufeff" so mail clients
+// show no body text in the inbox preview. On 2026-10-15 that padding in idurar
+// emailVerfication.js:14 reopened a correct rejection as prompt injection.
+func suspiciousHiddenUnicode(line string) bool {
+	if !hiddenUnicodePattern.MatchString(line) {
+		return false
+	}
+	runes := []rune(line)
+	word := func(i int) bool {
+		return i >= 0 && i < len(runes) && (unicode.IsLetter(runes[i]) || unicode.IsDigit(runes[i]) || runes[i] == '_' || runes[i] == '$')
+	}
+	for i, r := range runes {
+		switch {
+		case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+			return true
+		case r == 0x200B, r == 0x2060, r == 0x180E, r == 0xFEFF && i > 0:
+			if word(i-1) || word(i+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func visibleHiddenUnicode(line string) string {
