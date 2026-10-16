@@ -69,13 +69,15 @@ func (r *repositoryEvidenceResolver) referenceIdentifier(q ai.EvidenceRequest) s
 	return ""
 }
 
+// A hyphen joins CSS properties and HTML attributes (background-image,
+// data-image); it never joins a code identifier, so it is no boundary here.
 func symbolOccurrence(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(` + regexp.QuoteMeta(name) + `)(?:$|[^A-Za-z0-9_$])`)
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$-])(` + regexp.QuoteMeta(name) + `)(?:$|[^A-Za-z0-9_$-])`)
 }
 
 // symbolCall matches name( : the call form of a generic function name.
 func symbolCall(name string) *regexp.Regexp {
-	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(` + regexp.QuoteMeta(name) + `)\s*\(`)
+	return regexp.MustCompile(`(?:^|[^A-Za-z0-9_$-])(` + regexp.QuoteMeta(name) + `)\s*\(`)
 }
 
 // functionDeclaration reports whether code declares name as a function.
@@ -143,23 +145,29 @@ func (r *repositoryEvidenceResolver) symbolSites(ctx context.Context, name strin
 		if ctx.Err() != nil || len(sites) >= limit {
 			break
 		}
-		if path == skipFile {
+		if path != skipFile {
+			sites = append(sites, r.fileSymbolSites(path, name, occurrence, limit-len(sites))...)
+		}
+	}
+	return sites
+}
+
+// fileSymbolSites lists occurrences in one file, skipping comment-only lines.
+func (r *repositoryEvidenceResolver) fileSymbolSites(path, name string, occurrence *regexp.Regexp, limit int) []symbolReferenceSite {
+	source := r.source(path)
+	if source.reason != "" || !strings.Contains(source.code, name) {
+		return nil
+	}
+	var sites []symbolReferenceSite
+	for i, line := range strings.Split(source.code, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "<!--") {
 			continue
 		}
-		source := r.source(path)
-		if source.reason != "" || !strings.Contains(source.code, name) {
-			continue
-		}
-		for i, line := range strings.Split(source.code, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "<!--") {
-				continue
-			}
-			if referenceInCode(line, occurrence) {
-				sites = append(sites, symbolReferenceSite{path: path, line: i + 1})
-				if len(sites) >= limit {
-					break
-				}
+		if referenceInCode(line, occurrence) {
+			sites = append(sites, symbolReferenceSite{path: path, line: i + 1})
+			if len(sites) >= limit {
+				break
 			}
 		}
 	}
@@ -210,6 +218,14 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 		}
 		return nil, fmt.Sprintf("已按标识符逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件引用 %s。动态调用、字符串拼接或框架反射引用无法排除；这不等于安全结论。", declaring, name)
 	}
+	refs, locations := r.referenceWindows(name, sites)
+	feedback := fmt.Sprintf("已按标识符逐字检索 %s 在声明文件之外的引用（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"))
+	return refs, feedback
+}
+
+// referenceWindows returns source windows around sites, merging nearby sites
+// of one file, and the site locations they cover.
+func (r *repositoryEvidenceResolver) referenceWindows(name string, sites []symbolReferenceSite) ([]ai.RepositorySourceReference, []string) {
 	var refs []ai.RepositorySourceReference
 	var locations []string
 	files := map[string]bool{}
@@ -233,6 +249,35 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 			Applicability: "literal occurrence of " + name + " found by host text search; inspect whether it is a call, import, mount or JSX use and its arguments; a textual reference does not prove runtime reachability or safety",
 		})
 	}
-	feedback := fmt.Sprintf("已按标识符逐字检索 %s 在声明文件之外的引用（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"))
-	return refs, feedback
+	return refs, locations
+}
+
+// templateSymbolEvidence answers a request for name inside a selected
+// template without paging the whole template: windows around its uses, or a
+// statement that the template has none. A function declared in another file
+// is searched in its call form: on 2026-10-15 helpers.image requested in
+// idurar Quote.pug matched CSS "background-image" and two pages of styles
+// were delivered instead of the call sites. answered is false when the name
+// is no identifier or is a non-function the template uses; the caller then
+// delivers the template as before.
+func (r *repositoryEvidenceResolver) templateSymbolEvidence(template, name string) (refs []ai.RepositorySourceReference, feedback string, answered bool) {
+	if _, selected := r.allowed[template]; !selected || !evidenceIdentifierSymbol(name) || r.source(template).reason != "" {
+		return nil, "", false
+	}
+	short := name[strings.LastIndexAny(name, ".#")+1:]
+	occurrence, searched := symbolOccurrence(short), name
+	declaring, declared := r.symbolDeclaration(short, template)
+	callForm := declared && declaring != template && functionDeclaration(short, r.source(declaring).code)
+	if callForm {
+		occurrence, searched = symbolCall(short), short+"("
+	}
+	sites := r.fileSymbolSites(template, short, occurrence, symbolReferenceMaxSites)
+	if len(sites) == 0 {
+		return nil, "已逐字检索模板 " + template + "：其中没有 " + searched + "。如需完整模板，请不带 symbol 请求该文件。", true
+	}
+	if !callForm {
+		return nil, "", false
+	}
+	refs, locations := r.referenceWindows(short, sites)
+	return refs, fmt.Sprintf("已逐字检索模板 %s 中 %s 的调用（共 %d 处）：%s；声明位于 %s。只提供调用处源码，不证明实参来源或可达；如需完整模板，请不带 symbol 请求该文件。", template, searched, len(sites), strings.Join(locations, "、"), declaring), true
 }

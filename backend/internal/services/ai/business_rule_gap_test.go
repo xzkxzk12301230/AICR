@@ -38,6 +38,16 @@ func TestBusinessRuleIsExternalOnlyForLogicFindings(t *testing.T) {
 	if recoveryGapsAllExternal(workflowCandidate(), gap(invoiceRuleGap, "invoice status guard")) {
 		t.Fatal("a local gap beside the business rule was treated as external")
 	}
+	// 2026-10-15 idurar invoiceController/remove.js:9: "may one admin delete
+	// another admin's invoice" is the source's ownership model, not a rule
+	// for a product owner.
+	idor := FindingInput{CWE: "CWE-639", Title: "发票删除缺少对象归属校验（IDOR）", Category: "访问控制缺陷", Scanner: "ai_llm", Tags: []string{"business_chain_audit"}}
+	if !findingUsesLogicEvidence(idor) {
+		t.Fatal("fixture: the IDOR candidate is not a logic finding")
+	}
+	if findingDecisionHasExternalGap(idor, gap("business_rule: 同一公司内多个管理员之间，发票删除是否要求仅创建者可删除")) {
+		t.Fatal("an authorization candidate escaped its ownership decision with a business_rule gap")
+	}
 }
 
 // Four rounds browsing for a rule the source never states end as a business

@@ -46,7 +46,7 @@ func storageDecisionHasWrite(f FindingInput, d findingVerificationDecision) bool
 			}
 		}
 	}
-	return false
+	return storageCandidateLineWrites(f)
 }
 
 func storageSameSourcePath(left, right string) bool {
@@ -55,6 +55,28 @@ func storageSameSourcePath(left, right string) bool {
 }
 
 func storageSnippetHasWriteAtLine(f FindingInput, node FindingChainNode) bool {
+	code, start, ok := storageSnippetSource(f)
+	return ok && storageWriteAtLine(code, start, node.Line, node.Evidence)
+}
+
+// storageCandidateLineWrites reports whether the candidate's own located line
+// is an executable write in its supplied snippet. That line is the finding's
+// sink: on 2026-10-15 idurar storePersist.js:32 and auth/actions.js:20 were
+// located at window.localStorage.setItem(...), yet no chain node repeated it
+// with a sink role, so both stayed "write not shown".
+func storageCandidateLineWrites(f FindingInput) bool {
+	code, start, ok := storageSnippetSource(f)
+	lines := strings.Split(code, "\n")
+	if !ok || f.LineNumber < start || f.LineNumber-start >= len(lines) {
+		return false
+	}
+	line := strings.TrimSpace(lines[f.LineNumber-start])
+	return storageExecutableWrite(line) && storageWriteAtLine(code, start, f.LineNumber, line)
+}
+
+// storageSnippetSource returns the snippet as contiguous source and its first
+// line number; numbered excerpts with gaps are not contiguous source.
+func storageSnippetSource(f FindingInput) (string, int, bool) {
 	lines := strings.Split(strings.ReplaceAll(f.CodeSnippet, "\r\n", "\n"), "\n")
 	start := f.LineNumber
 	var numbered []string
@@ -62,26 +84,26 @@ func storageSnippetHasWriteAtLine(f FindingInput, node FindingChainNode) bool {
 		match := numberedStorageLine.FindStringSubmatch(line)
 		if len(match) == 0 {
 			if len(numbered) > 0 && strings.TrimSpace(line) != "" {
-				return false // incomplete/ellipsized numbered excerpts are not contiguous source
+				return "", 0, false // incomplete/ellipsized numbered excerpts are not contiguous source
 			}
 			continue
 		}
 		n, err := strconv.Atoi(match[1])
 		if err != nil {
-			return false
+			return "", 0, false
 		}
 		if len(numbered) == 0 {
 			start = n
 		}
 		if n != start+len(numbered) {
-			return false
+			return "", 0, false
 		}
 		numbered = append(numbered, match[2])
 	}
 	if len(numbered) > 0 {
 		lines = numbered
 	}
-	return storageWriteAtLine(strings.Join(lines, "\n"), start, node.Line, node.Evidence)
+	return strings.Join(lines, "\n"), start, true
 }
 
 func storageWriteAtLine(code string, start, line int, evidence string) bool {
