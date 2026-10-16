@@ -169,6 +169,10 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			request = corrected
 		}
 		request = r.canonicalEvidenceRequest(request)
+		if target := r.rootedRequestPath(request.FilePath); target != "" {
+			result.Feedback = appendUniqueString(result.Feedback, "请求路径缺少上层目录："+request.FilePath+"，已按唯一匹配的扫描文件补全为 "+target+"。")
+			request.FilePath = target
+		}
 		request = r.candidateModuleRequest(f, request)
 		request = r.selectedModuleRequest(request)
 		if corrected, ok := r.correctSelectedTemplateRequest(f, request); ok {

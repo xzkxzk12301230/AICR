@@ -1,0 +1,31 @@
+{
+  "description": "2026-10-16 idurar：request.js 导出的对象中声明了 delete: async ({ entity, id }) =>，检索不把对象成员当作声明，告诉模型“symbol 不是可解析的声明名”，第 102 行的 delete 从未送达，模型重复请求了三次。",
+  "lookups": [
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "frontend/src/redux/crud/actions.js",
+        "line_number": 2
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "delete",
+          "file_path": "frontend/src/request/request.js"
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "frontend/src/request/request.js",
+      "contains": "axios.delete(entity + '/delete/' + id)"
+    }
+  ],
+  "must_not_feedback": [
+    "不是可解析的声明名"
+  ],
+  "must_not_missing": [
+    "local_lookup_unresolved:source:delete:frontend/src/request/request.js"
+  ]
+}

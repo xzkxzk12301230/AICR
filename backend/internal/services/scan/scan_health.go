@@ -84,6 +84,7 @@ type ScanHealthReport struct {
 	Version          string               `json:"version"`
 	TaskID           string               `json:"task_id"`
 	PreviousTaskID   string               `json:"previous_task_id,omitempty"`
+	PreviousHidden   bool                 `json:"previous_hidden,omitempty"` // cleared from the UI, rows kept
 	Alerts           []ScanHealthAlert    `json:"alerts"`
 	Verdicts         []ScanHealthVerdicts `json:"verdicts"`
 	Recovery         []ScanHealthCount    `json:"recovery_stops"`
@@ -259,6 +260,7 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 	}
 	latestChain := map[string]ai.BusinessChainResult{}
 	var chainOrder []string
+	lookupTotals := map[string]int{}
 	for _, cp := range input.Checkpoints {
 		switch cp.AgentName {
 		case "Independent Business Chain Audit":
@@ -285,13 +287,19 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			}
 			if json.Unmarshal([]byte(cp.StateJSON), &state) == nil {
 				for kind, count := range state.Counts {
-					if entry := facts.lookups[kind]; entry != nil {
-						entry.Count = max(entry.Count, count)
-					} else {
-						facts.lookups[kind] = &ScanHealthCount{Key: kind, Count: count}
-					}
+					lookupTotals[kind] = max(lookupTotals[kind], count)
 				}
 			}
+		}
+	}
+	// Totals cover the examples; applied after them so that checkpoint order
+	// does not matter (the 1016 java export listed the totals first and the
+	// report counted 2 examples on top of a total of 2).
+	for kind, count := range lookupTotals {
+		if entry := facts.lookups[kind]; entry != nil {
+			entry.Count = max(entry.Count, count)
+		} else {
+			facts.lookups[kind] = &ScanHealthCount{Key: kind, Count: count}
 		}
 	}
 	for _, id := range chainOrder {
@@ -408,6 +416,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	if previous != nil {
 		before = collectScanHealthFacts(*previous)
 		report.PreviousTaskID = previous.Task.ID
+		report.PreviousHidden = previous.Task.DeletedAt.Valid
 	}
 	classes := map[string]bool{}
 	for class := range now.verdicts {
@@ -499,8 +508,11 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "high", Kind: "verdict_drift", Title: "与上次扫描相比，结论分布明显变化",
 			Detail: "核对是提示词或规则改动引起的回退，还是确有改进。", Examples: drifted})
 	}
+	// Surges compare with the previous scan; a first scan has nothing to
+	// compare with (on 2026-10-16 "68 repeated lookups, previous 0" was
+	// reported against no previous scan at all).
 	for _, entry := range report.OpenGaps {
-		if entry.Count-entry.Previous >= 3 && entry.Count >= 2*max(1, entry.Previous) {
+		if previous != nil && entry.Count-entry.Previous >= 3 && entry.Count >= 2*max(1, entry.Previous) {
 			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "open_gap_surge", Title: "“无法在源码内判定”类别使用突增：" + entry.Key,
 				Detail: fmt.Sprintf("待复核候选中 %d 个（上次 %d 个）。确认模型没有借此回避本地判断。", entry.Count, entry.Previous), Examples: entry.Examples})
 		}
@@ -528,11 +540,13 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				gaps = append(gaps, fmt.Sprintf("%s %d", gap.Key, gap.Count))
 			}
 		}
-		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_incomplete",
-			Title:  fmt.Sprintf("业务链未完成 %d/%d 条（上次 %d 条）", report.Chains.Incomplete, report.Chains.Total, report.Chains.PreviousIncomplete),
-			Detail: strings.Join(gaps, "，")})
+		title := fmt.Sprintf("业务链未完成 %d/%d 条", report.Chains.Incomplete, report.Chains.Total)
+		if previous != nil {
+			title += fmt.Sprintf("（上次 %d 条）", report.Chains.PreviousIncomplete)
+		}
+		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_incomplete", Title: title, Detail: strings.Join(gaps, "，")})
 	}
-	if repeated := report.RepeatedLookups; repeated.Count-repeated.Previous >= 5 && float64(repeated.Count) >= 1.5*float64(repeated.Previous) {
+	if repeated := report.RepeatedLookups; previous != nil && repeated.Count-repeated.Previous >= 5 && float64(repeated.Count) >= 1.5*float64(repeated.Previous) {
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "repeated_lookup", Title: fmt.Sprintf("重复检索的候选或业务链 %d 个（上次 %d 个）", repeated.Count, repeated.Previous),
 			Detail: "模型反复请求同一目标，通常说明返回的内容没有回答它的问题。", Examples: report.RepeatedLookups.Examples})
 	}
@@ -560,6 +574,8 @@ func lookupViolationLabel(kind string) string {
 		return "既无源码也无说明"
 	case LookupPathNotResolved:
 		return "可对应的文件未被解析"
+	case LookupLinesNotDelivered:
+		return "请求的行没有返回"
 	case LookupSymbolNotDelivered:
 		return "返回的源码不含所请求的标识符"
 	case LookupDeclarationNotDeliver:
@@ -576,6 +592,9 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 	fmt.Fprintf(&b, "任务 `%s`", r.TaskID)
 	if r.PreviousTaskID != "" {
 		fmt.Fprintf(&b, "，对比同项目上一次扫描 `%s`", r.PreviousTaskID)
+		if r.PreviousHidden {
+			b.WriteString("（已被“清理分析数据”隐藏，记录仍在数据库中）")
+		}
 	} else {
 		b.WriteString("，同项目没有可对比的上一次扫描")
 	}
@@ -606,23 +625,30 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 		}
 		fmt.Fprintf(&b, "| %s%s | %d | %d | %d | %s |\n", v.Class, mark, v.Confirmed, v.Rejected, v.Review, previous)
 	}
+	compared := r.PreviousTaskID != ""
+	was := func(n int) string {
+		if !compared {
+			return "-"
+		}
+		return fmt.Sprint(n)
+	}
 	writeCounts := func(title string, counts []ScanHealthCount) {
 		if len(counts) == 0 {
 			return
 		}
 		fmt.Fprintf(&b, "\n## %s\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n", title)
 		for _, c := range counts {
-			fmt.Fprintf(&b, "| %s | %d | %d |\n", c.Key, c.Count, c.Previous)
+			fmt.Fprintf(&b, "| %s | %d | %s |\n", c.Key, c.Count, was(c.Previous))
 		}
 	}
 	writeCounts("补证结束原因", r.Recovery)
-	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条，未完成 %d 条（上次 %d 条）；调用 %d 次（上次 %d 次）。\n",
-		r.Chains.Total-r.Chains.Incomplete, r.Chains.Total, r.Chains.Incomplete, r.Chains.PreviousIncomplete, r.Chains.Calls, r.Chains.PreviousCalls)
+	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条，未完成 %d 条（上次 %s 条）；调用 %d 次（上次 %s 次）。\n",
+		r.Chains.Total-r.Chains.Incomplete, r.Chains.Total, r.Chains.Incomplete, was(r.Chains.PreviousIncomplete), r.Chains.Calls, was(r.Chains.PreviousCalls))
 	writeCounts("业务链未完成原因", r.Chains.Gaps)
 	writeCounts("业务链未知维度", r.Chains.UnknownDimensions)
 	writeCounts("检索不变式违例", r.LookupViolations)
 	writeCounts("“无法在源码内判定”类别（待复核候选）", r.OpenGaps)
-	fmt.Fprintf(&b, "\n重复检索 %d 次（上次 %d 次）；驳回被重新打开 %d 个（上次 %d 个）。\n", r.RepeatedLookups.Count, r.RepeatedLookups.Previous, r.IntegrityReopen.Count, r.IntegrityReopen.Previous)
+	fmt.Fprintf(&b, "\n重复检索 %d 次（上次 %s 次）；驳回被重新打开 %d 个（上次 %s 个）。\n", r.RepeatedLookups.Count, was(r.RepeatedLookups.Previous), r.IntegrityReopen.Count, was(r.IntegrityReopen.Previous))
 	if r.ChangeCount > 0 {
 		fmt.Fprintf(&b, "\n## 结论变化的位置（%d）\n\n| 位置 | 类别 | 上次 | 本次 |\n| --- | --- | --- | --- |\n", r.ChangeCount)
 		for _, c := range r.Changes {
@@ -632,7 +658,11 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 	if len(r.Stages) > 0 {
 		b.WriteString("\n## 阶段耗时（分钟）\n\n| 阶段 | 本次 | 上次 |\n| --- | ---: | ---: |\n")
 		for _, s := range r.Stages {
-			fmt.Fprintf(&b, "| %s | %.1f | %.1f |\n", s.Name, s.Minutes, s.PreviousMinutes)
+			previous := "-"
+			if compared {
+				previous = fmt.Sprintf("%.1f", s.PreviousMinutes)
+			}
+			fmt.Fprintf(&b, "| %s | %.1f | %s |\n", s.Name, s.Minutes, previous)
 		}
 	}
 	return b.String()

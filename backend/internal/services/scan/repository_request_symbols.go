@@ -40,13 +40,13 @@ func (r *repositoryEvidenceResolver) normalizeEvidenceRequestSymbols(requests []
 		for _, symbol := range parts {
 			q := request
 			q.Symbol = symbol
-			bound, issue, handled := r.bindJavaEvidenceSymbol(q)
+			bound, issue, note, handled := r.bindJavaEvidenceSymbol(q)
 			if handled {
 				if issue != "" {
 					missing = appendUniqueString(missing, issue)
 				} else {
 					q = bound
-					feedback = appendUniqueString(feedback, "已按所选 Java 类与精确方法参数定位真实声明："+q.Symbol+"；声明定位不证明调用或防护有效。")
+					feedback = appendUniqueString(feedback, firstNonEmpty(note, "已按所选 Java 类与精确方法参数定位真实声明："+q.Symbol+"；声明定位不证明调用或防护有效。"))
 				}
 			}
 			normalized = append(normalized, q)
@@ -159,9 +159,11 @@ func javaEvidenceIdentifier(value string) bool {
 	return true
 }
 
-func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest) (ai.EvidenceRequest, string, bool) {
+// bindJavaEvidenceSymbol returns the bound request, a gap, an optional note
+// that replaces the default binding feedback, and whether it handled q.
+func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest) (ai.EvidenceRequest, string, string, bool) {
 	if r == nil || r.index == nil || strings.TrimSpace(q.Symbol) == "" || (q.Kind == "source" && q.Line > 0 && q.EndLine >= q.Line) {
-		return q, "", false // Host continuation scope is never reinterpreted.
+		return q, "", "", false // Host continuation scope is never reinterpreted.
 	}
 	scope := ""
 	if strings.TrimSpace(q.FilePath) != "" {
@@ -174,29 +176,29 @@ func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest
 		return scope == "" || path == scope || strings.HasPrefix(path, strings.TrimSuffix(scope, "/")+"/")
 	}
 	if _, selected := r.allowed[scope]; selected && (q.Symbol == q.FilePath || strings.HasSuffix(scope, "/"+q.Symbol) || scope == q.Symbol) {
-		return q, "", false // A filename is a source scope, not a method name.
+		return q, "", "", false // A filename is a source scope, not a method name.
 	}
 	// Existing host IDs already contain exact class, signature and source path.
 	if method := r.index.methods[q.Symbol]; method != nil && method.class.source.language == "java" && selectedPath(method.class.source.path) {
 		q.FilePath = method.class.source.path
 		q.Line, q.EndLine = 0, 0
-		return q, "", true
+		return q, "", "", true
 	}
 	callable, valid := parseJavaEvidenceCallable(q.Symbol)
 	if !valid {
 		if (q.Kind == "service_callee" || strings.Contains(q.Symbol, "#") || strings.Contains(q.Symbol, "::")) && r.javaEvidenceRequestScope(q, callable) {
-			return q, "local_lookup_unresolved:" + q.Kind + ":" + q.Symbol + ":" + q.FilePath, true
+			return q, "local_lookup_unresolved:" + q.Kind + ":" + q.Symbol + ":" + q.FilePath, "", true
 		}
-		return q, "", false
+		return q, "", "", false
 	}
 	// A bare global name asks for all real selected declarations, not a unique
 	// callable binding. Existing window/continuation logic owns that retrieval.
 	_, exactSelectedPath := r.allowed[scope]
 	if callable.class == "" && !callable.signature && (scope == "" || !exactSelectedPath && !strings.HasSuffix(strings.ToLower(scope), ".java")) {
-		return q, "", false
+		return q, "", "", false
 	}
 	if !r.javaEvidenceRequestScope(q, callable) {
-		return q, "", false
+		return q, "", "", false
 	}
 	if !callable.signature {
 		for path, source := range r.index.sources {
@@ -205,7 +207,7 @@ func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest
 			}
 			for _, class := range source.classes {
 				if q.Symbol == class.name || q.Symbol == class.qualified {
-					return q, "", false // Preserve existing whole-class evidence lookup.
+					return q, "", "", false // Preserve existing whole-class evidence lookup.
 				}
 			}
 		}
@@ -228,7 +230,7 @@ func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest
 		// Bare names, receiver.member and class labels can still be corrected
 		// by inherited/bound-call or same-module navigation, including exact
 		// unindexed anonymous declarations. No unique binding is asserted here.
-		return q, "", false
+		return q, "", "", false
 	}
 	issue := "local_lookup_unresolved:" + q.Kind + ":" + q.Symbol + ":" + q.FilePath
 	if len(methods) == 0 {
@@ -239,19 +241,25 @@ func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest
 			spellings[method.class.qualified+"#"+method.name] = true
 		}
 		if len(spellings) > 1 {
-			return q, "ambiguous_java_declaration:" + q.Symbol + ":" + q.FilePath, true
+			return q, "ambiguous_java_declaration:" + q.Symbol + ":" + q.FilePath, "", true
 		}
 		methods = folded
 	}
 	if len(methods) == 0 {
-		return q, issue, true
+		if class := r.implicitJavaConstructor(callable, selectedPath); class != nil {
+			// JavaSecurity AES declares no constructor; on 2026-10-16
+			// AES#AES() stayed "unresolved" although the class was delivered.
+			q.Symbol, q.FilePath, q.Line, q.EndLine = class.qualified, class.source.path, 0, 0
+			return q, "", class.qualified + " 没有显式声明构造方法：Java 使用隐式无参构造方法，构造时只执行字段初始化和初始化块；已提供该类源码。", true
+		}
+		return q, issue, "", true
 	}
 	classes := map[*semanticClass]bool{}
 	for _, method := range methods {
 		classes[method.class] = true
 	}
 	if len(classes) != 1 {
-		return q, "ambiguous_java_declaration:" + q.Symbol + ":" + q.FilePath, true
+		return q, "ambiguous_java_declaration:" + q.Symbol + ":" + q.FilePath, "", true
 	}
 	var matches []*semanticMethod
 	for _, method := range methods {
@@ -260,15 +268,51 @@ func (r *repositoryEvidenceResolver) bindJavaEvidenceSymbol(q ai.EvidenceRequest
 		}
 		matches = append(matches, method)
 	}
+	note := ""
+	if len(matches) == 0 && callable.signature && len(callable.params) == 0 && len(methods) == 1 {
+		// "encrypt()" names the method, not a zero-argument overload, when the
+		// class has only one encrypt (WebSecurityConfig#configureGlobal()).
+		matches = methods
+		note = "请求中的空括号按方法名处理：该类只有一个 " + methods[0].name + "，已定位真实声明：" + methods[0].id + "；声明定位不证明调用或防护有效。"
+	}
 	if len(matches) == 0 {
-		return q, issue, true
+		return q, issue, "", true
 	}
 	if len(matches) != 1 {
-		return q, "ambiguous_java_declaration:" + q.Symbol + ":" + q.FilePath, true
+		return q, "ambiguous_java_declaration:" + q.Symbol + ":" + q.FilePath, "", true
 	}
 	q.Symbol, q.FilePath = matches[0].id, matches[0].class.source.path
 	q.Line, q.EndLine = 0, 0 // A method identity has its host-owned coordinates.
-	return q, "", true
+	return q, "", note, true
+}
+
+// implicitJavaConstructor is the one selected class a no-argument
+// constructor request names when the class declares no constructor at all.
+func (r *repositoryEvidenceResolver) implicitJavaConstructor(callable javaEvidenceCallable, selectedPath func(string) bool) *semanticClass {
+	if len(callable.params) != 0 || callable.class == "" {
+		return nil
+	}
+	var found *semanticClass
+	for path, source := range r.index.sources {
+		if source.language != "java" || !selectedPath(path) {
+			continue
+		}
+		for _, class := range source.classes {
+			if class.name != callable.method || callable.class != class.name && callable.class != class.qualified {
+				continue
+			}
+			for _, method := range class.methods {
+				if method.name == class.name {
+					return nil // declared constructors are bound above
+				}
+			}
+			if found != nil {
+				return nil
+			}
+			found = class
+		}
+	}
+	return found
 }
 
 // # and :: are shared by PHP/framework symbols. Java ownership needs an

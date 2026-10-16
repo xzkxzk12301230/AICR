@@ -34,6 +34,7 @@ export interface ScanHealthReport {
   version: string
   task_id: string
   previous_task_id?: string
+  previous_hidden?: boolean
   alerts: ScanHealthAlert[]
   verdicts?: ScanHealthVerdicts[]
   recovery_stops?: ScanHealthCount[]

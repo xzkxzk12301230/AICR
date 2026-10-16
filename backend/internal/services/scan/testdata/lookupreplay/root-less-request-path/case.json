@@ -1,0 +1,28 @@
+{
+  "description": "2026-10-16 idurar ResetPassword.jsx:18：模型请求 frontend/src/auth/index.js，缺少顶层目录 idurar-erp-crm-master/，文件被报告为不在扫描范围内。",
+  "lookups": [
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "idurar-erp-crm-master/frontend/src/pages/ResetPassword.jsx",
+        "line_number": 18
+      },
+      "requests": [
+        {
+          "kind": "service_callee",
+          "symbol": "resetPassword",
+          "file_path": "frontend/src/auth/index.js"
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "idurar-erp-crm-master/frontend/src/auth/index.js",
+      "contains": "export const resetPassword"
+    }
+  ],
+  "must_feedback": [
+    "已按唯一匹配的扫描文件补全为 idurar-erp-crm-master/frontend/src/auth/index.js"
+  ]
+}

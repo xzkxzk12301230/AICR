@@ -26,6 +26,35 @@ func loadScanHealthInput(db *gorm.DB, task models.ScanTask, findings []models.Fi
 	return input
 }
 
+// previousScanHealthInput loads the project's previous finished scan of the
+// same type. "清理分析数据" hides a scan by setting deleted_at and keeps its
+// rows, so a hidden scan is still the baseline: on 2026-10-16 both projects
+// were cleared a minute before their scans, and the reports compared with
+// nothing. Rows of a hidden scan are read as they were when it finished;
+// findings a restart replaced during the scan stay out.
+func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInput {
+	var prior models.ScanTask
+	if err := db.Unscoped().Where("project_id = ? AND scan_type = ? AND id <> ? AND created_at < ? AND status IN ?", task.ProjectID, task.ScanType, task.ID, task.CreatedAt, []string{"completed", "completed_with_warnings"}).
+		Order("created_at DESC").First(&prior).Error; err != nil {
+		return nil
+	}
+	scoped := db
+	if prior.DeletedAt.Valid {
+		finished := prior.UpdatedAt
+		if prior.CompletedAt != nil {
+			finished = *prior.CompletedAt
+		}
+		scoped = db.Unscoped().Where("deleted_at IS NULL OR deleted_at >= ?", finished).Session(&gorm.Session{})
+	}
+	var priorFindings []models.Finding
+	if err := scoped.Where("project_id = ? AND scan_task_id = ?", prior.ProjectID, prior.ID).Find(&priorFindings).Error; err != nil {
+		log.Printf("[Scan health] task=%s load previous findings failed: %v", task.ID, err)
+		return nil
+	}
+	input := loadScanHealthInput(scoped, prior, priorFindings)
+	return &input
+}
+
 // recordScanHealth builds the report when an agent scan finishes and stores
 // it in quality_metrics_json.scan_health, as a "Scan Health" event, and in
 // the log, so it reaches the task page and every export.
@@ -39,17 +68,7 @@ func recordScanHealth(db *gorm.DB, task *models.ScanTask, findings []models.Find
 		snapshot.CompletedAt = &now
 	}
 	current := loadScanHealthInput(db, snapshot, findings)
-	var previous *ScanHealthInput
-	var prior models.ScanTask
-	if err := db.Where("project_id = ? AND scan_type = ? AND id <> ? AND created_at < ? AND status IN ?", task.ProjectID, task.ScanType, task.ID, task.CreatedAt, []string{"completed", "completed_with_warnings"}).
-		Order("created_at DESC").First(&prior).Error; err == nil {
-		var priorFindings []models.Finding
-		if err := db.Where("project_id = ? AND scan_task_id = ?", prior.ProjectID, prior.ID).Find(&priorFindings).Error; err == nil {
-			input := loadScanHealthInput(db, prior, priorFindings)
-			previous = &input
-		}
-	}
-	report := BuildScanHealthReport(current, previous)
+	report := BuildScanHealthReport(current, previousScanHealthInput(db, task))
 
 	var row models.ScanTask
 	if err := db.Select("id", "quality_metrics_json").First(&row, "id = ?", task.ID).Error; err == nil {
