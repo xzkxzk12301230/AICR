@@ -578,6 +578,21 @@ func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
 			declarations++
 		}
 	}
+	if declarations == 0 {
+		// An object or class member, when it is the only one of that name.
+		member := -1
+		for i := 1; i < len(tokens); i++ {
+			if tokens[i].text == symbol && jsObjectMethodAt(tokens, i) {
+				if member >= 0 {
+					return 0, 0
+				}
+				member = i
+			}
+		}
+		if member >= 0 {
+			return jsObjectMethodSpan(tokens, member)
+		}
+	}
 	if declarations != 1 {
 		return 0, 0
 	} // include the module for ambiguous scopes
@@ -650,8 +665,58 @@ func jsDeclaresEvidenceSymbol(code, symbol string) bool {
 		if i >= 2 && tokens[i-1].text == "." && tokens[i-2].text == "exports" && i+1 < len(tokens) && tokens[i+1].text == "=" {
 			return true
 		}
+		if jsObjectMethodAt(tokens, i) {
+			return true
+		}
 	}
 	return false
+}
+
+// jsObjectMethodAt reports a function-valued object or class member named by
+// tokens[i]: "name: async (…) => …", "name: function …", "name(…) {…}". On
+// 2026-10-16 idurar request.js declared "delete: async ({ entity, id }) =>"
+// in its exported object; the lookup did not count it as a declaration,
+// told the model the name was not resolvable, and never delivered line 102.
+func jsObjectMethodAt(tokens []semanticToken, i int) bool {
+	if i < 1 || i+1 >= len(tokens) || tokens[i].kind == "literal" {
+		return false
+	}
+	before := tokens[i-1].text
+	if tokens[i+1].text == ":" && (before == "{" || before == ",") && i+2 < len(tokens) {
+		value := tokens[i+2]
+		switch {
+		case value.text == "async" || value.text == "function":
+			return true
+		case value.text == "(" && value.pair > i+2 && value.pair+1 < len(tokens) && tokens[value.pair+1].text == "=>":
+			return true
+		case value.kind != "literal" && i+3 < len(tokens) && tokens[i+3].text == "=>":
+			return true
+		}
+		return false
+	}
+	switch before {
+	case "{", ",", "}", ";", "async", "static", "get", "set":
+	default:
+		return false
+	}
+	open := tokens[i+1]
+	return open.text == "(" && open.pair > i+1 && open.pair+1 < len(tokens) && tokens[open.pair+1].text == "{"
+}
+
+// jsObjectMethodSpan returns the lines of the member declared at tokens[i]:
+// up to the end of its body, or of its value when it has no block body.
+func jsObjectMethodSpan(tokens []semanticToken, i int) (int, int) {
+	for j := i + 1; j < len(tokens); j++ {
+		switch {
+		case tokens[j].text == "(" && tokens[j].pair > j:
+			j = tokens[j].pair
+		case tokens[j].text == "{" && tokens[j].pair > j:
+			return tokens[i].line, tokens[tokens[j].pair].line
+		case tokens[j].text == "," || tokens[j].text == "}" || tokens[j].text == ";":
+			return tokens[i].line, tokens[j].line
+		}
+	}
+	return 0, 0
 }
 
 func selectJSAuthAncestors(graph map[string][]jsEvidenceEdge, anchor string, selected map[string]bool) {

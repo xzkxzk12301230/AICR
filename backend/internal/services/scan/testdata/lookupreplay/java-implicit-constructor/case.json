@@ -1,0 +1,59 @@
+{
+  "description": "2026-10-16 JavaSecurity：AES 没有显式构造方法，模型请求 AES#AES()（第 1 行），类源码已送达却仍被报告为 local_lookup_unresolved；同类问题还有 X#method() 的空括号被当成无参重载，方法已送达仍报未解析。",
+  "lookups": [
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+        "line_number": 41
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "de.dominikschadow.javasecurity.symmetric.AES#AES()",
+          "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+          "line": 1
+        },
+        {
+          "kind": "source",
+          "symbol": "de.dominikschadow.javasecurity.symmetric.AES#encrypt(String)",
+          "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+          "line": 1
+        }
+      ]
+    },
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+        "line_number": 41
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "de.dominikschadow.javasecurity.symmetric.AES#encrypt()",
+          "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+      "contains": "private final SecureRandom random = new SecureRandom();"
+    },
+    {
+      "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+      "contains": "Cipher cipher = Cipher.getInstance(ALGORITHM);"
+    }
+  ],
+  "must_feedback": [
+    "没有显式声明构造方法",
+    "请求中的空括号按方法名处理"
+  ],
+  "must_not_missing": [
+    "local_lookup_unresolved:source:de.dominikschadow.javasecurity.symmetric.AES#AES():JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+    "local_lookup_unresolved:source:de.dominikschadow.javasecurity.symmetric.AES#encrypt():JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java"
+  ]
+}

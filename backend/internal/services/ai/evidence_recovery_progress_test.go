@@ -105,3 +105,41 @@ func TestRecoveryDoesNotReplayGeneratedPOCOverFreshSource(t *testing.T) {
 		t.Fatal("previous POC was replayed as context")
 	}
 }
+
+// 2026-10-16 idurar helpers.js:24 (CWE-22): the analyzer batch ran six
+// rounds and stopped at round_limit; retryIncompleteBatchFindings then
+// re-verified the candidate, whose recovery could not reserve a call and
+// stored "request_budget_exhausted after 1 round" over the six rounds.
+func TestSpentAllowanceKeepsTheRecoveryThatRan(t *testing.T) {
+	budget := NewCandidateEvidenceRecoveryBudget(evidenceRecoveryProgressRounds)
+	resolve := func(context.Context, FindingInput, []EvidenceRequest) EvidenceLookupResult {
+		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef("Guard")}}
+	}
+	decision := findingVerificationDecision{VerificationStatus: "needs_review", EvidenceRequests: []EvidenceRequest{{Kind: "service_callee", Symbol: "Guard"}}}
+	ran := recoveryCandidate()
+	fresh := recoveryCandidate()
+	fresh.CandidateID = "c2"
+	for i := 0; i < evidenceRecoveryProgressRounds; i++ {
+		budget.reserveForStage(ran, AgentAnalyzer)
+		budget.reserveForStage(fresh, AgentAnalyzer)
+	}
+	ran.EvidenceRecovery = &EvidenceRecoveryTrace{Stage: string(AgentAnalyzer), Blocked: true, StopReason: "round_limit"}
+	for round := 1; round <= evidenceRecoveryProgressRounds; round++ {
+		ran.EvidenceRecovery.Steps = append(ran.EvidenceRecovery.Steps, EvidenceRecoveryStep{Round: round, Outcome: "needs_review"})
+	}
+	llm := &recoveryLLM{}
+	input := AgentInput{EvidenceRecoveryBudget: budget, ResolveFindingEvidence: resolve}
+	got, d, _, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, ran, decision, AgentAnalyzer)
+	missing := strings.Join(d.MissingEvidence, ",")
+	if err != nil || len(llm.prompts) != 0 || got.EvidenceRecovery.StopReason != "round_limit" || len(got.EvidenceRecovery.Steps) != evidenceRecoveryProgressRounds {
+		t.Fatalf("the six rounds that ran were replaced: %v %+v", err, got.EvidenceRecovery)
+	}
+	if !strings.Contains(missing, "evidence_closure_incomplete:round_limit") || strings.Contains(missing, "request_budget_exhausted") || d.VerificationStatus != "needs_review" {
+		t.Fatalf("closure marker: %s %s", d.VerificationStatus, missing)
+	}
+	// A candidate with no recovery in this stage still reports the allowance.
+	got, d, _, _ = recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, fresh, decision, AgentAnalyzer)
+	if got.EvidenceRecovery.StopReason != "request_budget_exhausted" || !strings.Contains(strings.Join(d.MissingEvidence, ","), "evidence_closure_incomplete:request_budget_exhausted") {
+		t.Fatalf("an exhausted allowance was hidden: %+v %v", got.EvidenceRecovery, d.MissingEvidence)
+	}
+}

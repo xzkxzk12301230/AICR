@@ -709,6 +709,15 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		}
 		requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(stage), UnitID: fmt.Sprintf("%s-evidence-%d", firstNonEmpty(f.CandidateID, f.FilePath), round), InputCount: 1, BatchLimit: 1}))
 		if !input.EvidenceRecoveryBudget.reserveForStage(f, stage) {
+			if previous := f.EvidenceRecovery; round == 1 && previous != nil && previous.Blocked && previous.Stage == string(stage) && len(previous.Steps) > 0 {
+				// 2026-10-16 idurar helpers.js:24: the analyzer batch spent the
+				// allowance in six rounds (round_limit); its single-finding retry
+				// then stored "request_budget_exhausted after 1 round" over that
+				// trace. The earlier recovery of this stage is the one that ran.
+				trace = *previous
+				trace.Steps = append([]EvidenceRecoveryStep(nil), previous.Steps...)
+				break
+			}
 			step.Outcome = "request_budget_exhausted"
 			trace.Steps = append(trace.Steps, step)
 			trace.StopReason = step.Outcome

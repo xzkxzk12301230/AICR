@@ -40,6 +40,7 @@ export default function ScanHealthPanel({ report }: { report: ScanHealthReport |
           <p>
             {report.previous_task_id
               ? t('agentTasks.health.compared', '已与同项目上一次扫描对比：') + report.previous_task_id
+                + (report.previous_hidden ? t('agentTasks.health.previousHidden', '（该扫描已被“清理分析数据”隐藏，记录仍在数据库中）') : '')
               : t('agentTasks.health.firstScan', '同项目没有可对比的上一次扫描')}
           </p>
         </div>

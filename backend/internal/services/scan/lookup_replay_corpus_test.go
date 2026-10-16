@@ -16,8 +16,10 @@ type lookupReplayCase struct {
 		FilePath string `json:"file_path"`
 		Contains string `json:"contains"`
 	} `json:"must_deliver"`
-	MustMissing  []string `json:"must_missing"`
-	MustFeedback []string `json:"must_feedback"`
+	MustMissing     []string `json:"must_missing"`
+	MustFeedback    []string `json:"must_feedback"`
+	MustNotMissing  []string `json:"must_not_missing"`
+	MustNotFeedback []string `json:"must_not_feedback"`
 }
 
 // Every case is a lookup that once failed in a real scan (see each
@@ -76,6 +78,16 @@ func TestLookupReplayCorpus(t *testing.T) {
 			for _, want := range c.MustFeedback {
 				if !strings.Contains(strings.Join(feedback, "\n"), want) {
 					t.Errorf("%s\nfeedback lacks %q: %v", c.Description, want, feedback)
+				}
+			}
+			for _, unwanted := range c.MustNotMissing {
+				if containsString(missing, unwanted) {
+					t.Errorf("%s\ngap %q must not be reported: %v", c.Description, unwanted, missing)
+				}
+			}
+			for _, unwanted := range c.MustNotFeedback {
+				if strings.Contains(strings.Join(feedback, "\n"), unwanted) {
+					t.Errorf("%s\nfeedback must not say %q: %v", c.Description, unwanted, feedback)
 				}
 			}
 		})

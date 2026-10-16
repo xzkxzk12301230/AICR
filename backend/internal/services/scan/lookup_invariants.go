@@ -26,6 +26,7 @@ import (
 const (
 	LookupSilentEmpty           = "silent_empty"
 	LookupPathNotResolved       = "path_not_resolved"
+	LookupLinesNotDelivered     = "requested_lines_not_delivered"
 	LookupSymbolNotDelivered    = "symbol_not_in_delivered_source"
 	LookupDeclarationNotDeliver = "declaration_not_delivered"
 )
@@ -83,20 +84,50 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		if continued[path] {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimSpace(q.Symbol), "()")
+		source := r.source(path)
+		if source.reason != "" {
+			continue
+		}
+		// The resolver answers an identifier inside a template by its uses,
+		// whatever line the model guessed (templateSymbolEvidence).
+		templateSymbol := selectedTemplateFile(path) && evidenceIdentifierSymbol(strings.TrimSuffix(strings.TrimSpace(q.Symbol), "()"))
+		// A member identity (Class#method, Class::method) outside a line
+		// interval is bound to its declaration and the guessed line dropped
+		// (bindJavaEvidenceSymbol, qualifiedDeclarationRequest).
+		interval := q.Line > 0 && q.EndLine >= q.Line
+		member := !interval && (strings.Contains(q.Symbol, "#") || strings.Contains(q.Symbol, "::"))
+		if q.Line > 0 && !templateSymbol && !member {
+			// A line or interval request is a location: the symbol is only its
+			// label (on 2026-10-16, 12 idurar requests asked for the import
+			// header above a function they already had). Its lines must arrive.
+			first, last := q.Line, q.Line
+			if total := strings.Count(source.code, "\n") + 1; q.EndLine >= q.Line {
+				last = min(q.EndLine, total)
+			} else if first > total {
+				continue
+			}
+			if first <= last && !referencesCoverRange(delivered, path, first, last) {
+				violations = append(violations, LookupViolation{Kind: LookupLinesNotDelivered, Anchor: anchor, Request: q,
+					Detail: fmt.Sprintf("请求的 %s:%d-%d 没有返回", path, first, last)})
+			}
+			continue
+		}
+		name := strings.TrimSpace(q.Symbol)
+		if member {
+			name, _, _ = strings.Cut(name, "(") // a Java signature names one member
+		}
+		name = strings.TrimSuffix(name, "()")
 		if !evidenceIdentifierSymbol(name) {
 			continue
 		}
 		short := name[strings.LastIndexAny(name, ".#\\:")+1:]
-		if len(short) < 3 {
-			continue
-		}
-		source := r.source(path)
-		if source.reason != "" || !symbolOccurrence(short).MatchString(source.code) {
+		if len(short) < 3 || !symbolOccurrence(short).MatchString(source.code) {
 			continue // a label the file does not contain is the model's guess
 		}
-		if line := declarationLine(source.code, short); line > 0 {
-			if !referencesCoverLine(delivered, path, line) {
+		// The declaration pattern knows JavaScript-style declarations; for a
+		// member it finds the class line (RSA#RSA() matched "class RSA").
+		if line := declarationLine(source.code, short); line > 0 && !member {
+			if !referencesCoverLine(delivered, path, line) && !referencesDeclare(delivered, short) {
 				violations = append(violations, LookupViolation{Kind: LookupDeclarationNotDeliver, Anchor: anchor, Request: q,
 					Detail: fmt.Sprintf("%s 声明于 %s:%d，返回的源码没有覆盖该行", short, path, line)})
 			}
@@ -119,6 +150,21 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		}
 	}
 	return violations
+}
+
+// rootedRequestPath completes a request path that only lacks its leading
+// directories. On 2026-10-16 an idurar audit asked for
+// frontend/src/auth/index.js; the file is
+// idurar-erp-crm-master/frontend/src/auth/index.js and was reported missing.
+func (r *repositoryEvidenceResolver) rootedRequestPath(requested string) string {
+	if strings.TrimSpace(requested) == "" {
+		return ""
+	}
+	p := normalizeRelativePath(requested)
+	if _, selected := r.allowed[p]; selected || strings.HasPrefix(p, "@") || strings.HasPrefix(p, "~") || strings.Contains(p, "..") {
+		return ""
+	}
+	return r.uniqueSelectedSuffix(p)
 }
 
 // uniqueSelectedSuffix finds the one scanned file a missing request path
@@ -154,14 +200,36 @@ func (r *repositoryEvidenceResolver) uniqueSelectedSuffix(path string) string {
 	return matches[0]
 }
 
+// An import binding names a declaration made elsewhere: idurar's
+// createAuthMiddleware/index.js:1 "const isValidAuthToken = require(...)".
+var importBinding = regexp.MustCompile(`^\s*(?:import\b|export\s+\{|(?:const|let|var)\s+[^=]+=\s*(?:await\s+)?require\s*\()`)
+
 func declarationLine(code, name string) int {
 	declaration := symbolDeclaration(name)
 	for i, line := range strings.Split(code, "\n") {
-		if declaration.MatchString(line) {
+		if declaration.MatchString(line) && !importBinding.MatchString(line) {
 			return i + 1
 		}
 	}
 	return 0
+}
+
+func referencesDeclare(refs []ai.RepositorySourceReference, name string) bool {
+	for _, ref := range refs {
+		if declarationLine(ref.Code, name) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func referencesCoverRange(refs []ai.RepositorySourceReference, path string, first, last int) bool {
+	for line := first; line <= last; line++ {
+		if !referencesCoverLine(refs, path, line) {
+			return false
+		}
+	}
+	return true
 }
 
 func referencesIncludeFile(refs []ai.RepositorySourceReference, path string) bool {

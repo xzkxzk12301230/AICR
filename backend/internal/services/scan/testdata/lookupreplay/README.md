@@ -7,8 +7,8 @@
 
 `go test ./internal/services/scan -run TestLookupReplayCorpus` 会用当前检索器回放全部用例，并检查：
 
-1. 检索不变式（`internal/services/scan/lookup_invariants.go`）：既无源码也无说明、可对应的文件未被解析、返回的源码不含所请求的标识符、所请求的声明行未返回；
-2. 用例自己的条件：`must_deliver`（返回的某个文件必须包含某段源码）、`must_missing`（必须报告的缺口）、`must_feedback`（必须出现的说明）。
+1. 检索不变式（`internal/services/scan/lookup_invariants.go`）：既无源码也无说明、可对应的文件未被解析、请求的行没有返回、返回的源码不含所请求的标识符、所请求的声明行未返回；
+2. 用例自己的条件：`must_deliver`（返回的某个文件必须包含某段源码）、`must_missing`（必须报告的缺口）、`must_feedback`（必须出现的说明），以及 `must_not_missing`、`must_not_feedback`（不得出现的缺口或说明）。
 
 ## 新增用例
 
