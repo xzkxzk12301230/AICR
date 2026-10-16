@@ -3,6 +3,7 @@ import type { Key } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Button, Card, Empty, Form, Input, Modal, Progress, Select, Space, Table, Tabs, Tag, Tree, Row, Col, Statistic, message } from 'antd'
 import {
+  AlertOutlined,
   ApartmentOutlined,
   BarChartOutlined,
   BugOutlined,
@@ -26,10 +27,12 @@ import {
 import { useTranslation } from 'react-i18next'
 import PageHeader from '@/components/PageHeader'
 import BenchmarkQuality, { benchmarkMetrics } from '@/components/BenchmarkQuality'
+import ScanHealthPanel from '@/components/ScanHealthPanel'
 import { LLMUsageCompact, TaskLLMUsage } from '@/components/LLMUsageSummary'
 import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
 import { agentTaskAPI, projectAPI } from '@/lib/api'
 import { scanOverallProgress, scanProgressStatus } from '@/lib/scanProgress'
+import { scanHealthReport } from '@/lib/scanHealth'
 import { useAuthStore } from '@/store/auth'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
 
@@ -351,6 +354,7 @@ export default function AgentTasks() {
 
   const detailProgress = scanOverallProgress(detail)
   const detailQualityMetrics = parseJSONField(detail?.quality_metrics_json) || {}
+  const detailHealth = scanHealthReport(detailQualityMetrics)
   const rawReviewCoverage = detailQualityMetrics.review_coverage
   const detailReviewCoverage = Math.max(0, Math.min(100, rawReviewCoverage == null
     ? Number(detail?.quality_score || 0)
@@ -659,6 +663,11 @@ export default function AgentTasks() {
                       </section>
                     </div>
                   ),
+                },
+                {
+                  key: 'health',
+                  label: <span className="scan-detail-tab-label"><AlertOutlined />{t('agentTasks.tabs.health', '自检')}<i>{detailHealth ? detailHealth.alerts.length : '-'}</i></span>,
+                  children: <ScanHealthPanel report={detailHealth} />,
                 },
                 {
                   key: 'events',

@@ -21,6 +21,7 @@ func finalizeScanEvaluation(db *gorm.DB, task *models.ScanTask) {
 		return
 	}
 	updateAgentQualityMetrics(db, task, findings)
+	recordScanHealth(db, task, findings)
 	if _, metrics, err := RunBenchmarkRegression(db, task); err != nil {
 		recordScanWarning(db, task, fmt.Sprintf("基准回归失败：%v", err))
 	} else {

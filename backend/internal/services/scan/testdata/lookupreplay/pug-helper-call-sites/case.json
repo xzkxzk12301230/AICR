@@ -1,0 +1,44 @@
+{
+  "description": "2026-10-15 idurar helpers.js:24：在 Quote.pug 中请求 image 时命中了 CSS background-image，返回了 1-202 行样式，而不是 helpers.image() 调用点。",
+  "lookups": [
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "backend/src/helpers.js",
+        "line_number": 1
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "image",
+          "file_path": "backend/src/pdf/Quote.pug",
+          "line": 102
+        }
+      ]
+    },
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "backend/src/helpers.js",
+        "line_number": 1
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "image",
+          "file_path": "backend/src/pdf/Payment.pug",
+          "line": 1
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "backend/src/pdf/Quote.pug",
+      "contains": "helpers.image(settings.logo)"
+    }
+  ],
+  "must_feedback": [
+    "其中没有 image("
+  ]
+}

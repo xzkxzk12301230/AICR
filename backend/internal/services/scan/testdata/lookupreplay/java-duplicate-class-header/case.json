@@ -1,0 +1,27 @@
+{
+  "description": "2026-10-14 JavaSecurity：每个模块都有同名全限定类 demo.WebSecurityConfig；按类名和第 1-8 行请求类头时，只返回了方法，@EnableGlobalMethodSecurity 从未送达。",
+  "lookups": [
+    {
+      "origin": "chain",
+      "finding": {
+        "file_path": "access-control/src/main/java/demo/WebSecurityConfig.java",
+        "line_number": 15
+      },
+      "requests": [
+        {
+          "kind": "global_auth_config",
+          "symbol": "demo.WebSecurityConfig",
+          "file_path": "access-control/src/main/java/demo/WebSecurityConfig.java",
+          "line": 1,
+          "end_line": 8
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "access-control/src/main/java/demo/WebSecurityConfig.java",
+      "contains": "@EnableGlobalMethodSecurity(prePostEnabled = true)"
+    }
+  ]
+}
