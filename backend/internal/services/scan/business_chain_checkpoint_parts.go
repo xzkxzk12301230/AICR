@@ -16,7 +16,7 @@ import (
 	"github.com/aicr/platform/internal/services/ai"
 )
 
-const businessSummaryPartsVersion = "business-summary-target-groups-gzip-parts-v2"
+const businessSummaryPartsVersion = "business-summary-target-groups-gzip-parts-v4-script-entries"
 const businessSummaryInlineLimit = 256 * 1024
 const businessSummaryPartLimit = 64 * 1024
 const businessSummaryPartsPhase = "business_summary_parts"

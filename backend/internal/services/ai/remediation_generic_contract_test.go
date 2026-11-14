@@ -72,9 +72,9 @@ func TestRepairRetryAsksForBodyWithoutLeakingHintToUser(t *testing.T) {
 	source, finding := genericJavaFixture()
 	wrong := "public String greet(String name, Model model) {\n  model.addAttribute(\"msg\", org.springframework.web.util.HtmlUtils.htmlEscape(name));\n  return \"greet\";\n}"
 	reply := remediationReply(map[string]string{"status": "ready", "fix_code": wrong})
-	llm := &sequenceLLM{responses: []string{reply, reply}}
+	llm := &sequenceLLM{responses: []string{reply, reply, reply}}
 	result, err := GenerateFindingRemediation(context.Background(), llm, finding, source)
-	if err != nil || result.Status != "unavailable" || llm.calls != 2 {
+	if err != nil || result.Status != "unavailable" || llm.calls != 3 {
 		t.Fatalf("changed declaration accepted: %#v %v", result, err)
 	}
 	var payload map[string]interface{}

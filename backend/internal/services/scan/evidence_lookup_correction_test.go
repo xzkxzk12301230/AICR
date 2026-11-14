@@ -25,8 +25,8 @@ func TestSourceContinuationKeepsExplicitIntervalDespiteClassLabel(t *testing.T) 
 	}
 	q.Kind = "global_auth_config"
 	declaration := r.qualifiedDeclarationRequest(q)
-	if declaration.Line != 0 || declaration.EndLine != 0 {
-		t.Fatalf("declaration lookup retained a stale interval: %+v", declaration)
+	if declaration.Line != q.Line || declaration.EndLine != q.EndLine {
+		t.Fatalf("explicit configuration source interval was discarded: %+v", declaration)
 	}
 }
 

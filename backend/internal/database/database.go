@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/aicr/platform/internal/config"
@@ -171,6 +172,11 @@ func RunPostMigrateFixes() {
 		log.Printf("[AICR] WARNING: audit_logs.res_id index migration failed: %v", err)
 	}
 	fixes := []string{
+		// Finding-track reconciliation uses an updated_at/id cursor; observation
+		// selection is scoped by track and visible scan. Keep recovery JSONB out
+		// of these indexes. Post-migrate fixes run outside a transaction.
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_findings_live_updated_cursor ON findings(updated_at, id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_findings_live_track_scan ON findings(track_id, scan_task_id, created_at, id) WHERE deleted_at IS NULL`,
 		`ALTER TABLE scan_tasks ALTER COLUMN status TYPE varchar(40)`,
 		`ALTER TABLE scan_tasks ALTER COLUMN config SET DEFAULT '{}'::jsonb`,
 		`ALTER TABLE scan_tasks ALTER COLUMN quality_metrics_json SET DEFAULT '{}'::jsonb`,
@@ -358,39 +364,111 @@ func RunPostMigrateFixes() {
 		   AND LOWER(COALESCE(file_path, '')) ~ '(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|go\.(mod|sum)|pom\.xml|build\.gradle|gradle\.lockfile|requirements\.txt|poetry\.lock|pipfile\.lock|composer\.lock|gemfile\.lock)'
 		   AND LOWER(COALESCE(status, 'open')) NOT IN ('false_positive', 'ignored')
 		   AND LOWER(COALESCE(verification_status, 'unverified')) IN ('', 'unverified', 'needs_review')`,
-		`WITH classified_findings AS (
+		FindingBackfillCountSyncSQL(),
+	}
+	for _, fix := range fixes {
+		if err := DB.Exec(fix).Error; err != nil {
+			log.Printf("[AICR] WARNING: post-migrate fix failed: %s: %v", fix, err)
+		}
+	}
+}
+
+// FormalFindingSQLPredicate returns the PostgreSQL boolean expression that defines
+// whether a findings row is counted as a formal reportable vulnerability, aligned
+// with handlers/finding_query_scope.go and scanner_status.go.
+func FormalFindingSQLPredicate(tableAlias string) string {
+	prefix := ""
+	if trimmed := strings.TrimSpace(tableAlias); trimmed != "" {
+		prefix = trimmed + "."
+	}
+	status := prefix + "status"
+	verification := prefix + "verification_status"
+	reason := prefix + "verification_reason"
+	scanner := prefix + "scanner"
+	evidence := prefix + "evidence_json"
+	cve := prefix + "cve"
+	filePath := prefix + "file_path"
+	line := prefix + "line_number"
+	snippet := prefix + "code_snippet"
+	functionCode := prefix + "function_code"
+	isVerified := prefix + "is_verified"
+	confidenceTier := prefix + "confidence_tier"
+
+	negativeReasonTerms := []string{
+		"未发现对象级授权缺失", "未发现功能级授权缺失", "未发现授权缺失",
+		"外部无法控制目标对象", "请求参数未被使用，外部无法控制",
+		"不构成漏洞", "不存在该漏洞", "不是漏洞",
+		"not vulnerable", "no vulnerability", "no authorization bypass",
+		"target object is not externally controllable",
+	}
+	negativeReasonPredicates := make([]string, 0, len(negativeReasonTerms))
+	for _, term := range negativeReasonTerms {
+		negativeReasonPredicates = append(negativeReasonPredicates,
+			"LOWER(COALESCE("+reason+", '')) LIKE '%"+term+"%'")
+	}
+	scannerExpr := "LOWER(COALESCE(" + scanner + ", ''))"
+	contradictoryAIVerdict := "NOT ((" + scannerExpr + " IN ('ai_llm', 'ai_agent', 'candidate', 'logic_semantic')" +
+		" OR " + scannerExpr + " LIKE 'ai_llm:%' OR " + scannerExpr + " LIKE 'ai_agent:%'" +
+		" OR " + scannerExpr + " LIKE 'aicr%') AND (" + strings.Join(negativeReasonPredicates, " OR ") + "))"
+
+	deterministic := fmt.Sprintf(`(
+		LOWER(COALESCE(%s, '')) = 'not_required' AND (
+			(
+				LOWER(COALESCE(%s->>'finding_type', '')) = 'dependency'
+				AND LOWER(COALESCE(%s, '')) IN ('trivy', 'osv-scanner', 'npm-audit', 'pip-audit', 'safety', 'govulncheck')
+				AND (COALESCE(%s, '') <> '' OR LOWER(COALESCE(%s->>'rule_id', '')) ~ '^(cve-|ghsa-|osv-)')
+				AND LOWER(COALESCE(%s, '')) ~ '(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|go\.(mod|sum)|pom\.xml|build\.gradle|gradle\.lockfile|requirements\.txt|poetry\.lock|pipfile\.lock|composer\.lock|gemfile\.lock)'
+			)
+			OR (
+				LOWER(COALESCE(%s, '')) = 'trivy'
+				AND LOWER(COALESCE(%s->>'finding_type', '')) = 'misconfiguration'
+				AND COALESCE(%s->>'rule_id', '') <> ''
+				AND COALESCE(%s, '') <> '' AND COALESCE(%s, 0) > 0
+				AND (COALESCE(%s, '') <> '' OR COALESCE(%s, '') <> '')
+			)
+			OR (
+				LOWER(COALESCE(%s, '')) = 'trivy'
+				AND LOWER(COALESCE(%s->>'finding_type', '')) = 'license'
+				AND COALESCE(%s->>'rule_id', '') <> '' AND COALESCE(%s, '') <> ''
+			)
+			OR (
+				LOWER(COALESCE(%s, '')) IN ('trivy', 'gitleaks', 'trufflehog')
+				AND LOWER(COALESCE(%s->>'finding_type', '')) = 'secret'
+				AND LOWER(COALESCE(%s->>'secret_proof', 'false')) = 'true'
+				AND COALESCE(%s->>'rule_id', '') <> ''
+				AND COALESCE(%s, '') <> '' AND COALESCE(%s, 0) > 0
+				AND (COALESCE(%s, '') <> '' OR COALESCE(%s, '') <> '')
+			)
+		)
+	)`, verification, evidence, scanner, cve, evidence, filePath,
+		scanner, evidence, evidence, filePath, line, snippet, functionCode,
+		scanner, evidence, evidence, filePath,
+		scanner, evidence, evidence, evidence, filePath, line, snippet, functionCode)
+
+	return fmt.Sprintf(`(
+		LOWER(COALESCE(%s, '')) <> 'informational'
+		AND LOWER(COALESCE(%s, 'open')) NOT IN ('false_positive', 'ignored')
+		AND %s
+		AND (
+			LOWER(COALESCE(%s, '')) = 'confirmed'
+			OR %s
+			OR (
+				COALESCE(%s, '') = ''
+				AND (COALESCE(%s, false) = true OR LOWER(COALESCE(%s, '')) IN ('confirmed', 'fixed'))
+			)
+		)
+	)`, confidenceTier, status, contradictoryAIVerdict, verification, deterministic, verification, isVerified, status)
+}
+
+// FindingBackfillCountSyncSQL returns the PostgreSQL CTE statement used by
+// RunPostMigrateFixes to synchronize scan_tasks finding counts with formal finding rules.
+func FindingBackfillCountSyncSQL() string {
+	return fmt.Sprintf(`WITH classified_findings AS (
 			SELECT
 				st2.id AS scan_task_id,
 				f.id AS finding_id,
-				LOWER(COALESCE(f.severity, '')) AS severity,
-				(
-					LOWER(COALESCE(f.status, 'open')) NOT IN ('false_positive', 'ignored')
-					AND (
-						LOWER(COALESCE(f.verification_status, '')) = 'confirmed'
-						OR (
-							LOWER(COALESCE(f.verification_status, '')) = 'not_required'
-							AND (
-								(
-									LOWER(COALESCE(f.evidence_json->>'finding_type', '')) = 'dependency'
-									AND LOWER(COALESCE(f.scanner, '')) IN ('trivy', 'osv-scanner', 'npm-audit', 'pip-audit', 'safety', 'govulncheck')
-									AND (COALESCE(f.cve, '') <> '' OR LOWER(COALESCE(f.evidence_json->>'rule_id', '')) ~ '^(cve-|ghsa-|osv-)')
-									AND LOWER(COALESCE(f.file_path, '')) ~ '(package(-lock)?\.json|yarn\.lock|pnpm-lock\.yaml|go\.(mod|sum)|pom\.xml|build\.gradle|gradle\.lockfile|requirements\.txt|poetry\.lock|pipfile\.lock|composer\.lock|gemfile\.lock)'
-								)
-								OR (
-									LOWER(COALESCE(f.scanner, '')) = 'trivy'
-									AND LOWER(COALESCE(f.evidence_json->>'finding_type', '')) = 'misconfiguration'
-									AND COALESCE(f.evidence_json->>'rule_id', '') <> ''
-									AND COALESCE(f.file_path, '') <> '' AND COALESCE(f.line_number, 0) > 0
-									AND (COALESCE(f.code_snippet, '') <> '' OR COALESCE(f.function_code, '') <> '')
-								)
-							)
-						)
-						OR (
-							COALESCE(f.verification_status, '') = ''
-							AND (COALESCE(f.is_verified, false) = true OR LOWER(COALESCE(f.status, '')) IN ('confirmed', 'fixed'))
-						)
-					)
-				) AS formal
+				LOWER(BTRIM(COALESCE(f.severity, ''))) AS severity,
+				%s AS formal
 			FROM scan_tasks st2
 			LEFT JOIN findings f ON f.scan_task_id = st2.id AND f.deleted_at IS NULL
 			WHERE st2.deleted_at IS NULL
@@ -402,7 +480,7 @@ func RunPostMigrateFixes() {
 				COUNT(finding_id) FILTER (WHERE formal AND severity = 'high') AS high,
 				COUNT(finding_id) FILTER (WHERE formal AND severity = 'medium') AS medium,
 				COUNT(finding_id) FILTER (WHERE formal AND severity = 'low') AS low,
-				COUNT(finding_id) FILTER (WHERE formal AND severity = 'info') AS info
+				COUNT(finding_id) FILTER (WHERE formal AND severity NOT IN ('critical', 'high', 'medium', 'low')) AS info
 			FROM classified_findings
 			GROUP BY scan_task_id
 		)
@@ -414,13 +492,7 @@ func RunPostMigrateFixes() {
 			low = fc.low,
 			info = fc.info
 		FROM finding_counts fc
-		WHERE st.id = fc.scan_task_id`,
-	}
-	for _, fix := range fixes {
-		if err := DB.Exec(fix).Error; err != nil {
-			log.Printf("[AICR] WARNING: post-migrate fix failed: %s: %v", fix, err)
-		}
-	}
+		WHERE st.id = fc.scan_task_id`, FormalFindingSQLPredicate("f"))
 }
 
 // IsPGVectorAvailable reports whether the startup migration prepared the

@@ -651,7 +651,7 @@ func recordEntryCoverage(db *gorm.DB, task *models.ScanTask, report entrySliceRe
 		}
 	}
 	percent := float64(audited) * 100 / float64(report.Entries)
-	recordAgentCheckpoint(db, task.ID, "entry_coverage", "Entry Coverage", "analysis", audited, map[string]interface{}{
+	recordAgentCheckpoint(db, task.ID, "entry_coverage", "Entry Coverage", "analysis_telemetry", audited, map[string]interface{}{
 		"version": entrySliceVersion, "entries": report.Entries, "sliced": report.Sliced, "audited": audited,
 		"skipped_budget": report.SkippedBudget, "unresolved_handlers": report.Unresolved,
 		"reachable_files": report.ReachableFiles, "reachable_functions": report.ReachableFuncs,

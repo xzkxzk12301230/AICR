@@ -40,6 +40,10 @@ func (r *repositoryEvidenceResolver) normalizeEvidenceRequestSymbols(requests []
 		for _, symbol := range parts {
 			q := request
 			q.Symbol = symbol
+			if len(r.memberDeclarationEvidence(q)) > 0 {
+				normalized = append(normalized, q)
+				continue
+			}
 			bound, issue, note, handled := r.bindJavaEvidenceSymbol(q)
 			if handled {
 				if issue != "" {

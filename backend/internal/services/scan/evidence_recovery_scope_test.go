@@ -33,7 +33,7 @@ func TestRecoveryContinuationPreservesIntervalAndDoesNotCrawlImports(t *testing.
 	// Longer than one lookup's eight 60-line pages (201-680).
 	q := []ai.EvidenceRequest{{Kind: "source", FilePath: "app.js", Line: 201, EndLine: 1000}}
 	out := r.resolve(context.Background(), f, q)
-	if out.Complete || len(out.Continuations) != 1 || out.Continuations[0].Line != 201 || out.Continuations[0].EndLine != 1000 {
+	if out.Complete || len(out.Continuations) != 6 || out.Continuations[0].Line != 681 || out.Continuations[5].EndLine != 1000 {
 		t.Fatalf("scope lost: %+v", out)
 	}
 	for _, ref := range out.References {

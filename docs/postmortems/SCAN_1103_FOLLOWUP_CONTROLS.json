@@ -1,0 +1,202 @@
+{
+  "policy": "scan-followup-controls-v1",
+  "completed_date": "2026-11-04",
+  "status": "implemented_and_locally_verified",
+  "changes": [
+    {
+      "area": "业务链预算",
+      "result": "轮次、逻辑调用、物理调用、预留 token 独立配置，有边界并冻结到任务快照和检查点；恢复保留已消耗量。",
+      "defaults": {
+        "max_rounds": 12,
+        "max_calls": 14,
+        "max_provider_calls": 42,
+        "max_reserved_tokens": 512000
+      },
+      "ceilings": {
+        "max_rounds": 24,
+        "max_calls": 28,
+        "max_provider_calls": 84,
+        "max_reserved_tokens": 2048000
+      }
+    },
+    {
+      "area": "单变量模型实验",
+      "result": "新增同模型不同输出额度对照。提示词用较严格输入额度捕获后冻结；禁用输出恢复及可选参数降级重发；记录真实报告的推理 token 及缺失情况。"
+    },
+    {
+      "area": "请求与调用方诊断",
+      "result": "新增每轮请求/处理/延后/路径范围/重复及缓存计数，区分调用方缺口和声明导航；记录稳定入口身份，支持跨策略离线对齐。"
+    },
+    {
+      "area": "提示词与快照",
+      "result": "检索示例使用宿主已有 symbol 协议；导航说明纳入 prompt_version 指纹。未将缺失、歧义或未知当作安全/不适用。"
+    }
+  ],
+  "validation": {
+    "go": "go test ./internal/services/ai ./internal/services/scan ./cmd/modelprobe -count=1",
+    "go_result": "passed",
+    "ai_seconds": 13.244,
+    "scan_seconds": 42.195,
+    "new_go_regressions": 9,
+    "python_tests": 29,
+    "python_result": "passed",
+    "diff_whitespace_check": "passed",
+    "modelprobe_build": "passed"
+  },
+  "output_probe": {
+    "status": "prepared_not_executed",
+    "fixed_model": "agent",
+    "axis": "output",
+    "baseline_output_tokens": 32768,
+    "treatment_output_tokens": 49152,
+    "cases": 2,
+    "planned_requests": 8,
+    "reserved_token_estimate": 679616,
+    "estimate_is_billed_usage": false,
+    "live_calls_executed": false,
+    "plan": "scan1103-controls/JSHERP_OUTPUT_PROBE.json",
+    "preflight": "scan1103-controls/preflight-output-32k-49k/manifest.json",
+    "scope": "同一候选的 analyzer/confirmer 首响应，各两轮配对；不是完整扫描实验或准确率评估。"
+  },
+  "offline_comparisons": {
+    "IDURAR": {
+      "same_selected_source": true,
+      "matched_request_targets": 531,
+      "before_unmatched_targets": 1245,
+      "after_unmatched_targets": 1141,
+      "status_transitions": [
+        {
+          "before": "supplied",
+          "after": "already_supplied",
+          "count": 17
+        },
+        {
+          "before": "already_supplied",
+          "after": "supplied",
+          "count": 9
+        }
+      ],
+      "counting_basis": "one latest checkpoint per job; all its lookup rounds; request occurrences, not independent tasks; candidate recovery excluded",
+      "before": {
+        "task": "e110454b-cee2-40ed-9401-e1f7c3eb305a",
+        "jobs": 115,
+        "identified_entries": 115,
+        "diagnostics": {
+          "requested_path_absent": 74,
+          "supplied": 1320,
+          "historical_caller_miss_unclassified": 5,
+          "inventoried": 118,
+          "already_supplied": 147,
+          "partial": 13,
+          "not_found": 293
+        },
+        "fanout_rounds": 15,
+        "max_requests_per_round": 51
+      },
+      "after": {
+        "task": "d3d9b8f3-d1de-4bae-8ecd-50de41c0c687",
+        "jobs": 115,
+        "identified_entries": 115,
+        "diagnostics": {
+          "requested_path_absent": 195,
+          "supplied": 1133,
+          "inventoried": 119,
+          "not_found": 215,
+          "already_supplied": 102,
+          "partial": 10,
+          "historical_caller_miss_unclassified": 4
+        },
+        "fanout_rounds": 11,
+        "max_requests_per_round": 113
+      }
+    },
+    "JSHERP": {
+      "same_selected_source": true,
+      "matched_request_targets": 3779,
+      "before_unmatched_targets": 7572,
+      "after_unmatched_targets": 5790,
+      "status_transitions": [
+        {
+          "before": "supplied",
+          "after": "already_supplied",
+          "count": 174
+        },
+        {
+          "before": "already_supplied",
+          "after": "supplied",
+          "count": 273
+        },
+        {
+          "before": "ambiguous",
+          "after": "historical_caller_miss_unclassified",
+          "count": 4
+        },
+        {
+          "before": "partial",
+          "after": "supplied",
+          "count": 5
+        }
+      ],
+      "counting_basis": "one latest checkpoint per job; all its lookup rounds; request occurrences, not independent tasks; candidate recovery excluded",
+      "before": {
+        "task": "c2aadf0b-2ad2-489f-b4c6-3a6f2db41a5e",
+        "jobs": 750,
+        "identified_entries": 730,
+        "diagnostics": {
+          "already_supplied": 861,
+          "supplied": 9651,
+          "inventoried": 525,
+          "requested_path_absent": 121,
+          "selection_or_presence_unverified": 84,
+          "not_found": 633,
+          "partial": 385,
+          "related_target_outside_selection": 7,
+          "ambiguous": 151,
+          "historical_caller_miss_unclassified": 601
+        },
+        "fanout_rounds": 148,
+        "max_requests_per_round": 125
+      },
+      "after": {
+        "task": "3c72f257-2664-47a5-bcfb-3e7d02337357",
+        "jobs": 750,
+        "identified_entries": 730,
+        "diagnostics": {
+          "supplied": 7824,
+          "inventoried": 489,
+          "not_found": 465,
+          "already_supplied": 621,
+          "requested_path_absent": 112,
+          "selection_or_presence_unverified": 49,
+          "ambiguous": 92,
+          "related_target_outside_selection": 6,
+          "partial": 323,
+          "historical_caller_miss_unclassified": 718
+        },
+        "fanout_rounds": 115,
+        "max_requests_per_round": 184
+      }
+    }
+  },
+  "interpretation": [
+    "idurar 完整对齐 115 个入口；相同入口与相同请求的 26 次状态变化均是 supplied/already_supplied 互换，没有可供应变为选区外的证据。",
+    "idurar 选区外请求增长集中于新请求扩散；最大一轮 113 个请求，其中 108 个请求结果为选区外。不能据此把 v19 过滤器定为根因。",
+    "jshERP 750 个入口中 730 个可按精确哈希对齐；20 个旧入口未识别，未当作回退。",
+    "两批引擎/提示词不同，离线对齐只定位差异，不能替代单变量试验或源码质量抽检。"
+  ],
+  "delivery": {
+    "backend_rebuild_required": true,
+    "frontend_rebuild_required": false,
+    "deployed": false,
+    "rescanned": false,
+    "production_configuration_changed": false,
+    "review_pack": "scan1103-controls/JSHERP_REVIEW.json",
+    "review_pack_labeled": false,
+    "instructions": "../../scripts/scan_audit_workbench_README.txt"
+  },
+  "remaining": [
+    "部署新版后执行冻结实验计划，观察空正文/截断、真实 token 用量和带证据的结论质量。",
+    "如需调高链级预算，使用新任务逐项实验；不能在恢复任务中重置已消耗额度。",
+    "框架外部实现和真实源码缺失仍保留未知；本次不承诺告警清零。"
+  ]
+}

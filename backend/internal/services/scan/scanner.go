@@ -79,6 +79,10 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 		return
 	}
 	llmRuntime := ai.AgentRuntimeConfig(ai.EffectiveRuntimeConfig(db, task.UserID))
+	chainLimits, chainLimitNotes := businessChainLimitsForTask(task)
+	if !taskHasExplicitBusinessChainBudget(task.Config) && llmRuntime.ContextWindow > 32768 && chainLimits.MaxReservedTokens < 2048000 {
+		chainLimits.MaxReservedTokens = 2048000
+	}
 	cfg := json.RawMessage(task.Config)
 	if !json.Valid(cfg) {
 		cfg = json.RawMessage(`{}`)
@@ -108,7 +112,9 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			"deterministic": llmRuntime.Deterministic,
 		},
 		"limits": map[string]interface{}{
-			"max_files": maxAnalyzeFiles(), "max_file_size_bytes": maxFileSizeBytes(), "scan_concurrency": scanConcurrency(),
+			"business_chain":             chainLimits,
+			"business_chain_limit_notes": chainLimitNotes,
+			"max_files":                  maxAnalyzeFiles(), "max_file_size_bytes": maxFileSizeBytes(), "scan_concurrency": scanConcurrency(),
 			"ai_agent_concurrency": llmRuntime.Concurrent, "ai_agent_per_task_concurrency": llmRuntime.PerTaskConcurrent,
 			"ai_agent_per_task_burst": llmRuntime.PerTaskBurst, "ai_agent_requests_per_second": llmRuntime.RequestsPerSecond,
 			"ai_agent_scanner_batch_max": llmRuntime.ScannerBatchMax,
@@ -119,28 +125,39 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			"code_sag_max_findings":    codeSagMaxFindings(),
 			"code_sag_timeout_seconds": int(codeSagTimeout() / time.Second), "code_sag_concurrency": codeSagConcurrency(),
 			"code_sag_timeout_policy": "inventory_windows_2000", "code_sag_max_timeout_seconds": int(codeSagTimeoutCeiling() / time.Second),
-			"evidence_recovery_requests_per_candidate_per_stage": 6,
-			"evidence_lookup_policy":                             "selected-signature-template-source-review-nearest-paths-requested-file-source-not-in-scan-code-symbol-references-declared-aliases-upload-state-tenant-scope-class-in-file-call-sites-template-calls-absent-dirs-object-members-rooted-paths-implicit-ctor-20261016",
-			"business_chain_audit_policy":                        ai.BusinessChainPolicy,
-			"business_chain_completion_policy":                   "decided-candidate-or-supplied-source-12-rounds-truncation-defer-v3",
-			"llm_gateway_retry_policy":                           "gateway-403-500-502-503-504-30-60-120s-v2",
-			"business_function_checkpoint_policy":                businessSummaryPartsVersion,
-			"llm_scheduler_policy":                               "progress-aware-queue-six-success-10s-cooldown-budget-healthy-v4",
-			"evidence_recovery_retry_policy":                     "queue-requeue-twice-pending-targets-v2",
-			"llm_completion_recovery_policy":                     ai.CompletionRecoveryPolicy,
-			"llm_response_transport_policy":                      ai.CompletionTransportPolicy,
-			"llm_verification_repair_policy":                     "single-verdict-source-only-truncation-guard-braceless-v6",
-			"false_positive_policy":                              "operation-semantics-20260927",
-			"confirmation_policy":                                ai.BlindConfirmationPolicy,
-			"finding_remediation_policy":                         findingRemediationPolicy,
-			"function_source_policy":                             functionSourceArchiveVersion,
-			"framework_defense_policy":                           ai.FrameworkDefensePolicy,
-			"untrusted_source_policy":                            ai.UntrustedSourcePolicyVersion,
-			"secret_redaction_policy":                            ai.SecretRedactionPolicyVersion,
-			"rejection_integrity_policy":                         rejectionIntegrityPolicy,
-			"noop_sanitizer_policy":                              noopSanitizerPolicy,
-			"function_summary_policy":                            functionSummaryVersion,
-			"verdict_cache_contract":                             automatedVerdictContractVersion,
+			"evidence_recovery_requests_per_candidate_per_stage":          10,
+			"evidence_recovery_high_risk_progress_extra_requests":         2,
+			"evidence_recovery_high_risk_max_rounds":                      10,
+			"evidence_recovery_integrity_repairs_per_candidate_per_stage": 1,
+			"evidence_lookup_max_requests_per_batch":                      24,
+			"evidence_lookup_policy":                                      "bounded-navigation-request-provenance-20261103",
+			"recovery_experiments":                                        ai.RecoveryExperimentSettings(),
+			"business_chain_usage_policy":                                 ai.BusinessChainUsagePolicy,
+			"dependency_navigation_policy":                                ai.DependencyNavigationPolicy,
+			"source_selection_policy":                                     SourceSelectionPolicy,
+			"evidence_followup_policy":                                    ScanFollowupPolicy,
+			"evidence_recovery_policy":                                    ai.EvidenceRecoveryPolicy,
+			"business_chain_audit_policy":                                 ai.BusinessChainPolicy,
+			"business_chain_completion_policy":                            "decided-candidate-configured-bounded-rounds-v4",
+			"llm_gateway_retry_policy":                                    "gateway-403-500-502-503-504-30-60-120s-v2",
+			"business_function_checkpoint_policy":                         businessSummaryPartsVersion,
+			"llm_scheduler_policy":                                        "progress-aware-queue-six-success-10s-cooldown-budget-healthy-v4",
+			"evidence_recovery_retry_policy":                              "queue-requeue-twice-pending-targets-v2",
+			"llm_completion_recovery_policy":                              ai.CompletionRecoveryPolicy,
+			"llm_completion_diagnostics_policy":                           ai.CompletionDiagnosticsPolicy,
+			"llm_response_transport_policy":                               ai.CompletionTransportPolicy,
+			"llm_verification_repair_policy":                              "single-verdict-source-only-role-consistent-v7",
+			"false_positive_policy":                                       "operation-semantics-20260927",
+			"confirmation_policy":                                         ai.BlindConfirmationPolicy,
+			"finding_remediation_policy":                                  findingRemediationPolicy,
+			"function_source_policy":                                      functionSourceArchiveVersion,
+			"framework_defense_policy":                                    ai.FrameworkDefensePolicy,
+			"untrusted_source_policy":                                     ai.UntrustedSourcePolicyVersion,
+			"secret_redaction_policy":                                     ai.SecretRedactionPolicyVersion,
+			"rejection_integrity_policy":                                  rejectionIntegrityPolicy,
+			"noop_sanitizer_policy":                                       noopSanitizerPolicy,
+			"function_summary_policy":                                     functionSummaryVersion,
+			"verdict_cache_contract":                                      automatedVerdictContractVersion,
 		},
 	}
 	raw, err := json.Marshal(payload)

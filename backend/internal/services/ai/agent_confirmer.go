@@ -175,7 +175,49 @@ const maxIndependentConfirmationFindings = 12
 
 func (a *ConfirmerAgent) Type() AgentType { return AgentConfirmer }
 
+// Execute wraps the confirmer with candidate-level verdict resume: candidates
+// with a persisted decisive verdict of this stage skip their blind review, and
+// every new decisive verdict is persisted for reuse by a resumed execution.
 func (a *ConfirmerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOutput, error) {
+	if len(input.ConfirmerCompletedCandidates) == 0 && input.SaveConfirmerVerdict == nil {
+		return a.executeConfirmer(ctx, input)
+	}
+	input.Findings = ensureFindingCandidateIDs(input.Findings)
+	pending, restored := splitAgentResumedFindings(input.Findings, input.ConfirmerCompletedCandidates)
+	if len(pending) == 0 && len(restored) > 0 {
+		return &AgentOutput{
+			Findings:  restored,
+			NextAgent: AgentReporter,
+			Summary:   fmt.Sprintf("确认完成，从检查点恢复 %d 个已判定候选（%s），未重复调用模型", len(restored), agentVerificationSummary(restored)),
+			Metadata:  map[string]interface{}{"resumed_candidates": len(restored), "confirmation_policy": BlindConfirmationPolicy},
+		}, nil
+	}
+	if len(restored) > 0 {
+		input.Findings = pending
+	}
+	output, err := a.executeConfirmer(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if input.SaveConfirmerVerdict != nil {
+		for _, finding := range output.Findings {
+			if agentVerdictIsDecisive(finding.VerificationStatus) && strings.TrimSpace(finding.CandidateID) != "" {
+				input.SaveConfirmerVerdict(finding)
+			}
+		}
+	}
+	if len(restored) > 0 {
+		output.Findings = append(output.Findings, restored...)
+		output.Summary = fmt.Sprintf("%s；从检查点恢复 %d 个已判定候选", output.Summary, len(restored))
+		if output.Metadata == nil {
+			output.Metadata = map[string]interface{}{}
+		}
+		output.Metadata["resumed_candidates"] = len(restored)
+	}
+	return output, nil
+}
+
+func (a *ConfirmerAgent) executeConfirmer(ctx context.Context, input AgentInput) (*AgentOutput, error) {
 	input = prepareRepositoryFindingEvidence(ctx, input)
 	input = indexConfirmationSources(input)
 	requestMetadata := llmRequestMetadata(ctx)
@@ -303,7 +345,7 @@ func (a *ConfirmerAgent) Execute(ctx context.Context, input AgentInput) (*AgentO
 		finding.EvidenceRecovery = nil
 		promptInput := blindConfirmationInput(input, finding)
 		promptFinding := compactFindingForBudget(blindConfirmationFinding(finding), AdapterPromptBudget(a.llm).MaxInput/2)
-		findingJSON, _ := json.Marshal(promptFinding)
+		findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, finding))
 		prompt := fmt.Sprintf(`You are an independent vulnerability confirmer.
 Review exactly one finding and apply this triad using DEFENSE-FIRST / COUNTER-CLAIM REASONING:
 Before considering confirmation, you MUST actively evaluate these 4 counter-claims:
@@ -320,7 +362,7 @@ Return "rejected" when any counter-claim holds, a defense is effective, or the p
 Return "needs_review" when evidence is incomplete. Do not invent code or facts.
 
 Return exactly one concise JSON object containing only:
-		{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
+		{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
 Do not repeat the original finding, source code, data_flow, fix_code, poc, title, description, file_path, or line_number.
 Keep verification_reason under 400 characters and chain_nodes to at most 12 nodes.
 %s
@@ -343,6 +385,7 @@ Finding:
 			"change_risk_profile": "",
 		})
 		prompt = appendAgentAuditInfo(prompt, promptInput)
+		prompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{finding}})
 		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{finding}))
 
 		messages := []Message{

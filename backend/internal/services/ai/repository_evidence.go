@@ -10,15 +10,17 @@ import (
 // Links describe call bindings, NOT proof of taint, route reachability or a
 // missing defense. References carry their actual original source line spans.
 type RepositoryEvidence struct {
-	Version    string                      `json:"version"`
-	Complete   bool                        `json:"complete"`
-	References []RepositorySourceReference `json:"references,omitempty"`
-	Calls      []RepositoryCallBinding     `json:"calls,omitempty"`
-	Transfers  []RepositoryValueTransfer   `json:"value_transfers,omitempty"`
-	Gaps       []string                    `json:"gaps,omitempty"`
+	DependencyFacts []RepositoryDependencyFact  `json:"dependency_facts,omitempty"`
+	Version         string                      `json:"version"`
+	Complete        bool                        `json:"complete"`
+	References      []RepositorySourceReference `json:"references,omitempty"`
+	Calls           []RepositoryCallBinding     `json:"calls,omitempty"`
+	Transfers       []RepositoryValueTransfer   `json:"value_transfers,omitempty"`
+	Gaps            []string                    `json:"gaps,omitempty"`
 }
 
 type RepositorySourceReference struct {
+	EvidenceID    string `json:"evidence_id,omitempty"`
 	Kind          string `json:"kind"`
 	Symbol        string `json:"symbol"`
 	FilePath      string `json:"file_path"`
@@ -211,5 +213,5 @@ repository_evidence contains locally indexed source, positional call-argument/fo
 		}
 	}
 	text += "\nScope each requested counterexample to this weakness. For injection, authentication/URL permissions are access prerequisites, not parameter binding, escaping or identifier allowlisting. If a concrete permitted actor controls the dangerous argument and the source-backed sink chain is established, state that actor as a prerequisite; do not require proof that anonymous or every ordinary user can reach it. Conversely, an intentional administrator SQL console is not automatically injection: establish an unintended trust-boundary crossing. For any candidate, first test whether the alleged operation/invariant exists; a scheduler callback is not a payment callback. Reject a source-disproven hypothesis with explicit disproven facets instead of turning it into a different vulnerability or demanding unrelated safeguards. Unknown reachability or missing source remains unknown."
-	return text + "\n" + frameworkDefenseInstruction(input.Findings)
+	return text + "\n" + frameworkDefenseInstruction(input.Findings) + "\n" + dependencyNavigationForInput(input)
 }

@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-const CompletionTransportPolicy = "compatible-sse-json-strict-v1"
+const CompletionTransportPolicy = "compatible-sse-json-typed-finish-v3"
 const maxCompletionBodyBytes = 32 << 20
 
 var errCompletionProtocol = errors.New("LLM 网关响应格式异常：未返回完整 SSE 或兼容 JSON 正文，请检查网关日志")
@@ -65,8 +65,7 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 	limited := &io.LimitedReader{R: body, N: maxCompletionBodyBytes + 1}
 	decoder := json.NewDecoder(limited)
 	var result struct {
-		Success *bool           `json:"success"`
-		Error   json.RawMessage `json:"error"`
+		completionErrorEnvelope
 		Choices []struct {
 			Message      json.RawMessage `json:"message"`
 			FinishReason string          `json:"finish_reason"`
@@ -104,12 +103,14 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 		usage = *result.Usage
 	}
 	reasoningTokens, reasoningPresent := usage.reasoningTokens()
-	log.Printf("[LLM body summary] task=%q provider=%q model=%q stage=%q unit=%q choices=%d finish_reason=%q content_chars=%d reasoning_chars=%d usage_present=%t prompt_tokens=%d completion_tokens=%d reasoning_tokens_present=%t reasoning_tokens=%d message_shape=%q", llmTaskID(ctx), a.Name(), a.model, llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, len(result.Choices), completionFinishReasonForLog(finish), utf8.RuneCountInString(message.Content), utf8.RuneCountInString(message.reasoningText()), result.Usage != nil, usage.PromptTokens, usage.CompletionTokens, reasoningPresent, reasoningTokens, shapes.summary())
+	noteCompletionReportedUsage(ctx, usage.PromptTokens, usage.CompletionTokens, result.Usage != nil, reasoningTokens, reasoningPresent)
+	recoveryID, effectiveOutput := completionDiagnosticFields(ctx)
+	log.Printf("[LLM body summary] task=%q provider=%q model=%q stage=%q unit=%q choices=%d finish_reason=%q content_chars=%d reasoning_chars=%d usage_present=%t prompt_tokens=%d completion_tokens=%d reasoning_tokens_present=%t reasoning_tokens=%d message_shape=%q recovery_id=%q effective_output_tokens=%d", llmTaskID(ctx), a.Name(), a.model, llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, len(result.Choices), completionFinishReasonForLog(finish), utf8.RuneCountInString(message.Content), utf8.RuneCountInString(message.reasoningText()), result.Usage != nil, usage.PromptTokens, usage.CompletionTokens, reasoningPresent, reasoningTokens, shapes.summary(), recoveryID, effectiveOutput)
+	if err := result.providerError(); err != nil {
+		return "", err
+	}
 	if decodeErr != nil {
 		return "", fmt.Errorf("LLM message 正文字段类型不兼容，请检查字段形状诊断")
-	}
-	if result.Success != nil && !*result.Success || len(result.Error) > 0 && string(result.Error) != "null" {
-		return "", fmt.Errorf("LLM 网关返回业务错误（HTTP 200），请检查模型授权和网关日志")
 	}
 	if len(result.Choices) == 0 {
 		return "", errCompletionProtocol
@@ -126,7 +127,7 @@ func (a *OpenAIAdapter) readCompletionBody(ctx context.Context, body io.Reader, 
 		markCompletionTruncated(ctx)
 	case "", "stop":
 	default:
-		return "", fmt.Errorf("LLM 返回非正常完成原因，请检查网关完成状态")
+		return "", abnormalCompletionFinish(strings.ToLower(finish))
 	}
 	if strings.TrimSpace(message.Content) == "" {
 		if strings.EqualFold(finish, "length") {

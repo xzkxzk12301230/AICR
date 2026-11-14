@@ -1,0 +1,115 @@
+[
+  {
+    "export": "scan-tasks-since-1024-1345/idurar-erp-crm-master-1024-13h45",
+    "jobs": 115,
+    "incomplete": 22,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "chain_request_budget": 1,
+      "chain_token_budget": 2,
+      "invalid_check_contract": 9,
+      "inventory_not_found": 11,
+      "inventory_partial": 2,
+      "local_lookup_unresolved": 3,
+      "no_new_chain_source": 9,
+      "outside_scan_selection": 4,
+      "source_not_in_scan": 1,
+      "unclosed_business_checks": 1
+    },
+    "no_new_gap_job_counts": {
+      "inventory_not_found": 6,
+      "local_lookup_unresolved": 2,
+      "no_new_chain_source": 9,
+      "outside_scan_selection": 1,
+      "source_not_in_scan": 1
+    }
+  },
+  {
+    "export": "scan-tasks-since-1024-1345/java-1024-13h45",
+    "jobs": 37,
+    "incomplete": 1,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "inventory_not_found": 1,
+      "no_new_chain_source": 1
+    },
+    "no_new_gap_job_counts": {
+      "inventory_not_found": 1,
+      "no_new_chain_source": 1
+    }
+  },
+  {
+    "export": "scan-tasks-since-1024-1345/jshERP-master-1024-13h45",
+    "jobs": 750,
+    "incomplete": 175,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "ambiguous_java_declaration": 2,
+      "chain_round_limit": 1,
+      "chain_token_budget": 27,
+      "invalid_chain_response": 1,
+      "invalid_check_contract": 8,
+      "inventory_not_found": 43,
+      "local_lookup_unresolved": 14,
+      "lookup_reference_window": 8,
+      "lookup_source_continuation": 5,
+      "no_new_chain_source": 126,
+      "outside_scan_selection": 9,
+      "reference_not_found": 13,
+      "reference_search_ambiguous": 12,
+      "repository_evidence_prompt_budget": 1,
+      "source_not_in_scan": 1,
+      "unclosed_business_checks": 12,
+      "unsupported_request": 52
+    },
+    "no_new_gap_job_counts": {
+      "inventory_not_found": 42,
+      "local_lookup_unresolved": 10,
+      "lookup_reference_window": 3,
+      "lookup_source_continuation": 2,
+      "no_new_chain_source": 126,
+      "outside_scan_selection": 6,
+      "reference_not_found": 11,
+      "reference_search_ambiguous": 11,
+      "source_not_in_scan": 1,
+      "unsupported_request": 52
+    }
+  },
+  {
+    "export": "scan-tasks-since-1024-1345/monica-main-1024-13h45",
+    "jobs": 912,
+    "incomplete": 226,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "chain_navigation_window": 1,
+      "chain_request_budget": 2,
+      "chain_round_limit": 3,
+      "chain_token_budget": 41,
+      "invalid_check_contract": 46,
+      "invalid_discovery_symbol": 5,
+      "inventory_not_found": 44,
+      "inventory_partial": 2,
+      "local_lookup_unresolved": 54,
+      "lookup_reference_window": 2,
+      "lookup_source_continuation": 1,
+      "no_new_chain_source": 90,
+      "outside_scan_selection": 30,
+      "reference_not_found": 3,
+      "reference_search_ambiguous": 10,
+      "source_not_in_scan": 11,
+      "unclosed_business_checks": 44
+    },
+    "no_new_gap_job_counts": {
+      "invalid_discovery_symbol": 5,
+      "inventory_not_found": 30,
+      "inventory_partial": 1,
+      "local_lookup_unresolved": 32,
+      "lookup_reference_window": 1,
+      "no_new_chain_source": 90,
+      "outside_scan_selection": 15,
+      "reference_not_found": 3,
+      "reference_search_ambiguous": 9,
+      "source_not_in_scan": 7
+    }
+  }
+]

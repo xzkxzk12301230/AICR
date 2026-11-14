@@ -1,0 +1,842 @@
+{
+    "id": "225fef01-5854-4dfc-8c32-2ae0d0ad18ff",
+    "low": 20,
+    "high": 12,
+    "info": 0,
+    "phase": "warning",
+    "branch": "main",
+    "config": {
+        "llm_execution_mode": "auto"
+    },
+    "medium": 15,
+    "status": "completed_with_warnings",
+    "user_id": "b7ca5504-e08a-4de7-86a0-01f5b3424877",
+    "attempts": 1,
+    "critical": 7,
+    "findings": 54,
+    "priority": 0,
+    "error_msg": "AI 扫描阶段仅部分完成（4 个审计单元的结论或证据尚未闭合）；请在重新执行未完成阶段后再比较扫描结果。 具体原因：4 个独立业务链审计任务未完成（本地检索没有新增源码=4；未知检查=4）；未产生候选不代表安全，请查看 business_chain_audit 检查点\n12 个候选的自动补证尚未完成：模型未补齐验证字段（危险调用、防护有效性）=1；模型未补齐验证字段（独立源码引用与证明/反证节点）=11。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。",
+    "queued_at": "2026-10-21T10:12:28.809271+08:00",
+    "scan_type": "agent",
+    "commit_sha": "",
+    "created_at": "2026-10-21T10:12:28.809294+08:00",
+    "deleted_at": null,
+    "project_id": "9de8b6e3-be5a-4a85-b5f6-1dab1ec0f7fc",
+    "risk_score": 261,
+    "started_at": "2026-10-21T10:12:28.816373+08:00",
+    "updated_at": "2026-10-21T10:29:33.788015+08:00",
+    "total_files": 186,
+    "completed_at": "2026-10-21T10:29:33.783951+08:00",
+    "max_attempts": 2,
+    "quality_score": 80.66105263157894,
+    "scanned_files": 186,
+    "snapshot_json": {
+        "llm": {
+            "model": "fast",
+            "top_p": 1,
+            "provider": "sec_llm",
+            "concurrency": 12,
+            "temperature": 0,
+            "deterministic": true,
+            "scanner_model": "fast",
+            "analyzer_model": "fast",
+            "context_window": 390000,
+            "execution_mode": "production_full",
+            "per_task_burst": 12,
+            "confirmer_model": "fast",
+            "timeout_seconds": 900,
+            "presence_penalty": 0,
+            "frequency_penalty": 0,
+            "max_output_tokens": 8192,
+            "requests_per_second": 6,
+            "per_task_concurrency": 5
+        },
+        "limits": {
+            "max_files": 100000,
+            "scan_concurrency": 2,
+            "code_sag_max_files": 2000,
+            "confirmation_policy": "blind-source-contract-v3-exact-lines-comment-context",
+            "max_file_size_bytes": 204800,
+            "ai_agent_concurrency": 12,
+            "code_sag_concurrency": 1,
+            "llm_scheduler_policy": "progress-aware-queue-six-success-10s-cooldown-budget-healthy-v4",
+            "ai_agent_max_findings": 300,
+            "code_sag_max_findings": 128,
+            "false_positive_policy": "operation-semantics-20260927",
+            "noop_sanitizer_policy": "noop-sanitizer-v1",
+            "code_sag_max_relations": 100000,
+            "evidence_lookup_policy": "request-provenance-exact-source-scoped-continuations-20261021",
+            "function_source_policy": "scanned-function-source-v1",
+            "verdict_cache_contract": "aicr-exact-verdict-v25-untrusted-source-rejection-integrity",
+            "ai_agent_per_task_burst": 12,
+            "code_sag_timeout_policy": "inventory_windows_2000",
+            "function_summary_policy": "function-summary-v1",
+            "secret_redaction_policy": "secret-redaction-v1",
+            "untrusted_source_policy": "untrusted-source-v2-padding-not-hidden-text",
+            "ai_agent_max_file_inputs": 2000,
+            "code_sag_timeout_seconds": 180,
+            "framework_defense_policy": "path-context-guards-v1",
+            "llm_gateway_retry_policy": "gateway-403-500-502-503-504-30-60-120s-v2",
+            "ai_agent_candidate_policy": "all_candidates_bounded_batches",
+            "ai_agent_max_source_bytes": 134217728,
+            "ai_agent_scanner_batch_max": 16,
+            "finding_remediation_policy": "complete-source-replacement-v3-declaration-envelope",
+            "rejection_integrity_policy": "rejection-integrity-v1",
+            "business_chain_audit_policy": "business-chain-v9-completion-recovery-scoped-lookup",
+            "code_sag_max_related_events": 256,
+            "ai_agent_requests_per_second": 6,
+            "code_sag_max_timeout_seconds": 900,
+            "ai_agent_per_task_concurrency": 5,
+            "llm_response_transport_policy": "compatible-sse-json-strict-v1",
+            "code_sag_max_seeds_per_finding": 64,
+            "evidence_recovery_retry_policy": "queue-requeue-twice-pending-targets-v2",
+            "llm_completion_recovery_policy": "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback",
+            "llm_verification_repair_policy": "single-verdict-source-only-truncation-guard-braceless-v6",
+            "business_chain_completion_policy": "decided-candidate-or-supplied-source-12-rounds-truncation-defer-v3",
+            "business_function_checkpoint_policy": "business-summary-target-groups-gzip-parts-v2",
+            "evidence_recovery_requests_per_candidate_per_stage": 6
+        },
+        "source": {
+            "fingerprint": "cfd315585284c878d32fe1879ea753af5c362c03dadefb5cd13a3ad4ce1bf95b",
+            "repositories": [
+                {
+                    "name": "java",
+                    "prefix": "",
+                    "file_count": 186,
+                    "tree_fingerprint": "3629cf44851765c00b8caf2739589d82c11e93425df5af74a5da82d391888fbe"
+                }
+            ]
+        },
+        "project": {
+            "id": "9de8b6e3-be5a-4a85-b5f6-1dab1ec0f7fc",
+            "language": "multi",
+            "repo_url": "uploads/9de8b6e3-be5a-4a85-b5f6-1dab1ec0f7fc",
+            "repo_type": "upload"
+        },
+        "scan_type": "agent",
+        "app_version": "1.0.0",
+        "captured_at": "2026-10-21T02:12:28.87992263Z",
+        "task_config": {
+            "output_language": "zh-CN",
+            "llm_execution_mode": "auto"
+        },
+        "custom_prompts": "",
+        "prompt_version": "prompts-edfb4fa1f3ea",
+        "schema_version": 1,
+        "benchmark_source_matches": {
+            "JSEC-KEY-001": "evidence-sha256:b28974dac8ad988ad1d63e518a9916d823eafea1ad068557e27b980d58a8fda5",
+            "JSEC-SQL-001": "evidence-sha256:992cc65335d15256aa170fb1709f33bd87a1282f86c566ebb1c657703e101336"
+        }
+    },
+    "trigger_source": "web",
+    "tracks_synced_at": "2026-10-21T11:38:52.902052+08:00",
+    "events_emitted_at": "2026-10-21T10:29:34.042331+08:00",
+    "paused_executions": 0,
+    "quality_metrics_json": {
+        "by_status": {
+            "open": 41,
+            "confirmed": 27,
+            "false_positive": 57
+        },
+        "by_scanner": {
+            "trivy": 27,
+            "ai_llm": 20,
+            "gitleaks": 3,
+            "sink_discovery": 21,
+            "verified_merged": 3,
+            "rule:硬编码密钥": 21,
+            "rule:JSP 反射型 XSS": 5,
+            "rule:xss_reflected_dataflow": 3,
+            "rule:PBKDF2 迭代次数过低": 1,
+            "rule:Tink 密钥集明文存储": 14,
+            "rule:Weak cryptographic primitive": 3,
+            "rule:Session Cookie 缺少 HttpOnly": 1,
+            "rule:H2 数据库控制台未授权暴露": 2,
+            "rule:AES 解密依赖 Cipher 内部 IV 状态": 1
+        },
+        "risk_score": 261,
+        "ai_rejected": 57,
+        "by_severity": {
+            "low": 20,
+            "high": 69,
+            "medium": 29,
+            "critical": 7
+        },
+        "scan_health": {
+            "alerts": [
+                {
+                    "kind": "verdict_drift",
+                    "level": "high",
+                    "title": "与上次扫描相比，结论分布明显变化",
+                    "detail": "核对是提示词或规则改动引起的回退，还是确有改进。",
+                    "examples": [
+                        "xss：确认 9→3、驳回 3→2、待复核 0→6"
+                    ]
+                },
+                {
+                    "kind": "recovery_incomplete",
+                    "level": "medium",
+                    "title": "自动补证未完成 15 个",
+                    "detail": "按结束原因分组见“补证结束原因”。",
+                    "examples": [
+                        "incomplete_verification_fields（未完成）：JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 CWE-284，1 轮，最后请求 WebSecurityConfig.java:58",
+                        "incomplete_verification_fields（未完成）：JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 CWE-284，1 轮，最后请求 WebSecurityConfig.java:53",
+                        "incomplete_verification_fields（未完成）：JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 CWE-16，1 轮，最后请求 WebSecurityConfig.java:58",
+                        "incomplete_verification_fields（未完成）：JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 CWE-16，1 轮，最后请求 WebSecurityConfig.java:53",
+                        "incomplete_verification_fields（未完成）：JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp:10 CWE-79，1 轮，最后请求 protected.jsp:10"
+                    ]
+                },
+                {
+                    "kind": "chain_incomplete",
+                    "level": "medium",
+                    "title": "业务链未完成 4/37 条（上次 3 条）",
+                    "detail": "no_new_chain_source 4，outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java 3，local_lookup_unresolved:source:main:JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java 1"
+                },
+                {
+                    "kind": "repeated_lookup",
+                    "level": "medium",
+                    "title": "重复检索的候选或业务链 6 个（上次 0 个）",
+                    "detail": "模型反复请求同一目标，通常说明返回的内容没有回答它的问题。",
+                    "examples": [
+                        "JavaSecurity-main/csrf/src/main/webapp/index.jsp:13 CWE-352：重复请求 OrderServlet.java OrderServlet:1",
+                        "业务链 697ccd334874… 第 2 轮重复请求已提供的源码 JavaSecurity-main/direct-object-references/pom.xml",
+                        "业务链 01615f6842a6… 第 2 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml",
+                        "业务链 42ceda78a693… 第 2 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml",
+                        "业务链 9291263be77f… 第 3 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml"
+                    ]
+                },
+                {
+                    "kind": "cwe_label_change",
+                    "level": "info",
+                    "title": "同一位置的 CWE 标签与上次不同 2 处",
+                    "detail": "验证合同若随 CWE 选择，标签变化会改变结论。",
+                    "examples": [
+                        "JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/PBKDF2.java:34：CWE-916 → CWE-326",
+                        "JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml:11：CWE-1188 → CWE-200"
+                    ]
+                }
+            ],
+            "stages": [
+                {
+                    "name": "总耗时",
+                    "minutes": 17.1,
+                    "previous_minutes": 49.1
+                },
+                {
+                    "name": "Scan Agent",
+                    "minutes": 3.9,
+                    "previous_minutes": 6.4
+                },
+                {
+                    "name": "Business Chain Audit",
+                    "minutes": 7.6,
+                    "previous_minutes": 21.6
+                },
+                {
+                    "name": "Analyzer Agent",
+                    "minutes": 8.7,
+                    "previous_minutes": 26.4
+                },
+                {
+                    "name": "Confirmer Agent",
+                    "minutes": 2.6,
+                    "previous_minutes": 14.6
+                }
+            ],
+            "task_id": "225fef01-5854-4dfc-8c32-2ae0d0ad18ff",
+            "version": "scan-health-v1",
+            "markdown": "# 扫描自检报告\n\n任务 `225fef01-5854-4dfc-8c32-2ae0d0ad18ff`，对比同项目上一次扫描 `674ec1d6-1450-48e2-b673-d7d395a1ef5a`（已被“清理分析数据”隐藏，记录仍在数据库中）。\n\n## 需要关注（5）\n\n- **[高] 与上次扫描相比，结论分布明显变化**：核对是提示词或规则改动引起的回退，还是确有改进。\n  - xss：确认 9→3、驳回 3→2、待复核 0→6\n- **[中] 自动补证未完成 15 个**：按结束原因分组见“补证结束原因”。\n  - incomplete_verification_fields（未完成）：JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 CWE-284，1 轮，最后请求 WebSecurityConfig.java:58\n  - incomplete_verification_fields（未完成）：JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 CWE-284，1 轮，最后请求 WebSecurityConfig.java:53\n  - incomplete_verification_fields（未完成）：JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 CWE-16，1 轮，最后请求 WebSecurityConfig.java:58\n  - incomplete_verification_fields（未完成）：JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 CWE-16，1 轮，最后请求 WebSecurityConfig.java:53\n  - incomplete_verification_fields（未完成）：JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp:10 CWE-79，1 轮，最后请求 protected.jsp:10\n- **[中] 业务链未完成 4/37 条（上次 3 条）**：no_new_chain_source 4，outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java 3，local_lookup_unresolved:source:main:JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java 1\n- **[中] 重复检索的候选或业务链 6 个（上次 0 个）**：模型反复请求同一目标，通常说明返回的内容没有回答它的问题。\n  - JavaSecurity-main/csrf/src/main/webapp/index.jsp:13 CWE-352：重复请求 OrderServlet.java OrderServlet:1\n  - 业务链 697ccd334874… 第 2 轮重复请求已提供的源码 JavaSecurity-main/direct-object-references/pom.xml\n  - 业务链 01615f6842a6… 第 2 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml\n  - 业务链 42ceda78a693… 第 2 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml\n  - 业务链 9291263be77f… 第 3 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml\n- **[提示] 同一位置的 CWE 标签与上次不同 2 处**：验证合同若随 CWE 选择，标签变化会改变结论。\n  - JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/PBKDF2.java:34：CWE-916 → CWE-326\n  - JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml:11：CWE-1188 → CWE-200\n\n## 结论分布\n\n| 类别 | 确认 | 驳回 | 待复核 | 上次（确认/驳回/待复核） |\n| --- | ---: | ---: | ---: | --- |\n| xss ⚠ | 3 | 2 | 6 | 9/3/0 |\n| secret_exposure | 5 | 23 | 1 | 3/28/1 |\n| cleartext_exposure | 10 | 4 | 0 | 8/6/0 |\n| path_traversal | 0 | 10 | 0 | 0/10/0 |\n| response_splitting | 0 | 10 | 0 | 0/9/0 |\n| cryptography | 4 | 4 | 0 | 4/5/0 |\n| sql_injection | 2 | 1 | 0 | 2/2/0 |\n| authorization | 0 | 1 | 1 | 0/1/1 |\n| cookie_security | 2 | 0 | 0 | 4/0/0 |\n| object_authorization | 0 | 1 | 1 | 0/0/0 |\n| security_configuration | 0 | 0 | 2 | 2/0/0 |\n| csrf | 0 | 0 | 1 | 0/0/1 |\n| deserialization | 0 | 0 | 1 | 0/1/0 |\n| log_injection | 0 | 0 | 1 | 0/2/0 |\n| session_fixation | 1 | 0 | 0 | 0/0/0 |\n| ssrf | 0 | 1 | 0 | 0/0/0 |\n| CWE-476 | 0 | 0 | 0 | 0/1/0 |\n\n## 补证结束原因\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| incomplete_verification_fields（未完成） | 15 | 0 |\n| decision_reached | 13 | 21 |\n| source_not_in_scan | 1 | 0 |\n| external_evidence_required | 0 | 2 |\n\n## 业务链\n\n完成 33/37 条，未完成 4 条（上次 3 条）；调用 50 次（上次 67 次）。\n\n## 业务链未完成原因\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| no_new_chain_source | 4 | 0 |\n| outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java | 3 | 0 |\n| local_lookup_unresolved:source:main:JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java | 1 | 0 |\n| chain_output_truncated | 0 | 3 |\n\n## 业务链未知维度\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| object_ownership | 3 | 2 |\n| idempotency | 1 | 0 |\n\n## “无法在源码内判定”类别（待复核候选）\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| source_not_in_scan | 1 | 0 |\n| cross_repository | 0 | 1 |\n| runtime_configuration | 0 | 2 |\n\n重复检索 6 次（上次 0 次）；驳回被重新打开 0 个（上次 0 个）。\n\n## 结论变化的位置（17）\n\n| 位置 | 类别 | 上次 | 本次 |\n| --- | --- | --- | --- |\n| JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 | security_configuration | confirmed | review |\n| JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/PBKDF2.java:34 | cryptography | confirmed | rejected |\n| JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java:39 | cryptography | rejected | confirmed |\n| JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java:62 | cryptography | rejected | confirmed |\n| JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithSavedKey.java:72 | cleartext_exposure | rejected | confirmed |\n| JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/signature/EcdsaWithSavedKey.java:72 | cleartext_exposure | rejected | confirmed |\n| JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html:14 | xss | confirmed | rejected |\n| JavaSecurity-main/security-header/pom.xml:40 | secret_exposure | rejected | confirmed |\n| JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp:10 | xss | confirmed | review |\n| JavaSecurity-main/security-header/src/main/webapp/csp/reporting.jsp:10 | xss | confirmed | review |\n| JavaSecurity-main/security-header/src/main/webapp/csp/unprotected.jsp:10 | xss | confirmed | review |\n| JavaSecurity-main/security-header/src/main/webapp/x-xss-protection/protected.jsp:10 | xss | confirmed | review |\n| JavaSecurity-main/security-header/src/main/webapp/x-xss-protection/unprotected.jsp:10 | xss | confirmed | review |\n| JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 | security_configuration | confirmed | review |\n| JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:59 | sql_injection | rejected | confirmed |\n| JavaSecurity-main/sql-injection/src/main/resources/application.yml:9 | secret_exposure | review | confirmed |\n| JavaSecurity-main/xss/src/main/java/de/dominikschadow/javasecurity/xss/CSPServlet.java:45 | log_injection | rejected | review |\n\n## 阶段耗时（分钟）\n\n| 阶段 | 本次 | 上次 |\n| --- | ---: | ---: |\n| 总耗时 | 17.1 | 49.1 |\n| Scan Agent | 3.9 | 6.4 |\n| Business Chain Audit | 7.6 | 21.6 |\n| Analyzer Agent | 8.7 | 26.4 |\n| Confirmer Agent | 2.6 | 14.6 |\n",
+            "verdicts": [
+                {
+                    "class": "xss",
+                    "review": 6,
+                    "drifted": true,
+                    "rejected": 2,
+                    "confirmed": 3,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 3,
+                    "previous_confirmed": 9
+                },
+                {
+                    "class": "secret_exposure",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 23,
+                    "confirmed": 5,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 28,
+                    "previous_confirmed": 3
+                },
+                {
+                    "class": "cleartext_exposure",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 4,
+                    "confirmed": 10,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 6,
+                    "previous_confirmed": 8
+                },
+                {
+                    "class": "path_traversal",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 10,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 10,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "response_splitting",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 10,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 9,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "cryptography",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 4,
+                    "confirmed": 4,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 5,
+                    "previous_confirmed": 4
+                },
+                {
+                    "class": "sql_injection",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 2,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 2,
+                    "previous_confirmed": 2
+                },
+                {
+                    "class": "authorization",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "cookie_security",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 2,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 4
+                },
+                {
+                    "class": "object_authorization",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "security_configuration",
+                    "review": 2,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 2
+                },
+                {
+                    "class": "csrf",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "deserialization",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "log_injection",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 2,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "session_fixation",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 1,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "ssrf",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "CWE-476",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                }
+            ],
+            "recovery_stops": [
+                {
+                    "key": "incomplete_verification_fields（未完成）",
+                    "count": 15,
+                    "examples": [
+                        "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 CWE-284，1 轮，最后请求 WebSecurityConfig.java:58",
+                        "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 CWE-284，1 轮，最后请求 WebSecurityConfig.java:53",
+                        "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58 CWE-16，1 轮，最后请求 WebSecurityConfig.java:58",
+                        "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53 CWE-16，1 轮，最后请求 WebSecurityConfig.java:53",
+                        "JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp:10 CWE-79，1 轮，最后请求 protected.jsp:10"
+                    ],
+                    "previous": 0
+                },
+                {
+                    "key": "decision_reached",
+                    "count": 13,
+                    "examples": [
+                        "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:59 CWE-89，1 轮，最后请求 CustomerService.java:59",
+                        "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:67 CWE-89，1 轮，最后请求 CustomerService.java:67",
+                        "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java:32 CWE-113，1 轮，最后请求 CSP2Filter.java:32",
+                        "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html:14 CWE-79，1 轮，最后请求 result.html:14",
+                        "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithAwsKmsSavedKey.java:86 CWE-312，1 轮，最后请求 EciesWithAwsKmsSavedKey.java:86"
+                    ],
+                    "previous": 21
+                },
+                {
+                    "key": "source_not_in_scan",
+                    "count": 1,
+                    "examples": [
+                        "JavaSecurity-main/csrf/src/main/webapp/index.jsp:13 CWE-352，3 轮，最后请求 OrderServlet.java OrderServlet:1"
+                    ],
+                    "previous": 0
+                },
+                {
+                    "key": "external_evidence_required",
+                    "count": 0,
+                    "previous": 2
+                }
+            ],
+            "business_chains": {
+                "gaps": [
+                    {
+                        "key": "no_new_chain_source",
+                        "count": 4,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+                        "count": 3,
+                        "previous": 0
+                    },
+                    {
+                        "key": "local_lookup_unresolved:source:main:JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "chain_output_truncated",
+                        "count": 0,
+                        "previous": 3
+                    }
+                ],
+                "calls": 50,
+                "total": 37,
+                "incomplete": 4,
+                "previous_calls": 67,
+                "unknown_dimensions": [
+                    {
+                        "key": "object_ownership",
+                        "count": 3,
+                        "previous": 2
+                    },
+                    {
+                        "key": "idempotency",
+                        "count": 1,
+                        "previous": 0
+                    }
+                ],
+                "previous_incomplete": 3
+            },
+            "previous_hidden": true,
+            "verdict_changes": [
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "security_configuration",
+                    "location": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java:58"
+                },
+                {
+                    "to": "rejected",
+                    "from": "confirmed",
+                    "class": "cryptography",
+                    "location": "JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/PBKDF2.java:34"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "cryptography",
+                    "location": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java:39"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "cryptography",
+                    "location": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java:62"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "cleartext_exposure",
+                    "location": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithSavedKey.java:72"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "cleartext_exposure",
+                    "location": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/signature/EcdsaWithSavedKey.java:72"
+                },
+                {
+                    "to": "rejected",
+                    "from": "confirmed",
+                    "class": "xss",
+                    "location": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html:14"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "secret_exposure",
+                    "location": "JavaSecurity-main/security-header/pom.xml:40"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "xss",
+                    "location": "JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp:10"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "xss",
+                    "location": "JavaSecurity-main/security-header/src/main/webapp/csp/reporting.jsp:10"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "xss",
+                    "location": "JavaSecurity-main/security-header/src/main/webapp/csp/unprotected.jsp:10"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "xss",
+                    "location": "JavaSecurity-main/security-header/src/main/webapp/x-xss-protection/protected.jsp:10"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "xss",
+                    "location": "JavaSecurity-main/security-header/src/main/webapp/x-xss-protection/unprotected.jsp:10"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "security_configuration",
+                    "location": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:53"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "sql_injection",
+                    "location": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:59"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "review",
+                    "class": "secret_exposure",
+                    "location": "JavaSecurity-main/sql-injection/src/main/resources/application.yml:9"
+                },
+                {
+                    "to": "review",
+                    "from": "rejected",
+                    "class": "log_injection",
+                    "location": "JavaSecurity-main/xss/src/main/java/de/dominikschadow/javasecurity/xss/CSPServlet.java:45"
+                }
+            ],
+            "previous_task_id": "674ec1d6-1450-48e2-b673-d7d395a1ef5a",
+            "repeated_lookups": {
+                "key": "repeated_lookups",
+                "count": 6,
+                "examples": [
+                    "JavaSecurity-main/csrf/src/main/webapp/index.jsp:13 CWE-352：重复请求 OrderServlet.java OrderServlet:1",
+                    "业务链 697ccd334874… 第 2 轮重复请求已提供的源码 JavaSecurity-main/direct-object-references/pom.xml",
+                    "业务链 01615f6842a6… 第 2 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml",
+                    "业务链 42ceda78a693… 第 2 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml",
+                    "业务链 9291263be77f… 第 3 轮重复请求已提供的源码 JavaSecurity-main/sql-injection/pom.xml"
+                ],
+                "previous": 0
+            },
+            "cwe_label_changes": [
+                "JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/PBKDF2.java:34：CWE-916 → CWE-326",
+                "JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml:11：CWE-1188 → CWE-200"
+            ],
+            "integrity_reopened": {
+                "key": "integrity_reopened",
+                "count": 0,
+                "previous": 0
+            },
+            "open_gap_categories": [
+                {
+                    "key": "source_not_in_scan",
+                    "count": 1,
+                    "examples": [
+                        "JavaSecurity-main/csrf/src/main/webapp/index.jsp:13 CWE-352 source_not_in_scan:javasecurity_main_csrf_src_main_java_de_dominikschadow_javase…"
+                    ],
+                    "previous": 0
+                },
+                {
+                    "key": "cross_repository",
+                    "count": 0,
+                    "previous": 1
+                },
+                {
+                    "key": "runtime_configuration",
+                    "count": 0,
+                    "previous": 2
+                }
+            ],
+            "verdict_change_count": 17
+        },
+        "ai_confirmed": 27,
+        "needs_review": 14,
+        "quality_score": 80.66105263157894,
+        "total_findings": 125,
+        "audit_info_hits": 0,
+        "review_coverage": 0.9605263157894737,
+        "high_risk_findings": 76,
+        "high_risk_reviewed": 73,
+        "reportable_findings": 54,
+        "sink_discovery_findings": 21
+    },
+    "benchmark_metrics_json": {
+        "cost": {
+            "unit": "tokens",
+            "by_stage": {
+                "recon": {
+                    "requests": 1,
+                    "input_tokens": 5103,
+                    "output_tokens": 1393,
+                    "cached_input_tokens": 0
+                },
+                "scanner": {
+                    "requests": 79,
+                    "input_tokens": 534402,
+                    "output_tokens": 53424,
+                    "cached_input_tokens": 102704
+                },
+                "analyzer": {
+                    "requests": 84,
+                    "input_tokens": 1530719,
+                    "output_tokens": 61065,
+                    "cached_input_tokens": 78400
+                },
+                "confirmer": {
+                    "requests": 103,
+                    "input_tokens": 869938,
+                    "output_tokens": 37197,
+                    "cached_input_tokens": 76832
+                },
+                "remediation": {
+                    "requests": 21,
+                    "input_tokens": 103597,
+                    "output_tokens": 4739,
+                    "cached_input_tokens": 784
+                },
+                "unattributed": {
+                    "requests": 1,
+                    "input_tokens": 2702,
+                    "output_tokens": 2,
+                    "cached_input_tokens": 0
+                },
+                "business_chain_audit": {
+                    "requests": 50,
+                    "input_tokens": 420285,
+                    "output_tokens": 55180,
+                    "cached_input_tokens": 94864
+                }
+            },
+            "requests": 339,
+            "available": true,
+            "input_tokens": 3466746,
+            "total_tokens": 3679746,
+            "output_tokens": 213000,
+            "cache_hit_rate": 0.10199305054365101,
+            "cached_input_tokens": 353584,
+            "billing_cost_available": false,
+            "estimated_input_tokens": 0,
+            "estimated_output_tokens": 0
+        },
+        "cases": [
+        ],
+        "funnel": {
+            "scope": "labeled_cases_only_all_findings_including_rejected",
+            "version": "funnel-v1",
+            "by_taxonomy": {
+            },
+            "generator_hits": {
+            },
+            "negative_cases": 0,
+            "positive_cases": 0,
+            "negative_stages": {
+            },
+            "positive_stages": {
+            },
+            "lost_case_samples": null,
+            "generator_unique_hits": {
+            }
+        },
+        "recall": 0,
+        "enabled": false,
+        "task_id": "225fef01-5854-4dfc-8c32-2ae0d0ad18ff",
+        "workload": {
+            "scope": "persisted_findings_not_ground_truth",
+            "counts": {
+                "total": 125,
+                "formal": 54,
+                "ignored": 0,
+                "rejected": 57,
+                "unresolved": 1,
+                "human_review": 0,
+                "automatic_followup": 13
+            },
+            "human_review_clusters": 0,
+            "automatic_followup_reasons": {
+                "rerun_required": 12,
+                "coverage_required": 1
+            }
+        },
+        "case_count": 0,
+        "efficiency": {
+            "confirmed_true_positives": 0
+        },
+        "by_taxonomy": {
+        },
+        "measured_at": "2026-10-21T02:29:33.787282257Z",
+        "provisional": false,
+        "task_status": "completed_with_warnings",
+        "has_warnings": true,
+        "missed_cases": 0,
+        "matched_cases": 0,
+        "report_recall": 0,
+        "metric_version": "benchmark-v4-seedless-quality",
+        "negative_cases": 0,
+        "duplicate_cases": 0,
+        "elapsed_seconds": 1024.967578529,
+        "evaluation_only": true,
+        "false_positives": 0,
+        "precision_scope": "matched_labeled_cases_only_not_project_wide",
+        "unlabeled_cases": 0,
+        "applicable_cases": 0,
+        "candidate_recall": 0,
+        "confirmed_recall": 0,
+        "recall_available": false,
+        "reportable_cases": 0,
+        "labeled_precision": null,
+        "review_only_cases": 0,
+        "inapplicable_cases": 0,
+        "source_fingerprint": "cfd315585284c878d32fe1879ea753af5c362c03dadefb5cd13a3ad4ce1bf95b",
+        "unlabeled_findings": 68,
+        "dataset_fingerprint": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "unexpected_findings": 68,
+        "annotation_conflicts": 0,
+        "false_positive_scope": "confirmed_matches_of_known_negative_cases",
+        "candidate_missed_cases": 0,
+        "conditions_fingerprint": "23f305ecb4d9a51e7e16e8bae3e0d7b3f081a72d9ccffb3fc38708862dd57898",
+        "confirmed_missed_cases": 0,
+        "learning_visible_cases": 0,
+        "candidate_matched_cases": 0,
+        "confirmed_matched_cases": 0,
+        "negative_regression_rate": null,
+        "seedless_business_chains": {
+            "scope": "explicit_held_out_seedless_cases_only",
+            "available": false,
+            "safe_controls": 0,
+            "positive_cases": 0,
+            "confirmed_cases": 0,
+            "missed_case_ids": null,
+            "confirmed_recall": null,
+            "discovered_cases": 0,
+            "discovery_recall": null,
+            "chain_origin_cases": 0,
+            "discovery_precision": null,
+            "regression_case_ids": null,
+            "candidate_false_positives": 0,
+            "confirmed_false_positives": 0
+        },
+        "false_positive_regressions": 0,
+        "labeled_precision_available": false,
+        "unlabeled_confirmed_findings": 54,
+        "unexpected_confirmed_findings": 54,
+        "candidate_negative_regressions": 0,
+        "confirmed_negative_regressions": 0,
+        "negative_regression_rate_available": false
+    },
+    "interrupted_recoveries": 0
+}

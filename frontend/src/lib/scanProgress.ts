@@ -149,6 +149,24 @@ function emptyStage(key: LLMStageKey): LLMStageProgress {
   }
 }
 
+function isActiveStageEvent(
+  eventType: string,
+  status: string,
+  metadata: Record<string, any>,
+  hasCounters: boolean,
+  stage: LLMStageProgress,
+): boolean {
+  if (eventType === 'agent_start') return true
+  if (metadata.stage_finished === false) return true
+  if (metadata.stage_finished === true || eventType === 'agent_complete') return false
+  if (!hasCounters) return false
+  if (status === 'running' || status === 'started' || status === 'stalled') return true
+  if (stage.totalDynamic) return true
+  if (stage.active > 0) return true
+  if (stage.planned > stage.processed) return true
+  return false
+}
+
 export function scanLLMProgress(task: any): LLMProgressSnapshot {
   const stages: Record<LLMStageKey, LLMStageProgress> = {
     scanner: emptyStage('scanner'),
@@ -167,6 +185,7 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
   }
   let available = false
   let lastActivityAt = ''
+  let perspectiveCompletedByScanner = false
 
   events.forEach((event) => {
     const key = eventAgent(event)
@@ -176,43 +195,64 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
     const eventType = String(event?.event_type || event?.event || event?.type || '').toLowerCase()
     const status = String(event?.event_status || event?.status || '').toLowerCase()
     const createdAt = event?.created_at ? String(event.created_at) : ''
+    const wasCompleted = stage.stageCompleted
     if (!stage.startedAt && createdAt) stage.startedAt = createdAt
     if (createdAt) {
       stage.lastActivityAt = createdAt
       lastActivityAt = createdAt
     }
     if (status === 'completed' && createdAt) stage.lastSuccessAt = createdAt
-    if (eventType === 'agent_complete') stage.stageCompleted = true
+    if (eventType === 'agent_complete') {
+      stage.stageCompleted = true
+      if (key === 'scanner') perspectiveCompletedByScanner = true
+    }
     if (key === 'business_chain' && metadata.stage_finished === true) stage.stageCompleted = true
     if (key === 'business_chain' && metadata.stage_finished === false) stage.stageCompleted = false
 
     const hasCounters = ['planned_inputs', 'completed_inputs', 'failed_inputs', 'processed_inputs', 'active_units']
       .some((field) => metadata[field] !== undefined)
-    if (!hasCounters) return
-    available = true
-    stage.planned = numberValue(metadata.planned_inputs)
-    stage.completed = numberValue(metadata.completed_inputs)
-    stage.failed = numberValue(metadata.failed_inputs)
-    stage.processed = numberValue(metadata.processed_inputs) || stage.completed + stage.failed
-    stage.active = numberValue(metadata.active_units)
-    stage.providerActive = numberValue(metadata.provider_active)
-    stage.providerQueued = numberValue(metadata.provider_queued)
-    stage.providerLimit = numberValue(metadata.provider_limit)
-    stage.findings = numberValue(metadata.findings_total)
-    stage.unitIndex = numberValue(metadata.unit_index)
-    stage.unitTotal = numberValue(metadata.unit_total)
-    stage.totalDynamic = metadata.total_dynamic === true || String(metadata.total_dynamic).toLowerCase() === 'true'
-    stage.stalled = status === 'stalled'
-    stage.stalledSeconds = numberValue(metadata.stalled_seconds)
-    if (!stage.progressStartedAt && createdAt) stage.progressStartedAt = createdAt
-    const at = eventTime(event)
-    if (at > 0) progressSamples[key].push({ processed: stage.processed, at })
+    if (key === 'perspective' && (eventType === 'agent_start' || hasCounters)) {
+      perspectiveCompletedByScanner = false
+    }
+    if (hasCounters) {
+      available = true
+      stage.planned = numberValue(metadata.planned_inputs)
+      stage.completed = numberValue(metadata.completed_inputs)
+      stage.failed = numberValue(metadata.failed_inputs)
+      stage.processed = numberValue(metadata.processed_inputs) || stage.completed + stage.failed
+      stage.active = numberValue(metadata.active_units)
+      stage.providerActive = numberValue(metadata.provider_active)
+      stage.providerQueued = numberValue(metadata.provider_queued)
+      stage.providerLimit = numberValue(metadata.provider_limit)
+      stage.findings = numberValue(metadata.findings_total)
+      stage.unitIndex = numberValue(metadata.unit_index)
+      stage.unitTotal = numberValue(metadata.unit_total)
+      stage.totalDynamic = metadata.total_dynamic === true || String(metadata.total_dynamic).toLowerCase() === 'true'
+      stage.stalled = status === 'stalled'
+      stage.stalledSeconds = numberValue(metadata.stalled_seconds)
+      if (!stage.progressStartedAt && createdAt) stage.progressStartedAt = createdAt
+    }
+
+    if (isActiveStageEvent(eventType, status, metadata, hasCounters, stage)) {
+      stage.stageCompleted = false
+      if (key === 'perspective') {
+        stages.scanner.stageCompleted = false
+      }
+      if (wasCompleted) {
+        progressSamples[key] = []
+      }
+    }
+
+    if (hasCounters) {
+      const at = eventTime(event)
+      if (at > 0) progressSamples[key].push({ processed: stage.processed, at })
+    }
   })
 
   // No agent_complete is emitted for the perspective pass itself: it is done
   // once every planned request reported, or when the Scanner agent completed.
   const perspective = stages.perspective
-  if (perspective.planned > 0 && (perspective.processed >= perspective.planned || stages.scanner.stageCompleted)) {
+  if (perspective.planned > 0 && (perspective.processed >= perspective.planned || perspectiveCompletedByScanner || stages.scanner.stageCompleted)) {
     perspective.stageCompleted = true
   }
 
@@ -294,7 +334,6 @@ export function scanOverallProgress(task: any): number {
   const status = String(task.status || '').toLowerCase()
   if (status === 'completed' || status === 'completed_with_warnings') return 100
   if (status === 'failed' || status === 'cancelled') return 100
-  if (status === 'pending') return 0
 
   const phase = String(task.phase || '').trim().toLowerCase()
   const total = Number(task.total_files || 0)
@@ -302,6 +341,16 @@ export function scanOverallProgress(task: any): number {
   const filePercent = total > 0
     ? Math.max(0, Math.min(100, Math.round((scanned / total) * 100)))
     : 0
+
+  // A resumed scan continues from its checkpoints: the retained counters keep
+  // the pause-time progress on screen instead of looking like a restart from
+  // zero while the queued execution waits to be dispatched.
+  if (phase === 'resume_queued' || phase === 'resume_reporting') {
+    if (phase === 'resume_reporting') return PHASE_PROGRESS.resume_reporting
+    if (filePercent > 0) return Math.min(95, Math.max(8, filePercent))
+    return PHASE_PROGRESS.resume_queued
+  }
+  if (status === 'pending') return 0
 
   if (phase === 'analysis' || phase === 'scanning') {
     const llmProgress = scanLLMProgress(task)
@@ -314,6 +363,8 @@ export function scanOverallProgress(task: any): number {
   if (PHASE_PROGRESS[phase] !== undefined) {
     return Math.min(99, PHASE_PROGRESS[phase])
   }
+  // Paused tasks fall through with their retained counters, so a paused
+  // execution keeps showing the progress it had reached.
   return Math.min(95, Math.max(8, filePercent))
 }
 

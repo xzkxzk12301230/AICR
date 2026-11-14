@@ -56,6 +56,7 @@ type OpenAIAdapter struct {
 	provider                    string
 	disableThinking             bool // used only by the SEC hybrid-model connection probe
 	streamResponses             bool
+	singleAttempt               bool // fixed-condition probes must not resend rejected optional parameters
 	params                      llmParams
 	apiKey                      string
 	baseURL                     string
@@ -146,7 +147,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			reqBody["stream_options"] = map[string]bool{"include_usage": true}
 		}
 	}
-	if a.provider == SECLLMProvider {
+	if a.provider == SECLLMProvider || a.singleAttempt {
 		// A changed gateway must not receive a stored credential via redirect.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
@@ -172,6 +173,9 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			resp.Body.Close()
 			if a.provider == SECLLMProvider {
 				body = []byte(strings.ReplaceAll(string(body), a.apiKey, "[REDACTED]"))
+			}
+			if a.singleAttempt {
+				return "", openAIProviderError(resp.StatusCode, body)
 			}
 			if _, requested := reqBody["response_format"]; requested && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), "response_format") {
 				delete(reqBody, "response_format")

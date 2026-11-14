@@ -109,13 +109,21 @@ func recordLLMTokenUsageWithReasoning(ctx context.Context, provider, model strin
 	llmUsageSink.RLock()
 	recorder := llmUsageSink.record
 	llmUsageSink.RUnlock()
-	if recorder == nil {
+	observingChain := false
+	if ctx != nil {
+		_, observingChain = ctx.Value(businessChainUsageKey{}).(*businessChainUsageObservation)
+	}
+	if recorder == nil && !observingChain {
 		return
 	}
 	entry := buildLLMTokenUsage(ctx, provider, model, messages, content, input, output, stream)
 	if output <= 0 && reasoningEstimate > 0 {
 		entry.OutputTokens += int64(reasoningEstimate)
 		entry.OutputEstimated = true
+	}
+	noteBusinessChainUsage(ctx, entry)
+	if recorder == nil {
+		return
 	}
 	if err := recorder(entry); err != nil {
 		// Metering must never fail an otherwise successful scan.

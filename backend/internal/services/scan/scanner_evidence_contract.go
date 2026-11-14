@@ -40,6 +40,11 @@ type findingEvidencePolicy struct {
 }
 
 func (policy findingEvidencePolicy) autoRejectUnprovenForFinding(finding models.Finding) bool {
+	// A reopened rejection requires new independent evidence. Missing proof
+	// cannot undo the integrity guard or silently become a false positive.
+	if _, reopened := findingMetadataObject(finding.FindingMetadata)["rejection_integrity"]; reopened {
+		return false
+	}
 	if !policy.AutoRejectUnproven {
 		return false
 	}
@@ -160,12 +165,17 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 		candidatePolicy := policy
 		candidatePolicy.AutoRejectUnproven = policy.autoRejectUnprovenForFinding(findings[i])
 		decision := evaluateFindingEvidenceContractWithPolicy(findings[i], candidatePolicy)
+		if _, reopened := findingMetadataObject(findings[i].FindingMetadata)["rejection_integrity"]; reopened && normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "needs_review" {
+			decision = findingEvidenceDecision{Action: "review", Reason: "完整性检查已重开；缺少证明、旧模型驳回措辞或缓存不能替代新的独立证据", Missing: parseFindingStringList(findings[i].MissingEvidence), ConfidenceCap: 0.6}
+		}
 		candidateStillUnresolved := normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "needs_review" ||
 			normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "unverified" || strings.TrimSpace(findings[i].VerificationStatus) == ""
 		if policy.AutoRejectUnproven && !candidatePolicy.AutoRejectUnproven &&
 			(decision.Action == "review" || decision.Action == "pass" && candidateStillUnresolved) {
 			decision.Action = "review"
-			if containsAnyString(parseFindingStringList(findings[i].MissingEvidence), "analyzer_budget_deferred") {
+			if _, reopened := findingMetadataObject(findings[i].FindingMetadata)["rejection_integrity"]; reopened {
+				decision.Missing = appendUniqueString(decision.Missing, "rejection_integrity_unresolved")
+			} else if containsAnyString(parseFindingStringList(findings[i].MissingEvidence), "analyzer_budget_deferred") {
 				decision.Reason = appendTextBlock(decision.Reason, "候选尚未进入本次 AI 验证批次；需继续自动验证，不能交由人工代替模型复核。")
 				decision.Missing = appendUniqueString(decision.Missing, "analyzer_budget_deferred")
 			} else if findingHasAutomatedVerificationFailure(findings[i]) {
@@ -766,7 +776,7 @@ func canonicalizeAIFindingIdentity(finding models.Finding) (models.Finding, bool
 	specificIdentity := ""
 	for _, candidate := range []string{finding.VulnerabilityType, finding.Title} {
 		candidate = strings.TrimSpace(candidate)
-		if containsHan(candidate) && ai.IsSpecificFindingIdentity(candidate) && !ai.IsGenericFindingIdentity(candidate) &&
+		if isRecognizedSpecificWeaknessPhrase(candidate) &&
 			compactFindingIdentity(candidate) != compactFindingIdentity(identity) {
 			specificIdentity = candidate
 			break
@@ -780,6 +790,53 @@ func canonicalizeAIFindingIdentity(finding models.Finding) (models.Finding, bool
 		finding.Scanner = "ai_llm"
 	}
 	return finding, true
+}
+
+func isRecognizedSpecificWeaknessPhrase(candidate string) bool {
+	candidate = strings.TrimSpace(candidate)
+	if candidate == "" || !containsHan(candidate) {
+		return false
+	}
+	if !ai.IsSpecificFindingIdentity(candidate) || ai.IsGenericFindingIdentity(candidate) {
+		return false
+	}
+	if len([]rune(candidate)) > 25 {
+		return false
+	}
+	if strings.ContainsAny(candidate, "，。；！？\n\r,;!?") {
+		return false
+	}
+	for _, clause := range []string{
+		"未校验", "导致", "缺少", "未对", "未进行", "未做", "未验证", "引发", "造成", "未经",
+		"建议", "应当", "应该", "存在",
+	} {
+		if strings.Contains(candidate, clause) {
+			return false
+		}
+	}
+	if strings.Contains(candidate, "风险") && len([]rune(candidate)) > 8 {
+		return false
+	}
+
+	lower := strings.ToLower(candidate)
+	for _, kw := range recognizedSpecificWeaknessKeywords {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+var recognizedSpecificWeaknessKeywords = []string{
+	"pbkdf2", "md5", "sha1", "des", "rc4", "aes", "rsa", "jwt",
+	"迭代次数过低", "弱哈希", "口令哈希", "密码哈希", "硬编码", "弱加密", "静态iv", "固定iv",
+	"私有盐", "固定盐", "硬编码盐", "明文存储", "明文传输", "弱随机数", "私钥",
+	"sql注入", "sql 注入", "命令注入", "代码注入", "表达式注入", "ldap注入", "xpath注入",
+	"路径遍历", "目录遍历", "任意文件读取", "任意文件下载", "任意文件写入", "任意文件上传",
+	"跨站脚本", "xss", "跨站请求伪造", "csrf", "服务端请求伪造", "ssrf",
+	"反序列化", "xml外部实体", "xxe", "开放重定向", "模板注入", "ssti",
+	"越界写入", "越界读取", "内存泄漏", "空指针解引用", "缓冲区溢出", "整数溢出",
+	"条件竞争", "竞争条件", "死锁",
 }
 
 func compactFindingIdentity(value string) string {

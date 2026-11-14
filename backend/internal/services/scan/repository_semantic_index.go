@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-const repositorySemanticVersion = "java-php-evidence-v2-annotated-members"
+const repositorySemanticVersion = "java-php-evidence-v5-scoped-php-global-calls"
 
 type repositorySemanticIndex struct {
 	sources                                        map[string]*semanticSource
@@ -209,6 +209,9 @@ func (x *repositorySemanticIndex) qualifyType(s *semanticSource, typ string) str
 
 func (x *repositorySemanticIndex) resolveCall(call *semanticCall) ([]*semanticMethod, string) {
 	if call.receiverType == "" {
+		if call.caller.class.source.language == "php" && call.receiver == "" {
+			return nil, "global_function_unresolved:" + call.name
+		}
 		return nil, "receiver_type_unresolved"
 	}
 	s := call.caller.class.source

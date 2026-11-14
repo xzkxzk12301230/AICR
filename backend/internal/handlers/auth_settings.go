@@ -45,22 +45,35 @@ func LoadStoredRuntimeSettings(db *gorm.DB) {
 }
 
 func applyStoredScanRuntimeSettings(db *gorm.DB) error {
-	keys := []string{"ai_agent_max_file_inputs", "ai_agent_max_findings"}
+	keys := []string{"ai_agent_max_file_inputs", "ai_agent_max_findings", "ai_agent_global_concurrency"}
 	var settings []models.SystemSetting
 	if err := db.Where("category = ? AND key IN ?", "general", keys).Find(&settings).Error; err != nil {
 		return err
 	}
 	for _, setting := range settings {
-		value, err := parseAIDeepReviewLimit(setting.Value)
-		if err != nil {
-			log.Printf("[Settings] ignore invalid %s=%q: %v", setting.Key, setting.Value, err)
-			continue
-		}
 		switch setting.Key {
 		case "ai_agent_max_file_inputs":
+			value, err := parseAIDeepReviewLimit(setting.Value)
+			if err != nil {
+				log.Printf("[Settings] ignore invalid %s=%q: %v", setting.Key, setting.Value, err)
+				continue
+			}
 			config.Config.AIAgentMaxFileInputs = value
 		case "ai_agent_max_findings":
+			value, err := parseAIDeepReviewLimit(setting.Value)
+			if err != nil {
+				log.Printf("[Settings] ignore invalid %s=%q: %v", setting.Key, setting.Value, err)
+				continue
+			}
 			config.Config.AIAgentMaxFindings = value
+		case "ai_agent_global_concurrency":
+			value, err := parseAIAgentGlobalConcurrency(setting.Value)
+			if err != nil {
+				log.Printf("[Settings] ignore invalid %s=%q: %v", setting.Key, setting.Value, err)
+				continue
+			}
+			config.Config.AIAgentGlobalConcurrency = value
+			config.Config.AIAgentConcurrency = value
 		}
 	}
 	return nil

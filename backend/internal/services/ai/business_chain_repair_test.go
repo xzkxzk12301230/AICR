@@ -172,13 +172,13 @@ func TestBusinessChainHostContinuationCannotBeSilentlyDropped(t *testing.T) {
 		if call == 1 {
 			return strings.TrimSuffix(chainFixtureReply("test-chain", "unknown", nil), "}") + `,"evidence_requests":[{"kind":"source","file_path":"policy.java","line":1,"end_line":2}]}`
 		}
-		if call == 2 && !strings.Contains(messages[1].Content, "source_continuations") {
-			t.Fatal("host continuation not shown")
+		if call == 2 && !strings.Contains(messages[1].Content, "enforcePolicy();") {
+			t.Fatal("host continuation was not read before reevaluation")
 		}
 		return chainFixtureReply("test-chain", "no_issue_observed", nil) // model omits the still-outstanding request
 	}}
 	got := RunBusinessChainAudits(context.Background(), l, input)[0]
-	if got.Status != "completed" || lookups != 2 || got.Calls != 3 {
+	if got.Status != "completed" || lookups != 2 || got.Calls != 2 {
 		t.Fatalf("source paging bypassed/stuck: %+v", got)
 	}
 }

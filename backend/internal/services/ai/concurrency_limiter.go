@@ -216,23 +216,35 @@ func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdap
 	value, _ := sharedLLMLimiters.LoadOrStore(identity, created)
 	limiter := value.(*sharedLLMLimiter)
 	if limiter != created {
-		// Stage models using the same provider credential must share one global
-		// gate even if user-level records specify different limits. Use the most
-		// conservative live limits until process restart.
-		limiter.mu.Lock()
-		limiter.globalLimit = min(limiter.globalLimit, globalLimit)
-		limiter.effectiveLimit = min(limiter.effectiveLimit, limiter.globalLimit)
-		limiter.perTaskLimit = min(limiter.perTaskLimit, perTaskLimit)
-		limiter.perTaskBurst = min(limiter.perTaskBurst, perTaskBurst)
-		if limiter.perTaskBurst < limiter.perTaskLimit {
-			limiter.perTaskBurst = limiter.perTaskLimit
-		}
-		limiter.mu.Unlock()
+		now := time.Now()
+		// Update shared credential limits dynamically from the caller's latest
+		// runtime configuration so raised concurrency/rate settings take effect
+		// immediately while preserving any active 429 adaptive backoff.
 		limiter.rateMu.Lock()
-		if rateInterval > limiter.rateInterval {
-			limiter.rateInterval = rateInterval
+		limiter.rateInterval = rateInterval
+		if rateInterval <= 0 {
+			limiter.nextRequest = time.Time{}
+		} else {
+			maxNext := now.Add(rateInterval)
+			if limiter.nextRequest.After(maxNext) {
+				limiter.nextRequest = maxNext
+			}
 		}
 		limiter.rateMu.Unlock()
+
+		limiter.mu.Lock()
+		previousGlobal := limiter.globalLimit
+		underBackoff := limiter.effectiveLimit < previousGlobal || now.Before(limiter.pressureUntil)
+		limiter.globalLimit = globalLimit
+		if underBackoff {
+			limiter.effectiveLimit = max(1, min(limiter.effectiveLimit, globalLimit))
+		} else {
+			limiter.effectiveLimit = globalLimit
+		}
+		limiter.perTaskLimit = perTaskLimit
+		limiter.perTaskBurst = max(perTaskBurst, perTaskLimit)
+		limiter.dispatchLocked()
+		limiter.mu.Unlock()
 	}
 	requestTimeout := time.Duration(runtime.Timeout) * time.Second
 	if requestTimeout <= 0 {
@@ -391,10 +403,14 @@ func (l *sharedLLMLimiter) compactWaitingLocked() {
 }
 
 func (l *sharedLLMLimiter) waitRate(ctx context.Context) error {
-	if l == nil || l.rateInterval <= 0 {
+	if l == nil {
 		return nil
 	}
 	l.rateMu.Lock()
+	if l.rateInterval <= 0 {
+		l.rateMu.Unlock()
+		return nil
+	}
 	now := time.Now()
 	scheduled := now
 	if l.nextRequest.After(scheduled) {
@@ -433,11 +449,15 @@ func limiterPressureError(err error) bool {
 	if errors.As(err, &queueErr) {
 		return false
 	}
-	if IsRetryableGatewayError(err) {
-		return true
-	}
 	if err == nil || errors.Is(err, context.Canceled) {
 		return false
+	}
+	var providerErr *completionProviderError
+	if errors.As(err, &providerErr) {
+		return providerErr.kind == "gateway" || providerErr.kind == "rate_limit" || providerErr.kind == "timeout"
+	}
+	if IsRetryableGatewayError(err) {
+		return true
 	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{

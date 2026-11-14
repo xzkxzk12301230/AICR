@@ -1,0 +1,1185 @@
+{
+  "batch": "scan-tasks-since-1026-1305",
+  "analysis_date": "2026-10-27",
+  "scope": "已分析原始日志并修改本地代码；未部署、未发起模型扫描，旧批次不会因代码修改而改变。",
+  "counting": {
+    "incomplete_jobs": 622,
+    "previous_incomplete_jobs": 608,
+    "total_jobs": 1814,
+    "candidate_recovery_warning_count": 59,
+    "all_needs_review_count": 162,
+    "note": "主原因每任务一类。检索细因可重叠；未知检查按维度计数；候选补证告警数不等于全部 needs_review。"
+  },
+  "projects": [
+    {
+      "project": "monica",
+      "previous_incomplete": 312,
+      "incomplete": 337,
+      "total_chains": 912,
+      "candidate_recovery_warnings": 6,
+      "all_needs_review": 22,
+      "review_severities": {
+        "high": 3,
+        "medium": 17,
+        "low": 2
+      },
+      "primary": {
+        "round_limit": 11,
+        "budget": 66,
+        "unclosed": 72,
+        "source_not_in_scan": 4,
+        "no_new": 104,
+        "output_truncated": 1,
+        "contract": 79
+      },
+      "unknown_checks": 553
+    },
+    {
+      "project": "jshERP",
+      "previous_incomplete": 245,
+      "incomplete": 247,
+      "total_chains": 750,
+      "candidate_recovery_warnings": 52,
+      "all_needs_review": 133,
+      "review_severities": {
+        "critical": 3,
+        "high": 45,
+        "medium": 43,
+        "low": 1,
+        "info": 41
+      },
+      "primary": {
+        "round_limit": 4,
+        "budget": 40,
+        "unclosed": 29,
+        "no_new": 158,
+        "contract": 16
+      },
+      "unknown_checks": 751
+    },
+    {
+      "project": "idurar",
+      "previous_incomplete": 49,
+      "incomplete": 36,
+      "total_chains": 115,
+      "candidate_recovery_warnings": 1,
+      "all_needs_review": 6,
+      "review_severities": {
+        "high": 5,
+        "medium": 1
+      },
+      "primary": {
+        "budget": 9,
+        "unclosed": 3,
+        "no_new": 11,
+        "contract": 13
+      },
+      "unknown_checks": 105
+    },
+    {
+      "project": "java",
+      "previous_incomplete": 2,
+      "incomplete": 2,
+      "total_chains": 37,
+      "candidate_recovery_warnings": 0,
+      "all_needs_review": 1,
+      "review_severities": {
+        "medium": 1
+      },
+      "primary": {
+        "no_new": 2
+      },
+      "unknown_checks": 2
+    }
+  ],
+  "versions_in_log": {
+    "business_chain": "v15-scoped-manifest-navigation",
+    "evidence_recovery": "v20-manifest-source-provenance",
+    "lookup": "structured-class-caller-window-provenance-20261025",
+    "completion_recovery": "v8-loaded-rate-ceiling-timeout-fallback",
+    "models": {
+      "business_chain": "fast",
+      "analyzer": "agent",
+      "confirmer": "agent"
+    },
+    "comparison_note": "本批与 1025 晚批模型配置相同；不能把本批波动再次归因于换模型。"
+  },
+  "completion_diagnostics": {
+    "physical_failures": 481,
+    "physical_empty_truncated": 478,
+    "physical_gateway_or_http_500": 3,
+    "recovery_invocation_outcomes": {
+      "response_complete": 15598,
+      "empty_truncated": 322,
+      "request_failed": 103,
+      "truncated": 1
+    },
+    "empty_response_units": 322,
+    "empty_units_with_later_complete_response": 320,
+    "empty_units_still_empty_in_last_observed_invocation": 2,
+    "notes": [
+      "完整正文不等于证据契约通过，更不等于漏洞确认。",
+      "103 个 request_failed 恢复调用全部在业务链阶段，不能当成 103 个网关失败。",
+      "源日志中的物理请求、恢复调用、最终任务和候选是不同计数层级。"
+    ]
+  },
+  "budget_evidence": [
+    {
+      "project": "idurar-erp-crm-master",
+      "token_budget_jobs": 6,
+      "complete_usage_jobs": 6,
+      "reservation_to_reported_ratio": {
+        "min": 1.47,
+        "mean": 1.539,
+        "max": 1.589
+      },
+      "jobs": [
+        {
+          "job": "0b3cc3716d27942cbc11adb48b94b96e85f7f4390040bdd1a7fdf8ac1c833a4c",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 488954,
+          "reported": 307639,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "a90cedcf223eb1d62b3cd4a8c9f561866af866a926d5add302c6f51f170de484",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 441828,
+          "reported": 283748,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "b906724849e66d8c8b49911891c7ed65bd2d932fbe26fd9a49f239c4ae259e86",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 443064,
+          "reported": 301398,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "79cdeb2f26f296a133540453d0ae1f9eca3697fc25c85c0bcc80fffd47c5a44c",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 456951,
+          "reported": 288834,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "cb7c39dd009b2d8bbeaf2ad7197878e4e4dddfd5111574fdba24201a3e7732d0",
+          "calls": 14,
+          "provider_calls": 13,
+          "reserved": 500893,
+          "reported": 335170,
+          "missing_usage": 0,
+          "summaries": 13
+        },
+        {
+          "job": "991cbfa197b99b7d25993186a1357df50ca7d76aa72f512dd189b0cd7ba97870",
+          "calls": 7,
+          "provider_calls": 6,
+          "reserved": 484017,
+          "reported": 314069,
+          "missing_usage": 0,
+          "summaries": 6
+        }
+      ]
+    },
+    {
+      "project": "java",
+      "token_budget_jobs": 0,
+      "complete_usage_jobs": 0,
+      "reservation_to_reported_ratio": null,
+      "jobs": []
+    },
+    {
+      "project": "jshERP-master",
+      "token_budget_jobs": 40,
+      "complete_usage_jobs": 40,
+      "reservation_to_reported_ratio": {
+        "min": 1.409,
+        "mean": 1.518,
+        "max": 1.586
+      },
+      "jobs": [
+        {
+          "job": "939d088b1d5a994847e17bdfdb40b2015347c24ffcdba5a341b712cc027df8c5",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 448324,
+          "reported": 304953,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "ae03bd64ce11d8079fae654bb8802394f8eba7c090de32f7d763d7621a65873e",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 455985,
+          "reported": 302025,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "a5193b12b94389132e7b8d58156c0952a5f5339ad95aff53b375eb03788bbe6c",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 457290,
+          "reported": 301679,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "f177da6fd0186a5fd0c07ccbdd548842597a03d6e5f6a720436b587e3552f217",
+          "calls": 7,
+          "provider_calls": 6,
+          "reserved": 498504,
+          "reported": 335218,
+          "missing_usage": 0,
+          "summaries": 6
+        },
+        {
+          "job": "9077624299fd60c3ae1b92ff65591b2bd90a1a5072d3ddf64421c9547813199b",
+          "calls": 7,
+          "provider_calls": 6,
+          "reserved": 426837,
+          "reported": 284009,
+          "missing_usage": 0,
+          "summaries": 6
+        },
+        {
+          "job": "e8eee7f5bae8eba01c07d0b82df898bce806f09921add48c53182700d751c2fd",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 479509,
+          "reported": 317094,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "08b19e22937ed7bab580fe147bea9fb42fa1f0071bda8843b1a01a76605647a6",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 466505,
+          "reported": 308932,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "97ce67af003aa17127f0d681d6aeb643285618dfea96f6741d5db0d366f7cbf1",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 444835,
+          "reported": 288857,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "21b34a1a3d169e69156b2f1531e3a71a3934928c903acb0613a194051623adcc",
+          "calls": 8,
+          "provider_calls": 8,
+          "reserved": 497960,
+          "reported": 341226,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "eacae8f1fde7b321a395b82d254c264fdd42962eb4884e9a3782a0b3f35355c1",
+          "calls": 7,
+          "provider_calls": 6,
+          "reserved": 494430,
+          "reported": 335182,
+          "missing_usage": 0,
+          "summaries": 6
+        },
+        {
+          "job": "165207a5049af2a5b001aca75f650df192498aff4d8234e5f6cc4503983efe31",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 461078,
+          "reported": 297357,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "171c71c288adcfeddbd8921142b24b52c9f7589ccd96cf72ca9f4af7249c48aa",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 446798,
+          "reported": 304385,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "50109cb2dd64d8669dab79692838b68b58531bee44318c090eb3a958214bc86a",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 502871,
+          "reported": 325886,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "04644e28f3a2a4236903ffb61ac5dcf4fa695575c868467901c67aa3c25df11f",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 484690,
+          "reported": 317899,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "8400a75a6317a70dfc7594378a3e108fb5344b8de45754abca1001e985c27b9f",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 455636,
+          "reported": 293245,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "6d1ab5b8e4d86dcc99f19cec6c82bfc6fb93f56b905ed56315c7aca859296f53",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 415036,
+          "reported": 265211,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "28f59dda16fca1c9edb13dcabe69ea15b64b7ab5d3d031a2388fa9359d3899bb",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 410436,
+          "reported": 269776,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "e37cc64202bf95214e11a020f2623299cffd3a070e0bf271f4d6b79e5b76dbe1",
+          "calls": 4,
+          "provider_calls": 3,
+          "reserved": 359616,
+          "reported": 236565,
+          "missing_usage": 0,
+          "summaries": 3
+        },
+        {
+          "job": "75d9b60882e2d3df849c8c793f859e3111e8ec43b3124d7e7bc5d387707e198d",
+          "calls": 4,
+          "provider_calls": 3,
+          "reserved": 398191,
+          "reported": 254818,
+          "missing_usage": 0,
+          "summaries": 3
+        },
+        {
+          "job": "087501332265ce990cc3dff6f10048ce1cf6cd9bc19c3ad12909bf5463325137",
+          "calls": 4,
+          "provider_calls": 3,
+          "reserved": 377502,
+          "reported": 242309,
+          "missing_usage": 0,
+          "summaries": 3
+        },
+        {
+          "job": "84c68602d51fd986d75e327fb7e275ea85e133b22e7aa38511f1d4d5d763debf",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 498895,
+          "reported": 321315,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "645cbb904eac2ab195bbcecb4401eee6f7f1b5281b1203a48f2736e0c74e4506",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 434768,
+          "reported": 285040,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "fb9917504d5158f6964e3f85bbccc13937b2d4f8746e403ddbf83116642954f5",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 403976,
+          "reported": 268353,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "69dd55b3eddf8bcec36e0905729afcf66baaef2baf050578270bc1bdd3197605",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 469711,
+          "reported": 302690,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "0b8c6995b08fe03c44996547ddc90e7cfb6227d6ba76c453f04fd26e8b17447d",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 435432,
+          "reported": 282184,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "a613627d0c6628646901e15f9e3c82a4d34863168bb0ed2d2faf25fd6f3adaf2",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 472587,
+          "reported": 305923,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "d3552ffbc907591422b45acb8cbf0fbb192fb0c8298739ff3fd1d4f09e26777b",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 466723,
+          "reported": 308232,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "e24b6de42059d0f705162886a4e5b56aa6580c80900c21a93d7e9325adeb39d8",
+          "calls": 4,
+          "provider_calls": 3,
+          "reserved": 409751,
+          "reported": 276161,
+          "missing_usage": 0,
+          "summaries": 3
+        },
+        {
+          "job": "1178b9e5365e000f82bb4827131b8f5cd859b0848434859ba618e4fac75ad980",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 488140,
+          "reported": 318708,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "cd7c2a6f4c82fc81b8f84d7ad8e0a375b6042398c9d2cd6902f2f6f05778286c",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 461704,
+          "reported": 306418,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "d09e1292d6630e501586e789f2a5e4becddcc9f5a2dce946a83cddd8927c9504",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 481127,
+          "reported": 321244,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "655dfb58177594b6623e843e5f84075ef6ebe12be0f119064c3e1c9d3e191f62",
+          "calls": 7,
+          "provider_calls": 6,
+          "reserved": 461743,
+          "reported": 292012,
+          "missing_usage": 0,
+          "summaries": 6
+        },
+        {
+          "job": "cfbf0cd249ea4cdaed06c3acade112b07c5b6d8a5adbb4ab881a0013d8359b08",
+          "calls": 7,
+          "provider_calls": 6,
+          "reserved": 477622,
+          "reported": 315040,
+          "missing_usage": 0,
+          "summaries": 6
+        },
+        {
+          "job": "519d4ba8afbea72de0472b0f82bb205f19a56d06060df17409c7ca84e159bbf8",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 456422,
+          "reported": 288876,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "fe6e8b0e4a7336e343ab3e3e21dec58ea5c8fc6219e07f20622fa0b652d60f65",
+          "calls": 4,
+          "provider_calls": 3,
+          "reserved": 454373,
+          "reported": 322510,
+          "missing_usage": 0,
+          "summaries": 3
+        },
+        {
+          "job": "1e3f5e37312bc5a9939b4b6e9000589a46b8f60bd87b4f08c968914184866a5c",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 459616,
+          "reported": 292387,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "e68b8b5bf18c917a5c7d258e2147b6b4da38b252ac105d9a5de7cd69f0f467e7",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 474785,
+          "reported": 299336,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "873cb19a8e37f4cbecd9380d9e5b2fe8be4339d5b836a4bec345e0dce0b73395",
+          "calls": 5,
+          "provider_calls": 4,
+          "reserved": 391819,
+          "reported": 274514,
+          "missing_usage": 0,
+          "summaries": 4
+        },
+        {
+          "job": "cec9a11ec6c6f71b791bac63d7a76f12608b93a6842037bd3ea9ddcd4de4a782",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 285550,
+          "reported": 191017,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "a42da191607ae2b85c6684b87820db152405c9f10022e1aa5ab145148abce00a",
+          "calls": 5,
+          "provider_calls": 4,
+          "reserved": 351570,
+          "reported": 241890,
+          "missing_usage": 0,
+          "summaries": 4
+        }
+      ]
+    },
+    {
+      "project": "monica-main",
+      "token_budget_jobs": 56,
+      "complete_usage_jobs": 56,
+      "reservation_to_reported_ratio": {
+        "min": 1.358,
+        "mean": 1.458,
+        "max": 1.557
+      },
+      "jobs": [
+        {
+          "job": "7d3ed2afcd72b00601176a1585b545ae6642977b19393c8e8ee3845379c83564",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 484776,
+          "reported": 319647,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "5bce3cb79180661cb212a1249d95b5f0bdc5eb2342de1797fdf0f1d12561a267",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 468302,
+          "reported": 318791,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "a5b19c786f1fb648fb1ada66a1d4de6c1cf33953e1c98166e0a10f36bd732d32",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 468143,
+          "reported": 312970,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "f99fea2971f0bf752d9bfcbef8a09d0764737e05e4ceaaa8debb8805aab394e9",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 456222,
+          "reported": 309450,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "8366bb941bc1c5c89fb3e912e9740462e91a6cf10166474498deafa0b281f7ef",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 450696,
+          "reported": 304710,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "3744fdc4817411b62345c4d5e1f47f4ff373179264fe0df8c48970df46822b60",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 446409,
+          "reported": 295220,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "b0e39feb3e1386b214abc967797dfec96ecc369527f2abc13626eb3b1a99ff9e",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 466266,
+          "reported": 299517,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "65db7f216582abb712437f4df004e2a286ade35e8c1585963484a78f43bd276a",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 446984,
+          "reported": 314304,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "c1c39462256e7efd83625b911bc0ff5a67dfdfd2557901b8ce17708a6bfa42bf",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 473789,
+          "reported": 314838,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "a93974963108d9cfe11c8caae84bf6d3ee7b27aa50b20096dffcf37a9c2286f5",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 477486,
+          "reported": 329807,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "f793784656d0b60bea73bf291118f9387dc7f00f4e4a8540af508ae2be57e2ed",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 454685,
+          "reported": 314013,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "2265be5ec13808a1928754bc2da1bba122587d6310ddff5c5d0805131e753613",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 483831,
+          "reported": 341647,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "2b9fae140005bc712185186041d801028563b7d3e7a88782ff397a54a09b14b4",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 477856,
+          "reported": 327755,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "79441d9971d637e61a13897e781b31a17b4cba2a12a946d7c01ad6034831b794",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 458289,
+          "reported": 317516,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "a69701acc8826d858687898d90c0e3d17d61932c3279acdb441948cf7b2969c2",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 456848,
+          "reported": 324086,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "b58be9df51db88cde0d2ac4ffb5d8812cda5bfdac85a222a7a9f278b235f1ce4",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 501408,
+          "reported": 337576,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "3203463f74811e90e7059c65367d041bb00ce15af4d6d227939ac8bbb286d90a",
+          "calls": 14,
+          "provider_calls": 13,
+          "reserved": 453030,
+          "reported": 321450,
+          "missing_usage": 0,
+          "summaries": 13
+        },
+        {
+          "job": "b437026ca7e0421355b44d298be67eb2604b6f0fce4bfdc3b78d7e739d782141",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 489935,
+          "reported": 332239,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "2f9d943eb25a8221915679e19ccf2ae231f23c2c17c164b95a7b4a8eea05fe38",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 458681,
+          "reported": 313762,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "2d82ad6c99903a6fde7087e84b15984652f7bd27eb3a376960cc64c111021d5a",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 493481,
+          "reported": 340041,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "6a8daee78407077f8c7abc39244d0e7f632674162f9c4e86bc9343eff5c95902",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 468890,
+          "reported": 310950,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "cf6bc6d0f87b316d6f55883ee93101cfe9aa7b0d45d5454448b9c3ba487d8408",
+          "calls": 5,
+          "provider_calls": 4,
+          "reserved": 490216,
+          "reported": 327360,
+          "missing_usage": 0,
+          "summaries": 4
+        },
+        {
+          "job": "0f97892904751fb616394d6365f1aaf637aac0f036685eed86287137ea4f440b",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 461342,
+          "reported": 321074,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "7fc63ff2cd3a01ef74ca0d6bc6f44041c337d3436100e74f24c65621de5cf15f",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 456150,
+          "reported": 318795,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "4db99d454eb361de5114bdc3627037070a2261b6fd5c8ccf84f1c10b4712265a",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 467853,
+          "reported": 327621,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "cd63d1438615887bb7033e9ac38a86b5a36e123144f7b58bccf31e8945ecf63e",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 465439,
+          "reported": 312040,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "fff5c751bf7bb931eb3e93cb6218635fe6cf49f1430c9cbc4307e639c0382115",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 483158,
+          "reported": 336791,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "c4fa369fb7f26e58aca87d7b1e54ebabb5a68037933b15f0c719a7fe85796e30",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 487102,
+          "reported": 341413,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "684a43f6ce6bf5f89bdd31a30c59bbe1a17c33f37d88b4199b2f6673542b2300",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 460576,
+          "reported": 318046,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "174e6cfe2a15a36d548d71ec78f7253b4cc3f6e14c73947d120215ace9a575ac",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 464945,
+          "reported": 307724,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "6025e71eb489ab2c512ee454282d6af65951295c86aaeac8f452e53509154df2",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 474380,
+          "reported": 335493,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "0071fb2f9d26999a1e62ff3b17a981db362089414651273da27d1831a4e1348f",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 476591,
+          "reported": 319768,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "1966f33602d64457cbf579c0bb13a05790e342986c9fdd9d55877116f5cc48b2",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 478772,
+          "reported": 326072,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "4a9d1536637972250b92951eaa108501d0127bbb36d6e5e544cd63b9c159a499",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 490790,
+          "reported": 346571,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "714f28cec1a26fc05d7e3bfe2de363edd0ec2fb002032f4948b3c3a43b757d45",
+          "calls": 6,
+          "provider_calls": 5,
+          "reserved": 429575,
+          "reported": 286748,
+          "missing_usage": 0,
+          "summaries": 5
+        },
+        {
+          "job": "2db4943672e4635cb0f3e60b2ede9b977060afc5734006abdd25703cef995d61",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 447868,
+          "reported": 305987,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "376b0343424a884c08edcc2533542444d5b4998daf1e0754b52a4760001f7d47",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 485675,
+          "reported": 328526,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "a3eb3196ba99b4791c36dfa9e5b6b3771bc814fb6454071321ff8883cac02671",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 465482,
+          "reported": 324230,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "195863eccb0c43e908efb44e99487a62dd56474d63262ec1fb28e0a135aeb78c",
+          "calls": 8,
+          "provider_calls": 7,
+          "reserved": 437355,
+          "reported": 302533,
+          "missing_usage": 0,
+          "summaries": 7
+        },
+        {
+          "job": "8d5259a51e44d7d74ab30dfa50b76c9740e822985d700da3a793948f1d68bcc4",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 442993,
+          "reported": 306960,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "8c30092e59b37ae5d6f6e509802d33bb86fc274dead5d8bdb641a9ac7ed0b03b",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 433962,
+          "reported": 319642,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "23542fac3d88668be0e839812a96f6e6e1fe84b2dea7d837344b2f0985f1f7b1",
+          "calls": 9,
+          "provider_calls": 8,
+          "reserved": 466652,
+          "reported": 314197,
+          "missing_usage": 0,
+          "summaries": 8
+        },
+        {
+          "job": "c8b4c4bb278785ae3ef7c79d1fb62c371bea7aba20af8211bca56dffac70fbe6",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 496075,
+          "reported": 346531,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "8ee2d929bbb2de229a9bf8b06eb615615eaf65b0bf05d5afb46a43624cb6ccb6",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 484904,
+          "reported": 334584,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "a56d3363262f38791ea64f2aea0fedb1c7b7445de51685a35eefb609d01034f8",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 499997,
+          "reported": 340696,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "3422839948d67a2c61677d666435474d43a1615a029475e60b1bbe254b4b6ae6",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 473000,
+          "reported": 324174,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "b379a39ec5e67f2c30ee010da86a78f4926a02757d6b8515034023bad432fec5",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 482620,
+          "reported": 330916,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "9a070849e1bcd9f50ef8c498a72ed7aefe29fc3291a7441dd5c59358ccbcbab1",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 469157,
+          "reported": 324911,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "baef8fb9d779d0e2854317fa772552d47aedf7c13308ea621d050b2875f54136",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 447878,
+          "reported": 298838,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "83623bd70acbf8c6974c8d467a191533cd5860a02d00f371d154b286a5e400a8",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 501199,
+          "reported": 336037,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "8db733de6831d4b6d545f0940bb484c0c65f0724ca61aef41224fb3a0a7721f6",
+          "calls": 12,
+          "provider_calls": 11,
+          "reserved": 500565,
+          "reported": 337573,
+          "missing_usage": 0,
+          "summaries": 11
+        },
+        {
+          "job": "232884843ae212d720d91a993f520ebf1ce32645620b4bd108b341735e8a9141",
+          "calls": 11,
+          "provider_calls": 10,
+          "reserved": 497483,
+          "reported": 343285,
+          "missing_usage": 0,
+          "summaries": 10
+        },
+        {
+          "job": "adef14c16cedadd6d999eadb08513551209ccb460b91a82bfb3182d47136d7b9",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 474936,
+          "reported": 340645,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "196963739a4969169912d2837a11cf4bd48410be59685d6fe20291c4248c85ec",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 450713,
+          "reported": 316622,
+          "missing_usage": 0,
+          "summaries": 9
+        },
+        {
+          "job": "846e5d53e04851ca89ebf9dc779a3e349bf0267902fbeab0257e755fb4f9d038",
+          "calls": 13,
+          "provider_calls": 12,
+          "reserved": 488662,
+          "reported": 339310,
+          "missing_usage": 0,
+          "summaries": 12
+        },
+        {
+          "job": "6467e507f00a5d3c835bce519162e18e6ee8430782c73693ecfec4c9504e1aaa",
+          "calls": 10,
+          "provider_calls": 9,
+          "reserved": 453760,
+          "reported": 325876,
+          "missing_usage": 0,
+          "summaries": 9
+        }
+      ]
+    }
+  ],
+  "fixes": [
+    {
+      "id": "reported_usage_settlement",
+      "problem": "成功调用的输入仍按保守估算累计，102 个 token 上限任务的预留占用显著高于报告用量。",
+      "change": "成功、有且仅有一份完整非估算用量报告时，按总输入+总输出结算；缓存输入仍全部计入。发送前继续预留估算输入+最大输出，512000 上限不变。",
+      "guards": [
+        "缺失、估算、多份、异常用量不释放预留",
+        "失败或截断不释放预留",
+        "落盘失败回滚内存额度",
+        "14 次逻辑调用和 42 次物理调用上限保留"
+      ],
+      "files": [
+        "backend/internal/services/ai/business_chain_usage.go",
+        "backend/internal/services/ai/business_chain_state.go"
+      ]
+    },
+    {
+      "id": "original_line_citation",
+      "problem": "仅携带 ID 的无效 offset 得不到路径/行号诊断；模型混淆片段偏移和原始行号，重复消耗契约修复。",
+      "change": "增加 evidence_line 原始行号坐标，与现有编号源码对应；保留旧 offset 协议，严格校验 ID、边界、冗余坐标和引文。增加 ID 对应片段范围提示。",
+      "guards": [
+        "不会把越界 offset 自动解释成原始行号",
+        "不将空行、未知 ID、截断来源当作证明",
+        "提示坐标不替模型选择证明节点或改写结论"
+      ],
+      "files": [
+        "backend/internal/services/ai/evidence_ids.go",
+        "backend/internal/services/ai/business_chain_contract.go",
+        "backend/internal/services/ai/verification_source_repair.go"
+      ]
+    },
+    {
+      "id": "laravel_registration_discovery",
+      "problem": "vault-viewer 等真实 Gate 名称被 search_declarations 当成非法符号；日志中有实际 AuthServiceProvider 注册源码可复现。",
+      "change": "从已解析的真实注册索引定位精确 Gate 与中间件别名，支持 can: 前缀、Gate::define 注册点及 class QuickFact 形式。返回精确源码区间，由原有补证读取。",
+      "guards": [
+        "严格保持查询目录/文件范围",
+        "注释、调用点、动态注册名称和正则不伪装成声明",
+        "保留清单窗口上限",
+        "注册存在不代表鉴权已启用或防护有效"
+      ],
+      "files": [
+        "backend/internal/services/scan/repository_discovery.go",
+        "backend/internal/services/scan/repository_semantic_frameworks.go"
+      ]
+    },
+    {
+      "id": "single_verification_recovery",
+      "problem": "单候选空正文到达上限后，要靠下次验证调用才能触发重采样；本批 320 个此类单元后来才恢复正文。",
+      "change": "单候选 analyzer/confirmer 在同次调用中完成一次有界重采样，必要时复用一次禁用 thinking 的降级；保持源输入、超时上限、限流器和请求计量。",
+      "guards": [
+        "不对可拆分批次提前重采样",
+        "不重试或隐藏宿主预算错误",
+        "用尽恢复机会仍保持截断/待复核，不接受空正文为结论"
+      ],
+      "files": [
+        "backend/internal/services/ai/completion_recovery.go"
+      ]
+    },
+    {
+      "id": "diagnostic_followup_accounting",
+      "change": "离线工具分别统计恢复调用失败和同一单元后续是否获得完整正文，避免把 322 次空正文当作 322 个最终失败。",
+      "files": [
+        "scripts/analyze_completion_usage.py"
+      ]
+    }
+  ],
+  "new_policies": {
+    "business_chain": "business-chain-v16-original-line-citations",
+    "evidence_recovery": "evidence-recovery-v21-original-line-citations",
+    "completion": "sec-completion-recovery-v9-single-verification-resample",
+    "lookup": "structured-registration-discovery-20261027",
+    "usage": "chain-usage-v2-reported-success-settlement"
+  },
+  "remaining": [
+    "jshERP 的 reference_not_found 包含真实声明但无已绑定静态调用的情形。现有真实源码回归表明不能以其他同名 mapper 调用替代；未盲目放宽调用绑定。",
+    "DB::transaction、生命周期/继承方法、动态入口、部署事实仍需具体源码或人工证据；不能改为 not_applicable 来消除告警。",
+    "源码不在选择集可能是排除、上传遗漏或请求路径错误，应核实输入清单；不补造模型猜测的文件。",
+    "优先复核 jshERP 的 3 个 critical 和 45 个 high 待复核候选，其次 idurar 5 个 high、monica 3 个 high。以上均为未闭合候选，不是已确认漏洞。",
+    "修复减少可复现的无效消耗，不能保证全量告警清零。需使用新构建及相同输入重扫，检查闭合率与同指纹确认/驳回质量。"
+  ],
+  "validation": {
+    "targeted_go": "passed",
+    "full_go": {
+      "result": "passed",
+      "command": "go test ./internal/services/ai ./internal/services/scan -count=1",
+      "ai_seconds": 13.089,
+      "scan_seconds": 38.349,
+      "environment": "GOCACHE and TMP/TEMP/TMPDIR set to backend/.go-cache and backend/.go-cache/test-tmp for Windows source-resolution fixtures"
+    },
+    "python": "10 tests passed",
+    "live_model_scan": "not run"
+  },
+  "artifacts": [
+    "docs/postmortems/SCAN_1026_1305_COMPLETION_USAGE.json"
+  ]
+}

@@ -1,0 +1,145 @@
+{
+  "date": "2026-11-02",
+  "scope": "scan-tasks-since-1028-2249 外部分析建议的后续修复；保留此前补证、分页、上传范围和网关修复。",
+  "status": "implemented_and_locally_verified",
+  "changes": [
+    {
+      "area": "统计与健康报告",
+      "implemented": [
+        "任务告警与健康报告共用最终待复核且自动验证未完成的判定；历史 blocked 但最终已关闭的记录单列。",
+        "恢复上批检索违例计数，完整性详情按实际非空字段展示。",
+        "零确认且小幅待复核波动降为信息项；保留变化记录，高优先级告警排在前面。",
+        "单列仍需外部/部署证据的未知检查数，继续计入未闭合覆盖。"
+      ]
+    },
+    {
+      "area": "检索契约",
+      "implemented": [
+        "发现查询校验结构化目标，调用方查询校验调用导航，不再强制交付被查询声明的文件头。任意反馈文字不能通过契约。",
+        "显式单行或多行区间优先交付该源码区间；无 end_line 的符号请求不被默认占位行号误报。",
+        "根目录和扩展名补全前移至发现/调用方分支之前，仍要求唯一匹配并保留原始请求身份。",
+        "裸方法名可定位唯一父类或 PHP trait 实现；冲突、未解析 trait 与别名适配不猜测实现。"
+      ]
+    },
+    {
+      "area": "完整性守卫",
+      "implemented": [
+        "出现 throw/panic/abort/die/exit/raise 等控制流终止时不再直接判为空操作；这不构成防护有效性证明。",
+        "巨型函数不再作为整体注入检查范围，仍检查候选邻域及实际引用的源码/函数片段。",
+        "完整性重开的 needs_review 候选不能被缺证据或旧驳回措辞自动关闭；后续关闭历史仍可见。",
+        "升级精确结论缓存契约，避免旧判定直接绕过新门禁。"
+      ]
+    },
+    {
+      "area": "业务链推进与外部事实",
+      "implemented": [
+        "标注 HTTP、后台任务、CLI、迁移、初始化、声明等入口类型，指导模型按真实执行边界审计；保留覆盖。",
+        "所有未知维度均明确依赖外部事实且没有本地缺口时，记录 supply_external_evidence 并停止无效重试；状态仍为 incomplete。",
+        "只复用本次运行中完全相同的终态未命中。恢复扫描先重新核验；分页、执行失败和已提供源码不被永久过滤。",
+        "复用反馈不算新的检索进展，避免因提示文字变化多耗一轮。",
+        "修改告警提示，区分补源码、补外部事实和修复执行失败后的重扫。"
+      ]
+    },
+    {
+      "area": "高扇出调用链",
+      "implemented": [
+        "只按语义索引的调用绑定和已登记入口排序。调用方达到 8 个时最多伴随提供 2 个直接上游入口源码片段。",
+        "所有原调用方保留给共享分页机制；路径范围受尊重，窗口溢出产生续读请求。",
+        "入口片段是源码导航，不能当作运行时可达、污点传播或安全结论。"
+      ]
+    },
+    {
+      "area": "可控恢复实验",
+      "implemented": [
+        "输出起点、网关拆批和尾批重试三个开关独立，默认关闭。",
+        "输出起点仅对 sec_llm Analyzer/Confirmer 的大输入生效，遵守上下文/超时上限。",
+        "网关拆批只适用于多候选长输入；单候选只能依靠同阶段重试等恢复机制。",
+        "尾批最多每单元一次、每次 Analyzer 调用共享最多 4 个额度，延迟 30 秒，保留常规传输重试、取消和认证失败语义。",
+        "仅同阶段有效结果可恢复阶段状态；拆批和尾批保留统计，后续 Confirmer 成功不擦除 Analyzer 失败。",
+        "扫描快照记录三个有效开关值；离线对照校验增加 initial_output/gateway_split/gateway_tail 三个轴，拒绝混合变量或缺失配置。",
+        "新增业务链指导语纳入内置提示词指纹，并升级对应策略/检查点版本。"
+      ]
+    }
+  ],
+  "not_adopted": [
+    "按接口、迁移、seed/factory 目录盲目删除业务链审计任务。",
+    "把 unknown、外部缺口或缺源码改为 completed/not_applicable/安全。",
+    "把有任意反馈当作检索契约通过，忽略显式单行请求。",
+    "把抛异常的函数直接认定为有效防护；豁免所有 .env.example 注释反证。",
+    "过滤已提供源码而忽略其可能已被挤出当前上下文。",
+    "统一提高默认预算，或声称 528 次空正文都发生在 8192 token。",
+    "用 Confirmer 成功抹去 Analyzer 阶段执行失败。",
+    "使用同名/文件名亲和度冒充真实调用绑定，或用宿主污点摘要代替源码证据。",
+    "合并近义 CWE 作为精确漏洞结论缓存键。"
+  ],
+  "experiments": {
+    "AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS": {
+      "default": 0,
+      "allowed": [
+        8192,
+        16384,
+        32768
+      ],
+      "scope": "sec_llm analyzer/confirmer; estimated input >= 20000 tokens; never exceed effective ceiling"
+    },
+    "AICR_ANALYZER_GATEWAY_SPLIT_RETRY": {
+      "default": false,
+      "scope": "retryable gateway errors after normal retries, multiple candidates, estimated input > 40000 tokens"
+    },
+    "AICR_ANALYZER_GATEWAY_TAIL_RETRY": {
+      "default": false,
+      "scope": "bounded same-stage deferred retry; no authentication retry or cross-stage clearing"
+    },
+    "instructions": "scripts/scan_audit_workbench_README.txt",
+    "online_executed": false
+  },
+  "validation": {
+    "new_go_regression_tests": 15,
+    "go_final": {
+      "command": "go test ./internal/services/ai ./internal/services/scan -count=1",
+      "result": "passed",
+      "packages": [
+        "ok  \tgithub.com/aicr/platform/internal/services/ai\t12.072s",
+        "ok  \tgithub.com/aicr/platform/internal/services/scan\t40.888s"
+      ]
+    },
+    "python": "python -B -m unittest discover -s scripts -p test_scan_*.py: 18 tests passed",
+    "coverage": [
+      "final versus historical state counting",
+      "previous lookup totals",
+      "small-sample drift remains visible",
+      "external unknown remains incomplete",
+      "source intervals including one line",
+      "root/extension correction",
+      "trait uniqueness and conflicts",
+      "30-caller overflow keeps continuations",
+      "abrupt validation not misclassified",
+      "cited injection detection and reopened candidate protection",
+      "resumed missing-source revalidation",
+      "terminal miss reuse without suppressing partial/source retry",
+      "opt-in output settings and independent knobs",
+      "gateway recovery/failure/auth/cancellation",
+      "shared tail bounds and split metadata"
+    ],
+    "logs": [
+      "backend/.go-cache/scan1030-final.log",
+      "backend/.go-cache/scan1030-full.log",
+      "backend/.go-cache/scan1030-ai-final.log"
+    ],
+    "diff_check": "passed"
+  },
+  "limits": [
+    "未部署、未重扫线上项目、未调用付费模型进行对照实验。",
+    "无法从本地回归推断真实扫描告警会下降的比例；此前 85% 或 60%-75% 的预测不作为验收结论。",
+    "必要源码和外部事实仍缺失的任务会继续告警，不能通过修改状态消除。"
+  ],
+  "key_artifact_sha256": {
+    "backend/internal/services/ai/scan_1030_review_test.go": "79df1f39c10b78dc8793d16fac6155db6628b4ac06a83059df5dcfcbaa7f9d29",
+    "backend/internal/services/scan/scan_1030_review_test.go": "fb133ad6426f05250de7204143f69a9cf2ff092ef1acfe909f991c7d5b4ccf34",
+    "backend/internal/services/ai/analyzer_gateway_tail.go": "ee997f1444bca24684452ffd665136b1b736fee8393c86ab6bcb2392070f0aac",
+    "backend/internal/services/ai/business_chain_lookup_reuse.go": "014e6a30d2506bb1e794fd954c5c87dcf367ce6cb3166f19bda71d1e23855f4b",
+    "scripts/scan_experiment_conditions.py": "eeab7709a4645d99464e2b6c5d36fe191ebf3c61fe3dd195ea4d00fb70378e05",
+    "scripts/test_scan_experiments.py": "1bac6af77fa963e481903b9869c031a571a946324da9e1423f267050f59ce6b9",
+    "scripts/scan_audit_workbench_README.txt": "90638fe23764827a0a3c2bbb33fec692cb2199617af89ce4bde23befb0af6518"
+  }
+}

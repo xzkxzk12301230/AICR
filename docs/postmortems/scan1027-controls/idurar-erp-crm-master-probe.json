@@ -1,0 +1,749 @@
+{
+  "policy": "frozen-verification-model-probe-v1",
+  "source_tasks": [
+    "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+    "d45dc1e4-28a1-4ff6-9736-91bac414ad91"
+  ],
+  "source_fingerprints": [
+    "a72bc6d1f89ba1f9f7e1a43395c7ad9cb2d1e1c41871d968534db653a4f614cb"
+  ],
+  "source_conditions": {
+    "policy": "scan-experiment-conditions-v1",
+    "axis": "model",
+    "matching_source": true,
+    "distinct_tasks": true,
+    "terminal_tasks": true,
+    "changed_conditions": [
+      "limits.business_chain_audit_policy",
+      "limits.business_chain_usage_policy",
+      "limits.evidence_lookup_policy",
+      "limits.evidence_recovery_policy",
+      "limits.llm_completion_recovery_policy"
+    ],
+    "allowed_changes": [],
+    "confounders": [
+      "limits.business_chain_audit_policy",
+      "limits.business_chain_usage_policy",
+      "limits.evidence_lookup_policy",
+      "limits.evidence_recovery_policy",
+      "limits.llm_completion_recovery_policy"
+    ],
+    "missing_before": [],
+    "missing_after": [],
+    "controlled": false,
+    "before_fingerprint": "caeb4a42585c5af5e40088bdf63c649be6a96b9d9629bbf561bba7bab3aeaea5",
+    "after_fingerprint": "6c9e3e708672bcfad6ff864e7b77560eeca491002eca646b096c3ba3f1605dac",
+    "interpretation": "Controlled means exported conditions match the requested axis; it does not establish accuracy or rule out provider/cache/knowledge-state changes."
+  },
+  "cases": [
+    {
+      "id": "8cd525c27524629e:analyzer",
+      "stage": "analyzer",
+      "finding": {
+        "finding_id": "8cd525c27524629e",
+        "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+        "line_number": 13,
+        "cwe": "CWE-434",
+        "severity": "high",
+        "title": "CWE-434",
+        "category": "CWE-434",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "const multer = require('multer');\nconst path = require('path');\nconst { slugify } = require('transliteration');\n\nconst fileFilter = require('./utils/LocalfileFilter');\n\nconst singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};\n\nmodule.exports = singleStorageUpload;\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 59,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 13
+            },
+            {
+              "code": "const fileFilter =\n  (type = 'default') =>\n  (req, file, cb) => {\n    // array containing all the possible file types\n    const _fileType = [\n      'image/jpeg',\n      'image/png',\n      'image/gif',\n      'image/webp',\n      'image/svg+xml',\n      'application/msword',\n      'text/plain',\n      'text/csv',\n      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',\n      'application/vnd.ms-excel',\n      'application/pdf',\n      'application/zip',\n      'application/vnd.rar',\n      'video/mp4',\n      'video/x-msvideo',\n      'audio/mpeg',\n      'video/webm',\n    ];\n\n    if (type === 'default') {\n      return cb(null, true);\n    } else {\n      let _flag = _fileType.includes(file.mimetype);\n\n      if (type === 'image') {\n        if (!file.mimetype.startsWith('image/')) {\n          _flag = false;\n        }\n      } else if (type === 'pdf') {\n        if (!file.mimetype.startsWith('application/pdf')) {\n          _flag = false;\n        }\n      } else if (type === 'video') {\n        if (!file.mimetype.startsWith('video/')) {\n          _flag = false;\n        }\n      } else if (type === 'audio') {\n        if (!file.mimetype.startsWith('audio/')) {\n          _flag = false;\n        }\n      } else if (type === 'text') {\n        if (\n          !file.mimetype.startsWith('text/') &&\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith('application/msword') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'excel') {\n        if (\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'compressed') {\n        if (\n          !file.mimetype.startsWith('application/zip') &&\n          !file.mimetype.startsWith('application/x-zip-compressed') &&\n          !file.mimetype.startsWith('application/vnd.rar')\n        ) {\n          _flag = false;\n        }\n      }\n\n      if (_flag) {\n        return cb(null, true);\n      } else {\n        return cb(new Error(`${file.mimetype} File type not supported!`));\n      }\n    }\n  };\n\nmodule.exports = fileFilter;\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 85,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/utils/LocalfileFilter.js",
+              "focus_line": 26
+            },
+            {
+              "code": "const fileFilter = require('./utils/LocalfileFilter');\n\nconst singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};\n\nmodule.exports = singleStorageUpload;\n",
+              "kind": "recovered_source_context",
+              "line": 5,
+              "symbol": "",
+              "end_line": 59,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/singleStorageUpload.js",
+              "focus_line": 5,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const express = require('express');\nconst router = express.Router();\n\nconst path = require('path');\nconst { isPathInside } = require('../../utils/is-path-inside');\n\nrouter.route('/:subPath/:directory/:file').get(function (req, res) {\n  try {\n    const { subPath, directory, file } = req.params;\n\n    // Decode each parameter separately\n    const decodedSubPath = decodeURIComponent(subPath);\n    const decodedDirectory = decodeURIComponent(directory);\n    const decodedFile = decodeURIComponent(file);\n\n    // Define the trusted root directory\n    const rootDir = path.join(__dirname, '../../public');\n\n    // Safely join the decoded path segments\n    const relativePath = path.join(decodedSubPath, decodedDirectory, decodedFile);\n    const absolutePath = path.join(rootDir, relativePath);\n\n    // Check if the resulting path stays inside rootDir\n    if (!isPathInside(absolutePath, rootDir)) {\n      return res.status(400).json({\n        success: false,\n        error: 'Invalid filepath',\n      });\n    }\n\n    return res.sendFile(absolutePath, (error) => {\n      if (error) {\n        return res.status(404).json({\n          success: false,\n          result: null,\n          message: 'we could not find : ' + file,\n        });\n      }\n    });\n  } catch (error) {\n    return res.status(503).json({\n      success: false,\n      result: null,\n      message: error.message,\n      error: error,\n    });\n  }\n});\n\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 51,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/corePublicRouter.js",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "router\n  .route('/setting/upload/:settingKey?')\n  .patch(\n    singleStorageUpload({ entity: 'setting', fieldName: 'settingValue', fileType: 'image' }),",
+              "kind": "recovered_source_context",
+              "line": 45,
+              "symbol": "",
+              "end_line": 48,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+              "focus_line": 48,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const fileFilter = require('./utils/LocalfileFilter');\n\nconst singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};\n\nmodule.exports = singleStorageUpload;\n",
+              "kind": "recovered_source_context",
+              "line": 5,
+              "symbol": "",
+              "end_line": 59,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 5,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};",
+              "kind": "recovered_source_context",
+              "line": 7,
+              "symbol": "",
+              "end_line": 56,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 13,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const fileFilter =\n  (type = 'default') =>\n  (req, file, cb) => {\n    // array containing all the possible file types\n    const _fileType = [\n      'image/jpeg',\n      'image/png',\n      'image/gif',\n      'image/webp',\n      'image/svg+xml',\n      'application/msword',\n      'text/plain',\n      'text/csv',\n      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',\n      'application/vnd.ms-excel',\n      'application/pdf',\n      'application/zip',\n      'application/vnd.rar',\n      'video/mp4',\n      'video/x-msvideo',\n      'audio/mpeg',\n      'video/webm',\n    ];\n\n    if (type === 'default') {\n      return cb(null, true);\n    } else {\n      let _flag = _fileType.includes(file.mimetype);\n\n      if (type === 'image') {\n        if (!file.mimetype.startsWith('image/')) {\n          _flag = false;\n        }\n      } else if (type === 'pdf') {\n        if (!file.mimetype.startsWith('application/pdf')) {\n          _flag = false;\n        }\n      } else if (type === 'video') {\n        if (!file.mimetype.startsWith('video/')) {\n          _flag = false;\n        }\n      } else if (type === 'audio') {\n        if (!file.mimetype.startsWith('audio/')) {\n          _flag = false;\n        }\n      } else if (type === 'text') {\n        if (\n          !file.mimetype.startsWith('text/') &&\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith('application/msword') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'excel') {\n        if (\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'compressed') {\n        if (\n          !file.mimetype.startsWith('application/zip') &&\n          !file.mimetype.startsWith('application/x-zip-compressed') &&\n          !file.mimetype.startsWith('application/vnd.rar')\n        ) {\n          _flag = false;\n        }\n      }\n\n      if (_flag) {\n        return cb(null, true);\n      } else {\n        return cb(new Error(`${file.mimetype} File type not supported!`));\n      }\n    }\n  };",
+              "kind": "prefetch_function_source",
+              "line": 1,
+              "symbol": "fileFilter",
+              "end_line": 82,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/utils/LocalfileFilter.js",
+              "focus_line": 26,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "const fileFilter =\n  (type = 'default') =>\n  (req, file, cb) => {\n    // array containing all the possible file types\n    const _fileType = [\n      'image/jpeg',\n      'image/png',\n      'image/gif',\n      'image/webp',\n      'image/svg+xml',\n      'application/msword',\n      'text/plain',\n      'text/csv',\n      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',\n      'application/vnd.ms-excel',\n      'application/pdf',\n      'application/zip',\n      'application/vnd.rar',\n      'video/mp4',\n      'video/x-msvideo',\n      'audio/mpeg',\n      'video/webm',\n    ];\n\n    if (type === 'default') {\n      return cb(null, true);\n    } else {\n      let _flag = _fileType.includes(file.mimetype);\n\n      if (type === 'image') {\n        if (!file.mimetype.startsWith('image/')) {\n          _flag = false;\n        }\n      } else if (type === 'pdf') {\n        if (!file.mimetype.startsWith('application/pdf')) {\n          _flag = false;\n        }\n      } else if (type === 'video') {\n        if (!file.mimetype.startsWith('video/')) {\n          _flag = false;\n        }\n      } else if (type === 'audio') {\n        if (!file.mimetype.startsWith('audio/')) {\n          _flag = false;\n        }\n      } else if (type === 'text') {\n        if (\n          !file.mimetype.startsWith('text/') &&\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith('application/msword') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'excel') {\n        if (\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith(",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/utils/LocalfileFilter.js",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },",
+              "kind": "recovered_source_context",
+              "line": 16,
+              "symbol": "",
+              "end_line": 49,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 24,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    return res.sendFile(absolutePath, (error) => {\n      if (error) {\n        return res.status(404).json({\n          success: false,\n          result: null,\n          message: 'we could not find : ' + file,\n        });\n      }\n    });",
+              "kind": "prefetch_function_source",
+              "line": 31,
+              "symbol": "sendFile",
+              "end_line": 39,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/corePublicRouter.js",
+              "focus_line": 31,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "router\n  .route('/admin/profile/update')\n  .patch(\n    singleStorageUpload({ entity: 'admin', fieldName: 'photo', fileType: 'image' }),",
+              "kind": "recovered_source_context",
+              "line": 21,
+              "symbol": "",
+              "end_line": 24,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+              "focus_line": 24,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },",
+              "kind": "recovered_source_context",
+              "line": 14,
+              "symbol": "",
+              "end_line": 16,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 14,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "8cd525c27524629e:confirmer",
+      "stage": "confirmer",
+      "finding": {
+        "finding_id": "8cd525c27524629e",
+        "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+        "line_number": 13,
+        "cwe": "CWE-434",
+        "severity": "high",
+        "title": "CWE-434",
+        "category": "CWE-434",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "const multer = require('multer');\nconst path = require('path');\nconst { slugify } = require('transliteration');\n\nconst fileFilter = require('./utils/LocalfileFilter');\n\nconst singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};\n\nmodule.exports = singleStorageUpload;\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 59,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 13
+            },
+            {
+              "code": "const fileFilter =\n  (type = 'default') =>\n  (req, file, cb) => {\n    // array containing all the possible file types\n    const _fileType = [\n      'image/jpeg',\n      'image/png',\n      'image/gif',\n      'image/webp',\n      'image/svg+xml',\n      'application/msword',\n      'text/plain',\n      'text/csv',\n      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',\n      'application/vnd.ms-excel',\n      'application/pdf',\n      'application/zip',\n      'application/vnd.rar',\n      'video/mp4',\n      'video/x-msvideo',\n      'audio/mpeg',\n      'video/webm',\n    ];\n\n    if (type === 'default') {\n      return cb(null, true);\n    } else {\n      let _flag = _fileType.includes(file.mimetype);\n\n      if (type === 'image') {\n        if (!file.mimetype.startsWith('image/')) {\n          _flag = false;\n        }\n      } else if (type === 'pdf') {\n        if (!file.mimetype.startsWith('application/pdf')) {\n          _flag = false;\n        }\n      } else if (type === 'video') {\n        if (!file.mimetype.startsWith('video/')) {\n          _flag = false;\n        }\n      } else if (type === 'audio') {\n        if (!file.mimetype.startsWith('audio/')) {\n          _flag = false;\n        }\n      } else if (type === 'text') {\n        if (\n          !file.mimetype.startsWith('text/') &&\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith('application/msword') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'excel') {\n        if (\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'compressed') {\n        if (\n          !file.mimetype.startsWith('application/zip') &&\n          !file.mimetype.startsWith('application/x-zip-compressed') &&\n          !file.mimetype.startsWith('application/vnd.rar')\n        ) {\n          _flag = false;\n        }\n      }\n\n      if (_flag) {\n        return cb(null, true);\n      } else {\n        return cb(new Error(`${file.mimetype} File type not supported!`));\n      }\n    }\n  };\n\nmodule.exports = fileFilter;\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 85,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/utils/LocalfileFilter.js",
+              "focus_line": 26
+            },
+            {
+              "code": "const fileFilter = require('./utils/LocalfileFilter');\n\nconst singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};\n\nmodule.exports = singleStorageUpload;\n",
+              "kind": "recovered_source_context",
+              "line": 5,
+              "symbol": "",
+              "end_line": 59,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/singleStorageUpload.js",
+              "focus_line": 5,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const express = require('express');\nconst router = express.Router();\n\nconst path = require('path');\nconst { isPathInside } = require('../../utils/is-path-inside');\n\nrouter.route('/:subPath/:directory/:file').get(function (req, res) {\n  try {\n    const { subPath, directory, file } = req.params;\n\n    // Decode each parameter separately\n    const decodedSubPath = decodeURIComponent(subPath);\n    const decodedDirectory = decodeURIComponent(directory);\n    const decodedFile = decodeURIComponent(file);\n\n    // Define the trusted root directory\n    const rootDir = path.join(__dirname, '../../public');\n\n    // Safely join the decoded path segments\n    const relativePath = path.join(decodedSubPath, decodedDirectory, decodedFile);\n    const absolutePath = path.join(rootDir, relativePath);\n\n    // Check if the resulting path stays inside rootDir\n    if (!isPathInside(absolutePath, rootDir)) {\n      return res.status(400).json({\n        success: false,\n        error: 'Invalid filepath',\n      });\n    }\n\n    return res.sendFile(absolutePath, (error) => {\n      if (error) {\n        return res.status(404).json({\n          success: false,\n          result: null,\n          message: 'we could not find : ' + file,\n        });\n      }\n    });\n  } catch (error) {\n    return res.status(503).json({\n      success: false,\n      result: null,\n      message: error.message,\n      error: error,\n    });\n  }\n});\n\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 51,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/corePublicRouter.js",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "router\n  .route('/setting/upload/:settingKey?')\n  .patch(\n    singleStorageUpload({ entity: 'setting', fieldName: 'settingValue', fileType: 'image' }),",
+              "kind": "recovered_source_context",
+              "line": 45,
+              "symbol": "",
+              "end_line": 48,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+              "focus_line": 48,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const fileFilter = require('./utils/LocalfileFilter');\n\nconst singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};\n\nmodule.exports = singleStorageUpload;\n",
+              "kind": "recovered_source_context",
+              "line": 5,
+              "symbol": "",
+              "end_line": 59,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 5,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const singleStorageUpload = ({\n  entity,\n  fileType = 'default',\n  uploadFieldName = 'file',\n  fieldName = 'file',\n}) => {\n  var diskStorage = multer.diskStorage({\n    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },\n  });\n\n  let filterType = fileFilter(fileType);\n\n  const multerStorage = multer({ storage: diskStorage, fileFilter: filterType }).single('file');\n  return multerStorage;\n};",
+              "kind": "recovered_source_context",
+              "line": 7,
+              "symbol": "",
+              "end_line": 56,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 13,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const fileFilter =\n  (type = 'default') =>\n  (req, file, cb) => {\n    // array containing all the possible file types\n    const _fileType = [\n      'image/jpeg',\n      'image/png',\n      'image/gif',\n      'image/webp',\n      'image/svg+xml',\n      'application/msword',\n      'text/plain',\n      'text/csv',\n      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',\n      'application/vnd.ms-excel',\n      'application/pdf',\n      'application/zip',\n      'application/vnd.rar',\n      'video/mp4',\n      'video/x-msvideo',\n      'audio/mpeg',\n      'video/webm',\n    ];\n\n    if (type === 'default') {\n      return cb(null, true);\n    } else {\n      let _flag = _fileType.includes(file.mimetype);\n\n      if (type === 'image') {\n        if (!file.mimetype.startsWith('image/')) {\n          _flag = false;\n        }\n      } else if (type === 'pdf') {\n        if (!file.mimetype.startsWith('application/pdf')) {\n          _flag = false;\n        }\n      } else if (type === 'video') {\n        if (!file.mimetype.startsWith('video/')) {\n          _flag = false;\n        }\n      } else if (type === 'audio') {\n        if (!file.mimetype.startsWith('audio/')) {\n          _flag = false;\n        }\n      } else if (type === 'text') {\n        if (\n          !file.mimetype.startsWith('text/') &&\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith('application/msword') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'excel') {\n        if (\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'compressed') {\n        if (\n          !file.mimetype.startsWith('application/zip') &&\n          !file.mimetype.startsWith('application/x-zip-compressed') &&\n          !file.mimetype.startsWith('application/vnd.rar')\n        ) {\n          _flag = false;\n        }\n      }\n\n      if (_flag) {\n        return cb(null, true);\n      } else {\n        return cb(new Error(`${file.mimetype} File type not supported!`));\n      }\n    }\n  };",
+              "kind": "prefetch_function_source",
+              "line": 1,
+              "symbol": "fileFilter",
+              "end_line": 82,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/utils/LocalfileFilter.js",
+              "focus_line": 26,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "const fileFilter =\n  (type = 'default') =>\n  (req, file, cb) => {\n    // array containing all the possible file types\n    const _fileType = [\n      'image/jpeg',\n      'image/png',\n      'image/gif',\n      'image/webp',\n      'image/svg+xml',\n      'application/msword',\n      'text/plain',\n      'text/csv',\n      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',\n      'application/vnd.ms-excel',\n      'application/pdf',\n      'application/zip',\n      'application/vnd.rar',\n      'video/mp4',\n      'video/x-msvideo',\n      'audio/mpeg',\n      'video/webm',\n    ];\n\n    if (type === 'default') {\n      return cb(null, true);\n    } else {\n      let _flag = _fileType.includes(file.mimetype);\n\n      if (type === 'image') {\n        if (!file.mimetype.startsWith('image/')) {\n          _flag = false;\n        }\n      } else if (type === 'pdf') {\n        if (!file.mimetype.startsWith('application/pdf')) {\n          _flag = false;\n        }\n      } else if (type === 'video') {\n        if (!file.mimetype.startsWith('video/')) {\n          _flag = false;\n        }\n      } else if (type === 'audio') {\n        if (!file.mimetype.startsWith('audio/')) {\n          _flag = false;\n        }\n      } else if (type === 'text') {\n        if (\n          !file.mimetype.startsWith('text/') &&\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith('application/msword') &&\n          !file.mimetype.startsWith(\n            'application/vnd.openxmlformats-officedocument.wordprocessingml.document'\n          )\n        ) {\n          _flag = false;\n        }\n      } else if (type === 'excel') {\n        if (\n          !file.mimetype.startsWith('application/vnd.ms-excel') &&\n          !file.mimetype.startsWith(",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/utils/LocalfileFilter.js",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    },\n    filename: function (req, file, cb) {\n      try {\n        // fetching the file extension of the uploaded file\n        let fileExtension = path.extname(file.originalname);\n        let uniqueFileID = Math.random().toString(36).slice(2, 7); // generates unique ID of length 5\n\n        let originalname = '';\n        if (req.body.seotitle) {\n          originalname = slugify(req.body.seotitle.toLocaleLowerCase()); // convert any language to English characters\n        } else {\n          originalname = slugify(file.originalname.split('.')[0].toLocaleLowerCase()); // convert any language to English characters\n        }\n\n        let _fileName = `${originalname}-${uniqueFileID}${fileExtension}`;\n\n        const filePath = `public/uploads/${entity}/${_fileName}`;\n        // saving file name and extension in request upload object\n        req.upload = {\n          fileName: _fileName,\n          fieldExt: fileExtension,\n          entity: entity,\n          fieldName: fieldName,\n          fileType: fileType,\n          filePath: filePath,\n        };\n\n        req.body[fieldName] = filePath;\n\n        cb(null, _fileName);\n      } catch (error) {\n        cb(error); // pass the error to the callback\n      }\n    },",
+              "kind": "recovered_source_context",
+              "line": 16,
+              "symbol": "",
+              "end_line": 49,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 24,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    return res.sendFile(absolutePath, (error) => {\n      if (error) {\n        return res.status(404).json({\n          success: false,\n          result: null,\n          message: 'we could not find : ' + file,\n        });\n      }\n    });",
+              "kind": "prefetch_function_source",
+              "line": 31,
+              "symbol": "sendFile",
+              "end_line": 39,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/corePublicRouter.js",
+              "focus_line": 31,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "router\n  .route('/admin/profile/update')\n  .patch(\n    singleStorageUpload({ entity: 'admin', fieldName: 'photo', fileType: 'image' }),",
+              "kind": "recovered_source_context",
+              "line": 21,
+              "symbol": "",
+              "end_line": 24,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+              "focus_line": 24,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    destination: function (req, file, cb) {\n      cb(null, `src/public/uploads/${entity}`);\n    },",
+              "kind": "recovered_source_context",
+              "line": 14,
+              "symbol": "",
+              "end_line": 16,
+              "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+              "focus_line": 14,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "392fa8a63002983b:analyzer",
+      "stage": "analyzer",
+      "finding": {
+        "finding_id": "392fa8a63002983b",
+        "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+        "line_number": 25,
+        "cwe": "CWE-209",
+        "severity": "medium",
+        "title": "CWE-209",
+        "category": "CWE-209",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "/*\r\n  Catch Errors Handler\r\n\r\n  With async/await, you need some way to catch errors\r\n  Instead of using try{} catch(e) {} in each controller, we wrap the function in\r\n  catchErrors(), catch any errors they throw, and pass it along to our express middleware with next()\r\n*/\r\n\r\nexports.catchErrors = (fn) => {\r\n  return function (req, res, next) {\r\n    return fn(req, res, next).catch((error) => {\r\n      if (error.name == 'ValidationError') {\r\n        return res.status(400).json({\r\n          success: false,\r\n          result: null,\r\n          message: 'Required fields are not supplied',\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      } else {\r\n        // Server Error\r\n        return res.status(500).json({\r\n          success: false,\r\n          result: null,\r\n          message: error.message,\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      }\r\n    });\r\n  };\r\n};\r\n\r\n/*\r\n  Not Found Error Handler\r\n\r\n  If we hit a route that is not found, we mark it as 404 and pass it along to the next error handler to display\r\n*/\r\nexports.notFound = (req, res, next) => {\r\n  return res.status(404).json({\r\n    success: false,\r\n    message: \"Api url doesn't exist \",\r\n  });\r\n};\r\n\r\n/*\r\n  Development Error Handler\r\n\r\n  In development we show good error messages so if we hit a syntax error or any other previously un-handled error, we can show good info on what happened\r\n*/\r\nexports.developmentErrors = (error, req, res, next) => {\r\n  error.stack = error.stack || '';\r\n  const errorDetails = {\r\n    message: error.message,\r\n    status: error.status,\r\n    stackHighlighted: error.stack.replace(/[a-z_-\\d]+.js:\\d+:\\d+/gi, '<mark>$&</mark>'),\r\n  };\r\n\r\n  return res.status(500).json({\r\n    success: false,\r\n    message: error.message,\r\n    error: error,\r\n  });\r\n};\r\n\r\n/*\r\n  Production Error Handler\r\n\r\n  No stacktraces are leaked to admin\r\n*/\r\nexports.productionErrors = (error, req, res, next) => {\r\n  return res.status(500).json({\r\n    success: false,\r\n    message: error.message,\r\n    error: error,\r\n  });\r\n};\r\n",
+              "kind": "javascript_module_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 78,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const express = require('express');\n\nconst { catchErrors } = require('@/handlers/errorHandlers');\n\nconst router = express.Router();\n\nconst adminController = require('@/controllers/coreControllers/adminController');\nconst settingController = require('@/controllers/coreControllers/settingController');\n\nconst { singleStorageUpload } = require('@/middlewares/uploadMiddleware');\n\n// //_______________________________ Admin management_______________________________\n\nrouter.route('/admin/read/:id').get(catchErrors(adminController.read));\n\nrouter.route('/admin/password-update/:id').patch(catchErrors(adminController.updatePassword));\n\n//_______________________________ Admin Profile _______________________________\n\nrouter.route('/admin/profile/password').patch(catchErrors(adminController.updateProfilePassword));\nrouter\n  .route('/admin/profile/update')\n  .patch(\n    singleStorageUpload({ entity: 'admin', fieldName: 'photo', fileType: 'image' }),\n    catchErrors(adminController.updateProfile)\n  );\n\n// //____________________________________________ API for Global Setting _________________\n\nrouter.route('/setting/create').post(catchErrors(settingController.create));\nrouter.route('/setting/read/:id').get(catchErrors(settingController.read));\nrouter.route('/setting/update/:id').patch(catchErrors(settingController.update));\n//router.route('/setting/delete/:id).delete(catchErrors(settingController.delete));\nrouter.route('/setting/search').get(catchErrors(settingController.search));\nrouter.route('/setting/list').get(catchErrors(settingController.list));\nrouter.route('/setting/listAll').get(catchErrors(settingController.listAll));\nrouter.route('/setting/filter').get(catchErrors(settingController.filter));\nrouter\n  .route('/setting/readBySettingKey/:settingKey')\n  .get(catchErrors(settingController.readBySettingKey));\nrouter.route('/setting/listBySettingKey').get(catchErrors(settingController.listBySettingKey));\nrouter\n  .route('/setting/updateBySettingKey/:settingKey?')\n  .patch(catchErrors(settingController.updateBySettingKey));\nrouter\n  .route('/setting/upload/:settingKey?')\n  .patch(\n    singleStorageUpload({ entity: 'setting', fieldName: 'settingValue', fileType: 'image' }),\n    catchErrors(settingController.updateBySettingKey)\n  );\nrouter.route('/setting/updateManySetting').patch(catchErrors(settingController.updateManySetting));\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 53,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+              "focus_line": 3,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const Joi = require('joi');\n\nconst mongoose = require('mongoose');\n\nconst checkAndCorrectURL = require('./checkAndCorrectURL');\nconst sendMail = require('./sendMail');\nconst shortid = require('shortid');\nconst { loadSettings } = require('@/middlewares/settings');\n\nconst { useAppSettings } = require('@/settings');\n\nconst forgetPassword = async (req, res, { userModel }) => {\n  const UserPassword = mongoose.model(userModel + 'Password');\n  const User = mongoose.model(userModel);\n  const { email } = req.body;\n\n  // validate\n  const objectSchema = Joi.object({\n    email: Joi.string()\n      .email({ tlds: { allow: true } })\n      .required(),\n  });\n\n  const { error, value } = objectSchema.validate({ email });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid email.',\n      errorMessage: error.message,\n    });\n  }\n\n  const user = await User.findOne({ email: email, removed: false });\n  const databasePassword = await UserPassword.findOne({ user: user._id, removed: false });\n\n  // console.log(user);\n  if (!user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const resetToken = shortid.generate();\n  await UserPassword.findOneAndUpdate(\n    { user: user._id },\n    { resetToken },\n    {\n      new: true,\n    }\n  ).exec();\n\n  const settings = useAppSettings();\n  const idurar_app_email = settings['idurar_app_email'];\n  const idurar_base_url = settings['idurar_base_url'];\n\n  const url = checkAndCorrectURL(idurar_base_url);\n\n  const link = url + '/resetpassword/' + user._id + '/' + resetToken;\n\n  await sendMail({\n    email,\n    name: user.name,\n    link,\n    subject: 'Reset your password | idurar',\n    idurar_app_email,\n    type: 'passwordVerfication',\n  });\n\n  return res.status(200).json({\n    success: true,\n    result: null,\n    message: 'Check your email inbox , to reset your password',\n  });\n};\n\nmodule.exports = forgetPassword;\n",
+              "kind": "requested_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 80,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js",
+              "focus_line": 1,
+              "applicability": "source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const jwt = require('jsonwebtoken');\nconst bcrypt = require('bcryptjs');\nconst Joi = require('joi');\nconst mongoose = require('mongoose');\n\nconst shortid = require('shortid');\n\nconst resetPassword = async (req, res, { userModel }) => {\n  const UserPassword = mongoose.model(userModel + 'Password');\n  const User = mongoose.model(userModel);\n  const { password, userId, resetToken } = req.body;\n\n  const databasePassword = await UserPassword.findOne({ user: userId, removed: false });\n  const user = await User.findOne({ _id: userId, removed: false }).exec();\n\n  if (!user.enabled)\n    return res.status(409).json({\n      success: false,\n      result: null,\n      message: 'Your account is disabled, contact your account adminstrator',\n    });\n\n  if (!databasePassword || !user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const isMatch = resetToken === databasePassword.resetToken;\n  if (!isMatch || databasePassword.resetToken === undefined || databasePassword.resetToken === null)\n    return res.status(403).json({\n      success: false,\n      result: null,\n      message: 'Invalid reset token',\n    });\n\n  // validate\n  const objectSchema = Joi.object({\n    password: Joi.string().required(),\n    userId: Joi.string().required(),\n    resetToken: Joi.string().required(),\n  });\n\n  const { error, value } = objectSchema.validate({ password, userId, resetToken });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid reset password object',\n      errorMessage: error.message,\n    });\n  }\n\n  const salt = shortid.generate();\n  const hashedPassword = bcrypt.hashSync(salt + password);\n  const emailToken = shortid.generate();\n\n  const token = jwt.sign(",
+              "kind": "requested_source_page",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const authUser = async (req, res, { user, databasePassword, password, UserPasswordModel }) => {\n  const isMatch = await bcrypt.compare(databasePassword.salt + password, databasePassword.password);\n\n  if (!isMatch)\n    return res.status(403).json({\n      success: false,\n      result: null,\n      message: 'Invalid credentials.',\n    });\n\n  if (isMatch === true) {\n    const token = jwt.sign(\n      {\n        id: user._id,\n      },\n      process.env.JWT_SECRET,\n      { expiresIn: req.body.remember ? 365 * 24 + 'h' : '24h' }\n    );\n\n    await UserPasswordModel.findOneAndUpdate(\n      { user: user._id },\n      { $push: { loggedSessions: token } },\n      {\n        new: true,\n      }\n    ).exec();\n\n    // .cookie(`token_${user.cloud}`, token, {\n    //     maxAge: req.body.remember ? 365 * 24 * 60 * 60 * 1000 : null,\n    //     sameSite: 'None',\n    //     httpOnly: true,\n    //     secure: true,\n    //     domain: req.hostname,\n    //     path: '/',\n    //     Partitioned: true,\n    //   })\n    res.status(200).json({\n      success: true,\n      result: {\n        _id: user._id,\n        name: user.name,\n        surname: user.surname,\n        role: user.role,\n        email: user.email,\n        photo: user.photo,\n        token: token,\n        maxAge: req.body.remember ? 365 : null,\n      },\n      message: 'Successfully login user',\n    });\n  } else {\n    return res.status(403).json({\n      success: false,\n      result: null,\n      message: 'Invalid credentials.',\n    });\n  }\n};\n\nmodule.exports = authUser;",
+              "kind": "requested_source_page",
+              "line": 4,
+              "symbol": "",
+              "end_line": 63,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/authUser.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const express = require('express');\n\nconst cors = require('cors');\nconst compression = require('compression');\n\nconst cookieParser = require('cookie-parser');\n\nconst coreAuthRouter = require('./routes/coreRoutes/coreAuth');\nconst coreApiRouter = require('./routes/coreRoutes/coreApi');\nconst coreDownloadRouter = require('./routes/coreRoutes/coreDownloadRouter');\nconst corePublicRouter = require('./routes/coreRoutes/corePublicRouter');\nconst adminAuth = require('./controllers/coreControllers/adminAuth');\n\nconst errorHandlers = require('./handlers/errorHandlers');\nconst erpApiRouter = require('./routes/appRoutes/appApi');\n\nconst fileUpload = require('express-fileupload');\n// create our Express app\nconst app = express();\n\napp.use(\n  cors({\n    origin: true,\n    credentials: true,\n  })\n);\n\napp.use(cookieParser());\napp.use(express.json());\napp.use(express.urlencoded({ extended: true }));\n\napp.use(compression());\n\n// // default options\n// app.use(fileUpload());\n\n// Here our API Routes\n\napp.use('/api', coreAuthRouter);\napp.use('/api', adminAuth.isValidAuthToken, coreApiRouter);\napp.use('/api', adminAuth.isValidAuthToken, erpApiRouter);\napp.use('/download', coreDownloadRouter);\napp.use('/public', corePublicRouter);\n\n// If that above routes didnt work, we 404 them and forward to error handler\napp.use(errorHandlers.notFound);\n\n// production error handler\napp.use(errorHandlers.productionErrors);\n\n// done! we export it so we can start the site in start.js\nmodule.exports = app;\n",
+              "kind": "javascript_caller_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 53,
+              "file_path": "idurar-erp-crm-master/backend/src/app.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const express = require('express');\nconst { catchErrors } = require('@/handlers/errorHandlers');\nconst router = express.Router();\n\nconst appControllers = require('@/controllers/appControllers');\nconst { routesList } = require('@/models/utils');\n\nconst routerApp = (entity, controller) => {\n  router.route(`/${entity}/create`).post(catchErrors(controller['create']));\n  router.route(`/${entity}/read/:id`).get(catchErrors(controller['read']));\n  router.route(`/${entity}/update/:id`).patch(catchErrors(controller['update']));\n  router.route(`/${entity}/delete/:id`).delete(catchErrors(controller['delete']));\n  router.route(`/${entity}/search`).get(catchErrors(controller['search']));\n  router.route(`/${entity}/list`).get(catchErrors(controller['list']));\n  router.route(`/${entity}/listAll`).get(catchErrors(controller['listAll']));\n  router.route(`/${entity}/filter`).get(catchErrors(controller['filter']));\n  router.route(`/${entity}/summary`).get(catchErrors(controller['summary']));\n\n  if (entity === 'invoice' || entity === 'quote' || entity === 'payment') {\n    router.route(`/${entity}/mail`).post(catchErrors(controller['mail']));\n  }\n\n  if (entity === 'quote') {\n    router.route(`/${entity}/convert/:id`).get(catchErrors(controller['convert']));\n  }\n};\n\nroutesList.forEach(({ entity, controllerName }) => {\n  const controller = appControllers[controllerName];\n  routerApp(entity, controller);\n});\n\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 34,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js",
+              "focus_line": 2,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const express = require('express');\nconst router = express.Router();\n\nconst path = require('path');\nconst { isPathInside } = require('../../utils/is-path-inside');\n\nrouter.route('/:subPath/:directory/:file').get(function (req, res) {\n  try {\n    const { subPath, directory, file } = req.params;\n\n    // Decode each parameter separately\n    const decodedSubPath = decodeURIComponent(subPath);\n    const decodedDirectory = decodeURIComponent(directory);\n    const decodedFile = decodeURIComponent(file);\n\n    // Define the trusted root directory\n    const rootDir = path.join(__dirname, '../../public');\n\n    // Safely join the decoded path segments\n    const relativePath = path.join(decodedSubPath, decodedDirectory, decodedFile);\n    const absolutePath = path.join(rootDir, relativePath);\n\n    // Check if the resulting path stays inside rootDir\n    if (!isPathInside(absolutePath, rootDir)) {\n      return res.status(400).json({\n        success: false,\n        error: 'Invalid filepath',\n      });\n    }\n\n    return res.sendFile(absolutePath, (error) => {\n      if (error) {\n        return res.status(404).json({\n          success: false,\n          result: null,\n          message: 'we could not find : ' + file,\n        });\n      }\n    });\n  } catch (error) {\n    return res.status(503).json({\n      success: false,\n      result: null,\n      message: error.message,\n      error: error,\n    });\n  }\n});\n\nmodule.exports = router;\n",
+              "kind": "requested_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 51,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/corePublicRouter.js",
+              "focus_line": 1,
+              "applicability": "source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const authUser = require('./authUser');\n\nconst login = async (req, res, { userModel }) => {\n  const UserPasswordModel = mongoose.model(userModel + 'Password');\n  const UserModel = mongoose.model(userModel);\n  const { email, password } = req.body;\n\n  // validate\n  const objectSchema = Joi.object({\n    email: Joi.string()\n      .email({ tlds: { allow: true } })\n      .required(),\n    password: Joi.string().required(),\n  });\n\n  const { error, value } = objectSchema.validate({ email, password });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid/Missing credentials.',\n      errorMessage: error.message,\n    });\n  }\n\n  const user = await UserModel.findOne({ email: email, removed: false });\n\n  // console.log(user);\n  if (!user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const databasePassword = await UserPasswordModel.findOne({ user: user._id, removed: false });\n\n  if (!user.enabled)\n    return res.status(409).json({\n      success: false,\n      result: null,\n      message: 'Your account is disabled, contact your account adminstrator',\n    });\n\n  //  authUser if your has correct password\n  authUser(req, res, {\n    user,\n    databasePassword,\n    password,\n    UserPasswordModel,\n  });\n};\n\nmodule.exports = login;\n",
+              "kind": "requested_source_page",
+              "line": 5,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/login.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const isValidAuthToken = require('./isValidAuthToken');\nconst login = require('./login');\nconst logout = require('./logout');\nconst forgetPassword = require('./forgetPassword');\nconst resetPassword = require('./resetPassword');\n\nconst createAuthMiddleware = (userModel) => {\n  let authMethods = {};\n\n  authMethods.isValidAuthToken = (req, res, next) =>\n    isValidAuthToken(req, res, next, {\n      userModel,\n    });\n\n  authMethods.login = (req, res) =>\n    login(req, res, {\n      userModel,\n    });\n\n  authMethods.forgetPassword = (req, res) =>\n    forgetPassword(req, res, {\n      userModel,\n    });\n\n  authMethods.resetPassword = (req, res) =>\n    resetPassword(req, res, {\n      userModel,\n    });\n\n  authMethods.logout = (req, res) =>\n    logout(req, res, {\n      userModel,\n    });\n  return authMethods;\n};\n\nmodule.exports = createAuthMiddleware;\n",
+              "kind": "javascript_module_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 38,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/index.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const downloadPdf = require('@/handlers/downloadHandler/downloadPdf');\nconst express = require('express');\n\nconst router = express.Router();\n\nrouter.route('/:directory/:file').get(function (req, res) {\n  try {\n    const { directory, file } = req.params;\n    const id = file.slice(directory.length + 1).slice(0, -4); // extract id from file name\n    downloadPdf(req, res, { directory, id });\n  } catch (error) {\n    return res.status(503).json({\n      success: false,\n      result: null,\n      message: error.message,\n      error: error,\n    });\n  }\n});\n\nmodule.exports = router;\n",
+              "kind": "requested_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 22,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreDownloadRouter.js",
+              "focus_line": 1,
+              "applicability": "source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const express = require('express');\n\nconst router = express.Router();\n\nconst { catchErrors } = require('@/handlers/errorHandlers');\nconst adminAuth = require('@/controllers/coreControllers/adminAuth');\n\nrouter.route('/login').post(catchErrors(adminAuth.login));\n\nrouter.route('/forgetpassword').post(catchErrors(adminAuth.forgetPassword));\nrouter.route('/resetpassword').post(catchErrors(adminAuth.resetPassword));\n\nrouter.route('/logout').post(adminAuth.isValidAuthToken, catchErrors(adminAuth.logout));\n\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 16,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreAuth.js",
+              "focus_line": 5,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const createAuthMiddleware = require('@/controllers/middlewaresControllers/createAuthMiddleware');\nmodule.exports = createAuthMiddleware('Admin');\n",
+              "kind": "javascript_caller_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 3,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/coreControllers/adminAuth/index.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "/*\n  Catch Errors Handler\n\n  With async/await, you need some way to catch errors\n  Instead of using try{} catch(e) {} in each controller, we wrap the function in\n  catchErrors(), catch any errors they throw, and pass it along to our express middleware with next()\n*/\n\nexports.catchErrors = (fn) => {\n  return function (req, res, next) {\n    return fn(req, res, next).catch((error) => {\n      if (error.name == 'ValidationError') {\n        return res.status(400).json({\n          success: false,\n          result: null,\n          message: 'Required fields are not supplied',\n          controller: fn.name,\n          error: error,\n        });\n      } else {\n        // Server Error\n        return res.status(500).json({\n          success: false,\n          result: null,\n          message: error.message,\n          controller: fn.name,\n          error: error,\n        });\n      }\n    });\n  };\n};\n\n/*\n  Not Found Error Handler\n\n  If we hit a route that is not found, we mark it as 404 and pass it along to the next error handler to display\n*/\nexports.notFound = (req, res, next) => {\n  return res.status(404).json({\n    success: false,\n    message: \"Api url doesn't exist \",\n  });\n};\n\n/*\n  Development Error Handler\n\n  In development we show good error messages so if we hit a syntax error or any other previously un-handled error, we can show good info on what happened\n*/\nexports.developmentErrors = (error, req, res, next) => {\n  error.stack = error.stack || '';\n  const errorDetails = {\n    message: error.message,\n    status: error.status,\n    stackHighlighted: error.stack.replace(/[a-z_-\\d]+.js:\\d+:\\d+/gi, '<mark>$&</mark>'),\n  };\n\n  return res.status(500).json({\n    success: false,\n    message: error.message,\n    error: error,\n  });\n};\n\n/*\n  Production Error Handler\n\n  No stacktraces are leaked to admin\n*/\nexports.productionErrors = (error, req, res, next) => {\n  return res.status(500).json({\n    success: false,\n    message: error.message,\n    error: error,\n  });\n};\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 78,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "focus_line": 25
+            },
+            {
+              "code": "/*\r\n  Catch Errors Handler\r\n\r\n  With async/await, you need some way to catch errors\r\n  Instead of using try{} catch(e) {} in each controller, we wrap the function in\r\n  catchErrors(), catch any errors they throw, and pass it along to our express middleware with next()\r\n*/\r\n\r\nexports.catchErrors = (fn) => {\r\n  return function (req, res, next) {\r\n    return fn(req, res, next).catch((error) => {\r\n      if (error.name == 'ValidationError') {\r\n        return res.status(400).json({\r\n          success: false,\r\n          result: null,\r\n          message: 'Required fields are not supplied',\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      } else {\r\n        // Server Error\r\n        return res.status(500).json({\r\n          success: false,\r\n          result: null,\r\n          message: error.message,\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      }\r\n    });\r\n  };\r\n};\r\n\r\n/*\r\n  Not Found Error Handler\r\n\r\n  If we hit a route that is not found, we mark it as 404 and pass it along to the next error handler to display\r\n*/\r\nexports.notFound = (req, res, next) => {\r\n  return res.status(404).json({\r\n    success: false,\r\n    message: \"Api url doesn't exist \",\r\n  });\r\n};\r\n\r\n/*\r\n  Development Error Handler\r\n\r\n  In development we show good error messages so if we hit a syntax error or any other previously un-handled error, we can show good info on what happened\r\n*/\r",
+              "kind": "requested_source_page",
+              "line": 1,
+              "symbol": "",
+              "end_line": 50,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "    return fn(req, res, next).catch((error) => {\n      if (error.name == 'ValidationError') {\n        return res.status(400).json({\n          success: false,\n          result: null,\n          message: 'Required fields are not supplied',\n          controller: fn.name,\n          error: error,\n        });\n      } else {\n        // Server Error\n        return res.status(500).json({\n          success: false,\n          result: null,\n          message: error.message,\n          controller: fn.name,\n          error: error,\n        });\n      }\n    });",
+              "kind": "recovered_source_context",
+              "line": 11,
+              "symbol": "",
+              "end_line": 30,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "focus_line": 25,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const login = async (req, res, { userModel }) => {\n  const UserPasswordModel = mongoose.model(userModel + 'Password');\n  const UserModel = mongoose.model(userModel);\n  const { email, password } = req.body;\n\n  // validate\n  const objectSchema = Joi.object({\n    email: Joi.string()\n      .email({ tlds: { allow: true } })\n      .required(),\n    password: Joi.string().required(),\n  });\n\n  const { error, value } = objectSchema.validate({ email, password });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid/Missing credentials.',\n      errorMessage: error.message,\n    });\n  }\n\n  const user = await UserModel.findOne({ email: email, removed: false });\n\n  // console.log(user);\n  if (!user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const databasePassword = await UserPasswordModel.findOne({ user: user._id, removed: false });\n\n  if (!user.enabled)\n    return res.status(409).json({\n      success: false,\n      result: null,\n      message: 'Your account is disabled, contact your account adminstrator',\n    });\n\n  //  authUser if your has correct password\n  authUser(req, res, {\n    user,\n    databasePassword,\n    password,\n    UserPasswordModel,\n  });\n};",
+              "kind": "javascript_module_source",
+              "line": 7,
+              "symbol": "",
+              "end_line": 57,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/login.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const routerApp = (entity, controller) => {\n  router.route(`/${entity}/create`).post(catchErrors(controller['create']));\n  router.route(`/${entity}/read/:id`).get(catchErrors(controller['read']));\n  router.route(`/${entity}/update/:id`).patch(catchErrors(controller['update']));\n  router.route(`/${entity}/delete/:id`).delete(catchErrors(controller['delete']));\n  router.route(`/${entity}/search`).get(catchErrors(controller['search']));\n  router.route(`/${entity}/list`).get(catchErrors(controller['list']));\n  router.route(`/${entity}/listAll`).get(catchErrors(controller['listAll']));\n  router.route(`/${entity}/filter`).get(catchErrors(controller['filter']));\n  router.route(`/${entity}/summary`).get(catchErrors(controller['summary']));\n\n  if (entity === 'invoice' || entity === 'quote' || entity === 'payment') {\n    router.route(`/${entity}/mail`).post(catchErrors(controller['mail']));\n  }\n\n  if (entity === 'quote') {\n    router.route(`/${entity}/convert/:id`).get(catchErrors(controller['convert']));\n  }\n};",
+              "kind": "prefetch_function_source",
+              "line": 8,
+              "symbol": "routerApp",
+              "end_line": 26,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js",
+              "focus_line": 9,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "    {\n      id: userId,\n    },\n    process.env.JWT_SECRET,\n    { expiresIn: '24h' }\n  );\n\n  await UserPassword.findOneAndUpdate(\n    { user: userId },\n    {\n      $push: { loggedSessions: token },\n      password: hashedPassword,\n      salt: salt,\n      emailToken: emailToken,\n      resetToken: shortid.generate(),\n      emailVerified: true,\n    },\n    {\n      new: true,\n    }\n  ).exec();\n\n  if (\n    resetToken === databasePassword.resetToken &&\n    databasePassword.resetToken !== undefined &&\n    databasePassword.resetToken !== null\n  )\n    //  .cookie(`token_${user.cloud}`, token, {\n    //       maxAge: 24 * 60 * 60 * 1000,\n    //       sameSite: 'None',\n    //       httpOnly: true,\n    //       secure: true,\n    //       domain: req.hostname,\n    //       path: '/',\n    //       Partitioned: true,\n    //     })\n    return res.status(200).json({\n      success: true,\n      result: {\n        _id: user._id,\n        name: user.name,",
+              "kind": "requested_source_page",
+              "line": 61,
+              "symbol": "",
+              "end_line": 101,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "392fa8a63002983b:confirmer",
+      "stage": "confirmer",
+      "finding": {
+        "finding_id": "392fa8a63002983b",
+        "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+        "line_number": 25,
+        "cwe": "CWE-209",
+        "severity": "medium",
+        "title": "CWE-209",
+        "category": "CWE-209",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "/*\r\n  Catch Errors Handler\r\n\r\n  With async/await, you need some way to catch errors\r\n  Instead of using try{} catch(e) {} in each controller, we wrap the function in\r\n  catchErrors(), catch any errors they throw, and pass it along to our express middleware with next()\r\n*/\r\n\r\nexports.catchErrors = (fn) => {\r\n  return function (req, res, next) {\r\n    return fn(req, res, next).catch((error) => {\r\n      if (error.name == 'ValidationError') {\r\n        return res.status(400).json({\r\n          success: false,\r\n          result: null,\r\n          message: 'Required fields are not supplied',\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      } else {\r\n        // Server Error\r\n        return res.status(500).json({\r\n          success: false,\r\n          result: null,\r\n          message: error.message,\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      }\r\n    });\r\n  };\r\n};\r\n\r\n/*\r\n  Not Found Error Handler\r\n\r\n  If we hit a route that is not found, we mark it as 404 and pass it along to the next error handler to display\r\n*/\r\nexports.notFound = (req, res, next) => {\r\n  return res.status(404).json({\r\n    success: false,\r\n    message: \"Api url doesn't exist \",\r\n  });\r\n};\r\n\r\n/*\r\n  Development Error Handler\r\n\r\n  In development we show good error messages so if we hit a syntax error or any other previously un-handled error, we can show good info on what happened\r\n*/\r\nexports.developmentErrors = (error, req, res, next) => {\r\n  error.stack = error.stack || '';\r\n  const errorDetails = {\r\n    message: error.message,\r\n    status: error.status,\r\n    stackHighlighted: error.stack.replace(/[a-z_-\\d]+.js:\\d+:\\d+/gi, '<mark>$&</mark>'),\r\n  };\r\n\r\n  return res.status(500).json({\r\n    success: false,\r\n    message: error.message,\r\n    error: error,\r\n  });\r\n};\r\n\r\n/*\r\n  Production Error Handler\r\n\r\n  No stacktraces are leaked to admin\r\n*/\r\nexports.productionErrors = (error, req, res, next) => {\r\n  return res.status(500).json({\r\n    success: false,\r\n    message: error.message,\r\n    error: error,\r\n  });\r\n};\r\n",
+              "kind": "javascript_module_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 78,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const express = require('express');\n\nconst { catchErrors } = require('@/handlers/errorHandlers');\n\nconst router = express.Router();\n\nconst adminController = require('@/controllers/coreControllers/adminController');\nconst settingController = require('@/controllers/coreControllers/settingController');\n\nconst { singleStorageUpload } = require('@/middlewares/uploadMiddleware');\n\n// //_______________________________ Admin management_______________________________\n\nrouter.route('/admin/read/:id').get(catchErrors(adminController.read));\n\nrouter.route('/admin/password-update/:id').patch(catchErrors(adminController.updatePassword));\n\n//_______________________________ Admin Profile _______________________________\n\nrouter.route('/admin/profile/password').patch(catchErrors(adminController.updateProfilePassword));\nrouter\n  .route('/admin/profile/update')\n  .patch(\n    singleStorageUpload({ entity: 'admin', fieldName: 'photo', fileType: 'image' }),\n    catchErrors(adminController.updateProfile)\n  );\n\n// //____________________________________________ API for Global Setting _________________\n\nrouter.route('/setting/create').post(catchErrors(settingController.create));\nrouter.route('/setting/read/:id').get(catchErrors(settingController.read));\nrouter.route('/setting/update/:id').patch(catchErrors(settingController.update));\n//router.route('/setting/delete/:id).delete(catchErrors(settingController.delete));\nrouter.route('/setting/search').get(catchErrors(settingController.search));\nrouter.route('/setting/list').get(catchErrors(settingController.list));\nrouter.route('/setting/listAll').get(catchErrors(settingController.listAll));\nrouter.route('/setting/filter').get(catchErrors(settingController.filter));\nrouter\n  .route('/setting/readBySettingKey/:settingKey')\n  .get(catchErrors(settingController.readBySettingKey));\nrouter.route('/setting/listBySettingKey').get(catchErrors(settingController.listBySettingKey));\nrouter\n  .route('/setting/updateBySettingKey/:settingKey?')\n  .patch(catchErrors(settingController.updateBySettingKey));\nrouter\n  .route('/setting/upload/:settingKey?')\n  .patch(\n    singleStorageUpload({ entity: 'setting', fieldName: 'settingValue', fileType: 'image' }),\n    catchErrors(settingController.updateBySettingKey)\n  );\nrouter.route('/setting/updateManySetting').patch(catchErrors(settingController.updateManySetting));\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 53,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+              "focus_line": 3,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const Joi = require('joi');\n\nconst mongoose = require('mongoose');\n\nconst checkAndCorrectURL = require('./checkAndCorrectURL');\nconst sendMail = require('./sendMail');\nconst shortid = require('shortid');\nconst { loadSettings } = require('@/middlewares/settings');\n\nconst { useAppSettings } = require('@/settings');\n\nconst forgetPassword = async (req, res, { userModel }) => {\n  const UserPassword = mongoose.model(userModel + 'Password');\n  const User = mongoose.model(userModel);\n  const { email } = req.body;\n\n  // validate\n  const objectSchema = Joi.object({\n    email: Joi.string()\n      .email({ tlds: { allow: true } })\n      .required(),\n  });\n\n  const { error, value } = objectSchema.validate({ email });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid email.',\n      errorMessage: error.message,\n    });\n  }\n\n  const user = await User.findOne({ email: email, removed: false });\n  const databasePassword = await UserPassword.findOne({ user: user._id, removed: false });\n\n  // console.log(user);\n  if (!user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const resetToken = shortid.generate();\n  await UserPassword.findOneAndUpdate(\n    { user: user._id },\n    { resetToken },\n    {\n      new: true,\n    }\n  ).exec();\n\n  const settings = useAppSettings();\n  const idurar_app_email = settings['idurar_app_email'];\n  const idurar_base_url = settings['idurar_base_url'];\n\n  const url = checkAndCorrectURL(idurar_base_url);\n\n  const link = url + '/resetpassword/' + user._id + '/' + resetToken;\n\n  await sendMail({\n    email,\n    name: user.name,\n    link,\n    subject: 'Reset your password | idurar',\n    idurar_app_email,\n    type: 'passwordVerfication',\n  });\n\n  return res.status(200).json({\n    success: true,\n    result: null,\n    message: 'Check your email inbox , to reset your password',\n  });\n};\n\nmodule.exports = forgetPassword;\n",
+              "kind": "requested_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 80,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js",
+              "focus_line": 1,
+              "applicability": "source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const jwt = require('jsonwebtoken');\nconst bcrypt = require('bcryptjs');\nconst Joi = require('joi');\nconst mongoose = require('mongoose');\n\nconst shortid = require('shortid');\n\nconst resetPassword = async (req, res, { userModel }) => {\n  const UserPassword = mongoose.model(userModel + 'Password');\n  const User = mongoose.model(userModel);\n  const { password, userId, resetToken } = req.body;\n\n  const databasePassword = await UserPassword.findOne({ user: userId, removed: false });\n  const user = await User.findOne({ _id: userId, removed: false }).exec();\n\n  if (!user.enabled)\n    return res.status(409).json({\n      success: false,\n      result: null,\n      message: 'Your account is disabled, contact your account adminstrator',\n    });\n\n  if (!databasePassword || !user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const isMatch = resetToken === databasePassword.resetToken;\n  if (!isMatch || databasePassword.resetToken === undefined || databasePassword.resetToken === null)\n    return res.status(403).json({\n      success: false,\n      result: null,\n      message: 'Invalid reset token',\n    });\n\n  // validate\n  const objectSchema = Joi.object({\n    password: Joi.string().required(),\n    userId: Joi.string().required(),\n    resetToken: Joi.string().required(),\n  });\n\n  const { error, value } = objectSchema.validate({ password, userId, resetToken });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid reset password object',\n      errorMessage: error.message,\n    });\n  }\n\n  const salt = shortid.generate();\n  const hashedPassword = bcrypt.hashSync(salt + password);\n  const emailToken = shortid.generate();\n\n  const token = jwt.sign(",
+              "kind": "requested_source_page",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const authUser = async (req, res, { user, databasePassword, password, UserPasswordModel }) => {\n  const isMatch = await bcrypt.compare(databasePassword.salt + password, databasePassword.password);\n\n  if (!isMatch)\n    return res.status(403).json({\n      success: false,\n      result: null,\n      message: 'Invalid credentials.',\n    });\n\n  if (isMatch === true) {\n    const token = jwt.sign(\n      {\n        id: user._id,\n      },\n      process.env.JWT_SECRET,\n      { expiresIn: req.body.remember ? 365 * 24 + 'h' : '24h' }\n    );\n\n    await UserPasswordModel.findOneAndUpdate(\n      { user: user._id },\n      { $push: { loggedSessions: token } },\n      {\n        new: true,\n      }\n    ).exec();\n\n    // .cookie(`token_${user.cloud}`, token, {\n    //     maxAge: req.body.remember ? 365 * 24 * 60 * 60 * 1000 : null,\n    //     sameSite: 'None',\n    //     httpOnly: true,\n    //     secure: true,\n    //     domain: req.hostname,\n    //     path: '/',\n    //     Partitioned: true,\n    //   })\n    res.status(200).json({\n      success: true,\n      result: {\n        _id: user._id,\n        name: user.name,\n        surname: user.surname,\n        role: user.role,\n        email: user.email,\n        photo: user.photo,\n        token: token,\n        maxAge: req.body.remember ? 365 : null,\n      },\n      message: 'Successfully login user',\n    });\n  } else {\n    return res.status(403).json({\n      success: false,\n      result: null,\n      message: 'Invalid credentials.',\n    });\n  }\n};\n\nmodule.exports = authUser;",
+              "kind": "requested_source_page",
+              "line": 4,
+              "symbol": "",
+              "end_line": 63,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/authUser.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const express = require('express');\n\nconst cors = require('cors');\nconst compression = require('compression');\n\nconst cookieParser = require('cookie-parser');\n\nconst coreAuthRouter = require('./routes/coreRoutes/coreAuth');\nconst coreApiRouter = require('./routes/coreRoutes/coreApi');\nconst coreDownloadRouter = require('./routes/coreRoutes/coreDownloadRouter');\nconst corePublicRouter = require('./routes/coreRoutes/corePublicRouter');\nconst adminAuth = require('./controllers/coreControllers/adminAuth');\n\nconst errorHandlers = require('./handlers/errorHandlers');\nconst erpApiRouter = require('./routes/appRoutes/appApi');\n\nconst fileUpload = require('express-fileupload');\n// create our Express app\nconst app = express();\n\napp.use(\n  cors({\n    origin: true,\n    credentials: true,\n  })\n);\n\napp.use(cookieParser());\napp.use(express.json());\napp.use(express.urlencoded({ extended: true }));\n\napp.use(compression());\n\n// // default options\n// app.use(fileUpload());\n\n// Here our API Routes\n\napp.use('/api', coreAuthRouter);\napp.use('/api', adminAuth.isValidAuthToken, coreApiRouter);\napp.use('/api', adminAuth.isValidAuthToken, erpApiRouter);\napp.use('/download', coreDownloadRouter);\napp.use('/public', corePublicRouter);\n\n// If that above routes didnt work, we 404 them and forward to error handler\napp.use(errorHandlers.notFound);\n\n// production error handler\napp.use(errorHandlers.productionErrors);\n\n// done! we export it so we can start the site in start.js\nmodule.exports = app;\n",
+              "kind": "javascript_caller_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 53,
+              "file_path": "idurar-erp-crm-master/backend/src/app.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const express = require('express');\nconst { catchErrors } = require('@/handlers/errorHandlers');\nconst router = express.Router();\n\nconst appControllers = require('@/controllers/appControllers');\nconst { routesList } = require('@/models/utils');\n\nconst routerApp = (entity, controller) => {\n  router.route(`/${entity}/create`).post(catchErrors(controller['create']));\n  router.route(`/${entity}/read/:id`).get(catchErrors(controller['read']));\n  router.route(`/${entity}/update/:id`).patch(catchErrors(controller['update']));\n  router.route(`/${entity}/delete/:id`).delete(catchErrors(controller['delete']));\n  router.route(`/${entity}/search`).get(catchErrors(controller['search']));\n  router.route(`/${entity}/list`).get(catchErrors(controller['list']));\n  router.route(`/${entity}/listAll`).get(catchErrors(controller['listAll']));\n  router.route(`/${entity}/filter`).get(catchErrors(controller['filter']));\n  router.route(`/${entity}/summary`).get(catchErrors(controller['summary']));\n\n  if (entity === 'invoice' || entity === 'quote' || entity === 'payment') {\n    router.route(`/${entity}/mail`).post(catchErrors(controller['mail']));\n  }\n\n  if (entity === 'quote') {\n    router.route(`/${entity}/convert/:id`).get(catchErrors(controller['convert']));\n  }\n};\n\nroutesList.forEach(({ entity, controllerName }) => {\n  const controller = appControllers[controllerName];\n  routerApp(entity, controller);\n});\n\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 34,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js",
+              "focus_line": 2,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const express = require('express');\nconst router = express.Router();\n\nconst path = require('path');\nconst { isPathInside } = require('../../utils/is-path-inside');\n\nrouter.route('/:subPath/:directory/:file').get(function (req, res) {\n  try {\n    const { subPath, directory, file } = req.params;\n\n    // Decode each parameter separately\n    const decodedSubPath = decodeURIComponent(subPath);\n    const decodedDirectory = decodeURIComponent(directory);\n    const decodedFile = decodeURIComponent(file);\n\n    // Define the trusted root directory\n    const rootDir = path.join(__dirname, '../../public');\n\n    // Safely join the decoded path segments\n    const relativePath = path.join(decodedSubPath, decodedDirectory, decodedFile);\n    const absolutePath = path.join(rootDir, relativePath);\n\n    // Check if the resulting path stays inside rootDir\n    if (!isPathInside(absolutePath, rootDir)) {\n      return res.status(400).json({\n        success: false,\n        error: 'Invalid filepath',\n      });\n    }\n\n    return res.sendFile(absolutePath, (error) => {\n      if (error) {\n        return res.status(404).json({\n          success: false,\n          result: null,\n          message: 'we could not find : ' + file,\n        });\n      }\n    });\n  } catch (error) {\n    return res.status(503).json({\n      success: false,\n      result: null,\n      message: error.message,\n      error: error,\n    });\n  }\n});\n\nmodule.exports = router;\n",
+              "kind": "requested_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 51,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/corePublicRouter.js",
+              "focus_line": 1,
+              "applicability": "source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const authUser = require('./authUser');\n\nconst login = async (req, res, { userModel }) => {\n  const UserPasswordModel = mongoose.model(userModel + 'Password');\n  const UserModel = mongoose.model(userModel);\n  const { email, password } = req.body;\n\n  // validate\n  const objectSchema = Joi.object({\n    email: Joi.string()\n      .email({ tlds: { allow: true } })\n      .required(),\n    password: Joi.string().required(),\n  });\n\n  const { error, value } = objectSchema.validate({ email, password });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid/Missing credentials.',\n      errorMessage: error.message,\n    });\n  }\n\n  const user = await UserModel.findOne({ email: email, removed: false });\n\n  // console.log(user);\n  if (!user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const databasePassword = await UserPasswordModel.findOne({ user: user._id, removed: false });\n\n  if (!user.enabled)\n    return res.status(409).json({\n      success: false,\n      result: null,\n      message: 'Your account is disabled, contact your account adminstrator',\n    });\n\n  //  authUser if your has correct password\n  authUser(req, res, {\n    user,\n    databasePassword,\n    password,\n    UserPasswordModel,\n  });\n};\n\nmodule.exports = login;\n",
+              "kind": "requested_source_page",
+              "line": 5,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/login.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const isValidAuthToken = require('./isValidAuthToken');\nconst login = require('./login');\nconst logout = require('./logout');\nconst forgetPassword = require('./forgetPassword');\nconst resetPassword = require('./resetPassword');\n\nconst createAuthMiddleware = (userModel) => {\n  let authMethods = {};\n\n  authMethods.isValidAuthToken = (req, res, next) =>\n    isValidAuthToken(req, res, next, {\n      userModel,\n    });\n\n  authMethods.login = (req, res) =>\n    login(req, res, {\n      userModel,\n    });\n\n  authMethods.forgetPassword = (req, res) =>\n    forgetPassword(req, res, {\n      userModel,\n    });\n\n  authMethods.resetPassword = (req, res) =>\n    resetPassword(req, res, {\n      userModel,\n    });\n\n  authMethods.logout = (req, res) =>\n    logout(req, res, {\n      userModel,\n    });\n  return authMethods;\n};\n\nmodule.exports = createAuthMiddleware;\n",
+              "kind": "javascript_module_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 38,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/index.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const downloadPdf = require('@/handlers/downloadHandler/downloadPdf');\nconst express = require('express');\n\nconst router = express.Router();\n\nrouter.route('/:directory/:file').get(function (req, res) {\n  try {\n    const { directory, file } = req.params;\n    const id = file.slice(directory.length + 1).slice(0, -4); // extract id from file name\n    downloadPdf(req, res, { directory, id });\n  } catch (error) {\n    return res.status(503).json({\n      success: false,\n      result: null,\n      message: error.message,\n      error: error,\n    });\n  }\n});\n\nmodule.exports = router;\n",
+              "kind": "requested_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 22,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreDownloadRouter.js",
+              "focus_line": 1,
+              "applicability": "source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "const express = require('express');\n\nconst router = express.Router();\n\nconst { catchErrors } = require('@/handlers/errorHandlers');\nconst adminAuth = require('@/controllers/coreControllers/adminAuth');\n\nrouter.route('/login').post(catchErrors(adminAuth.login));\n\nrouter.route('/forgetpassword').post(catchErrors(adminAuth.forgetPassword));\nrouter.route('/resetpassword').post(catchErrors(adminAuth.resetPassword));\n\nrouter.route('/logout').post(adminAuth.isValidAuthToken, catchErrors(adminAuth.logout));\n\nmodule.exports = router;\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 16,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreAuth.js",
+              "focus_line": 5,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const createAuthMiddleware = require('@/controllers/middlewaresControllers/createAuthMiddleware');\nmodule.exports = createAuthMiddleware('Admin');\n",
+              "kind": "javascript_caller_source",
+              "line": 1,
+              "symbol": "",
+              "end_line": 3,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/coreControllers/adminAuth/index.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "/*\n  Catch Errors Handler\n\n  With async/await, you need some way to catch errors\n  Instead of using try{} catch(e) {} in each controller, we wrap the function in\n  catchErrors(), catch any errors they throw, and pass it along to our express middleware with next()\n*/\n\nexports.catchErrors = (fn) => {\n  return function (req, res, next) {\n    return fn(req, res, next).catch((error) => {\n      if (error.name == 'ValidationError') {\n        return res.status(400).json({\n          success: false,\n          result: null,\n          message: 'Required fields are not supplied',\n          controller: fn.name,\n          error: error,\n        });\n      } else {\n        // Server Error\n        return res.status(500).json({\n          success: false,\n          result: null,\n          message: error.message,\n          controller: fn.name,\n          error: error,\n        });\n      }\n    });\n  };\n};\n\n/*\n  Not Found Error Handler\n\n  If we hit a route that is not found, we mark it as 404 and pass it along to the next error handler to display\n*/\nexports.notFound = (req, res, next) => {\n  return res.status(404).json({\n    success: false,\n    message: \"Api url doesn't exist \",\n  });\n};\n\n/*\n  Development Error Handler\n\n  In development we show good error messages so if we hit a syntax error or any other previously un-handled error, we can show good info on what happened\n*/\nexports.developmentErrors = (error, req, res, next) => {\n  error.stack = error.stack || '';\n  const errorDetails = {\n    message: error.message,\n    status: error.status,\n    stackHighlighted: error.stack.replace(/[a-z_-\\d]+.js:\\d+:\\d+/gi, '<mark>$&</mark>'),\n  };\n\n  return res.status(500).json({\n    success: false,\n    message: error.message,\n    error: error,\n  });\n};\n\n/*\n  Production Error Handler\n\n  No stacktraces are leaked to admin\n*/\nexports.productionErrors = (error, req, res, next) => {\n  return res.status(500).json({\n    success: false,\n    message: error.message,\n    error: error,\n  });\n};\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 78,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "focus_line": 25
+            },
+            {
+              "code": "/*\r\n  Catch Errors Handler\r\n\r\n  With async/await, you need some way to catch errors\r\n  Instead of using try{} catch(e) {} in each controller, we wrap the function in\r\n  catchErrors(), catch any errors they throw, and pass it along to our express middleware with next()\r\n*/\r\n\r\nexports.catchErrors = (fn) => {\r\n  return function (req, res, next) {\r\n    return fn(req, res, next).catch((error) => {\r\n      if (error.name == 'ValidationError') {\r\n        return res.status(400).json({\r\n          success: false,\r\n          result: null,\r\n          message: 'Required fields are not supplied',\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      } else {\r\n        // Server Error\r\n        return res.status(500).json({\r\n          success: false,\r\n          result: null,\r\n          message: error.message,\r\n          controller: fn.name,\r\n          error: error,\r\n        });\r\n      }\r\n    });\r\n  };\r\n};\r\n\r\n/*\r\n  Not Found Error Handler\r\n\r\n  If we hit a route that is not found, we mark it as 404 and pass it along to the next error handler to display\r\n*/\r\nexports.notFound = (req, res, next) => {\r\n  return res.status(404).json({\r\n    success: false,\r\n    message: \"Api url doesn't exist \",\r\n  });\r\n};\r\n\r\n/*\r\n  Development Error Handler\r\n\r\n  In development we show good error messages so if we hit a syntax error or any other previously un-handled error, we can show good info on what happened\r\n*/\r",
+              "kind": "requested_source_page",
+              "line": 1,
+              "symbol": "",
+              "end_line": 50,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "    return fn(req, res, next).catch((error) => {\n      if (error.name == 'ValidationError') {\n        return res.status(400).json({\n          success: false,\n          result: null,\n          message: 'Required fields are not supplied',\n          controller: fn.name,\n          error: error,\n        });\n      } else {\n        // Server Error\n        return res.status(500).json({\n          success: false,\n          result: null,\n          message: error.message,\n          controller: fn.name,\n          error: error,\n        });\n      }\n    });",
+              "kind": "recovered_source_context",
+              "line": 11,
+              "symbol": "",
+              "end_line": 30,
+              "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+              "focus_line": 25,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "const login = async (req, res, { userModel }) => {\n  const UserPasswordModel = mongoose.model(userModel + 'Password');\n  const UserModel = mongoose.model(userModel);\n  const { email, password } = req.body;\n\n  // validate\n  const objectSchema = Joi.object({\n    email: Joi.string()\n      .email({ tlds: { allow: true } })\n      .required(),\n    password: Joi.string().required(),\n  });\n\n  const { error, value } = objectSchema.validate({ email, password });\n  if (error) {\n    return res.status(409).json({\n      success: false,\n      result: null,\n      error: error,\n      message: 'Invalid/Missing credentials.',\n      errorMessage: error.message,\n    });\n  }\n\n  const user = await UserModel.findOne({ email: email, removed: false });\n\n  // console.log(user);\n  if (!user)\n    return res.status(404).json({\n      success: false,\n      result: null,\n      message: 'No account with this email has been registered.',\n    });\n\n  const databasePassword = await UserPasswordModel.findOne({ user: user._id, removed: false });\n\n  if (!user.enabled)\n    return res.status(409).json({\n      success: false,\n      result: null,\n      message: 'Your account is disabled, contact your account adminstrator',\n    });\n\n  //  authUser if your has correct password\n  authUser(req, res, {\n    user,\n    databasePassword,\n    password,\n    UserPasswordModel,\n  });\n};",
+              "kind": "javascript_module_source",
+              "line": 7,
+              "symbol": "",
+              "end_line": 57,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/login.js",
+              "applicability": "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+            },
+            {
+              "code": "const routerApp = (entity, controller) => {\n  router.route(`/${entity}/create`).post(catchErrors(controller['create']));\n  router.route(`/${entity}/read/:id`).get(catchErrors(controller['read']));\n  router.route(`/${entity}/update/:id`).patch(catchErrors(controller['update']));\n  router.route(`/${entity}/delete/:id`).delete(catchErrors(controller['delete']));\n  router.route(`/${entity}/search`).get(catchErrors(controller['search']));\n  router.route(`/${entity}/list`).get(catchErrors(controller['list']));\n  router.route(`/${entity}/listAll`).get(catchErrors(controller['listAll']));\n  router.route(`/${entity}/filter`).get(catchErrors(controller['filter']));\n  router.route(`/${entity}/summary`).get(catchErrors(controller['summary']));\n\n  if (entity === 'invoice' || entity === 'quote' || entity === 'payment') {\n    router.route(`/${entity}/mail`).post(catchErrors(controller['mail']));\n  }\n\n  if (entity === 'quote') {\n    router.route(`/${entity}/convert/:id`).get(catchErrors(controller['convert']));\n  }\n};",
+              "kind": "prefetch_function_source",
+              "line": 8,
+              "symbol": "routerApp",
+              "end_line": 26,
+              "file_path": "idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js",
+              "focus_line": 9,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "    {\n      id: userId,\n    },\n    process.env.JWT_SECRET,\n    { expiresIn: '24h' }\n  );\n\n  await UserPassword.findOneAndUpdate(\n    { user: userId },\n    {\n      $push: { loggedSessions: token },\n      password: hashedPassword,\n      salt: salt,\n      emailToken: emailToken,\n      resetToken: shortid.generate(),\n      emailVerified: true,\n    },\n    {\n      new: true,\n    }\n  ).exec();\n\n  if (\n    resetToken === databasePassword.resetToken &&\n    databasePassword.resetToken !== undefined &&\n    databasePassword.resetToken !== null\n  )\n    //  .cookie(`token_${user.cloud}`, token, {\n    //       maxAge: 24 * 60 * 60 * 1000,\n    //       sameSite: 'None',\n    //       httpOnly: true,\n    //       secure: true,\n    //       domain: req.hostname,\n    //       path: '/',\n    //       Partitioned: true,\n    //     })\n    return res.status(200).json({\n      success: true,\n      result: {\n        _id: user._id,\n        name: user.name,",
+              "kind": "requested_source_page",
+              "line": 61,
+              "symbol": "",
+              "end_line": 101,
+              "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    }
+  ],
+  "baseline_model": "fast",
+  "treatment_model": "agent",
+  "max_output_tokens": 8192,
+  "context_window": 390000,
+  "repeats": 2,
+  "max_requests": 16,
+  "scope": "Paired first-response verification probe, not an end-to-end scan or reproduction of historical prompts."
+}

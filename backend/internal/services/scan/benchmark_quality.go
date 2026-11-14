@@ -161,8 +161,9 @@ func addBenchmarkQualityMetrics(task *models.ScanTask, cases []models.BenchmarkC
 	metrics["source_fingerprint"] = scanTaskSourceFingerprint(task)
 	var snapshot map[string]interface{}
 	_ = json.Unmarshal([]byte(task.SnapshotJSON), &snapshot)
-	if snapshot["llm"] != nil && snapshot["task_config"] != nil {
-		metrics["conditions_fingerprint"] = benchmarkDigest(map[string]interface{}{"llm": snapshot["llm"], "task_config": snapshot["task_config"], "scan_type": task.ScanType, "limits": snapshot["limits"]})
+	metrics["conditions_policy"] = benchmarkConditionsPolicy
+	if fingerprint := benchmarkConditionsFingerprint(snapshot, task.ScanType); fingerprint != "" {
+		metrics["conditions_fingerprint"] = fingerprint
 	}
 	metrics["workload"] = benchmarkWorkload(findings)
 	metrics["seedless_business_chains"] = benchmarkSeedlessMetrics(task, cases, findings)

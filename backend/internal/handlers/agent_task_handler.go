@@ -61,11 +61,7 @@ func (h *Handler) CreateAgentTask(c *gin.Context) {
 		return
 	}
 	taskCopy := task
-	if err := scan.EnqueueScan(h.DB, &taskCopy, submissionCtx); err != nil {
-		if respondScanSubmissionPaused(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
+	if !h.enqueueScanWithCleanup(c, &taskCopy, submissionCtx, nil) {
 		return
 	}
 	releaseSubmission()
@@ -128,7 +124,7 @@ func (h *Handler) GetAgentTask(c *gin.Context) {
 }
 
 func (h *Handler) CancelAgentTask(c *gin.Context) {
-	task, ok := h.loadAgentTaskForAccess(c)
+	task, ok := h.loadAgentTaskForWrite(c)
 	if !ok {
 		return
 	}
@@ -156,7 +152,7 @@ func (h *Handler) CancelAgentTask(c *gin.Context) {
 }
 
 func (h *Handler) PauseAgentTask(c *gin.Context) {
-	task, ok := h.loadAgentTaskForAccess(c)
+	task, ok := h.loadAgentTaskForWrite(c)
 	if !ok {
 		return
 	}
@@ -164,7 +160,7 @@ func (h *Handler) PauseAgentTask(c *gin.Context) {
 }
 
 func (h *Handler) ResumeAgentTask(c *gin.Context) {
-	task, ok := h.loadAgentTaskForAccess(c)
+	task, ok := h.loadAgentTaskForWrite(c)
 	if !ok {
 		return
 	}
@@ -179,7 +175,7 @@ func (h *Handler) GetAgentTaskFindings(c *gin.Context) {
 	var findings []models.Finding
 	query := h.DB.Where("scan_task_id = ?", task.ID)
 	query = applyFindingVisibilityScopeWithTier(query, "", strings.TrimSpace(c.Query("status")), strings.EqualFold(c.Query("include_review"), "true"), c.Query("confidence_tier"))
-	query.Order("severity DESC, created_at DESC").Find(&findings)
+	query.Order(findingSeverityOrderClause("")).Find(&findings)
 	for i := range findings {
 		findings[i] = scan.PrepareFindingForDetail(findings[i])
 	}
@@ -394,7 +390,7 @@ func (h *Handler) GetAgentTaskCheckpoint(c *gin.Context) {
 }
 
 func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
-	task, ok := h.loadAgentTaskForAccess(c)
+	task, ok := h.loadAgentTaskForWrite(c)
 	if !ok {
 		return
 	}
@@ -675,7 +671,7 @@ func severityRank(severity string) int {
 	}
 }
 
-func (h *Handler) loadAgentTaskForAccess(c *gin.Context) (*models.ScanTask, bool) {
+func (h *Handler) loadAgentTask(c *gin.Context) (*models.ScanTask, bool) {
 	id := c.Param("task_id")
 	if id == "" {
 		id = c.Param("id")
@@ -685,11 +681,31 @@ func (h *Handler) loadAgentTaskForAccess(c *gin.Context) (*models.ScanTask, bool
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return nil, false
 	}
+	return &task, true
+}
+
+func (h *Handler) loadAgentTaskForAccess(c *gin.Context) (*models.ScanTask, bool) {
+	task, ok := h.loadAgentTask(c)
+	if !ok {
+		return nil, false
+	}
 	if !h.canAccessProject(c, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return nil, false
 	}
-	return &task, true
+	return task, true
+}
+
+func (h *Handler) loadAgentTaskForWrite(c *gin.Context) (*models.ScanTask, bool) {
+	task, ok := h.loadAgentTask(c)
+	if !ok {
+		return nil, false
+	}
+	if !h.canWriteProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "project_write_forbidden"})
+		return nil, false
+	}
+	return task, true
 }
 
 // DownloadAgentTaskEvidenceExport emits the complete persisted audit lineage.

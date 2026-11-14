@@ -1,0 +1,3495 @@
+{
+  "policy": "input-reconciliation-v1",
+  "task_id": "acd938ce-b4ec-42ea-a39d-5d19434e03cf",
+  "source": {
+    "fingerprint": "cfd315585284c878d32fe1879ea753af5c362c03dadefb5cd13a3ad4ce1bf95b",
+    "repositories": [
+      {
+        "name": "java",
+        "prefix": "",
+        "file_count": 186,
+        "tree_fingerprint": "3629cf44851765c00b8caf2739589d82c11e93425df5af74a5da82d391888fbe"
+      }
+    ]
+  },
+  "task_config": {
+    "output_language": "zh-CN",
+    "llm_execution_mode": "auto"
+  },
+  "inventory": {
+    "note": "selected means eligible, not read; excluded subtrees are not enumerated; actual requested intervals and pending pages are recorded in lookup request statuses",
+    "policy": "selection-read-provenance-v1",
+    "entries": [
+      {
+        "path": "JavaSecurity-main/.github/dependabot.yml",
+        "bytes": 503,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/.github/workflows/maven.yml",
+        "bytes": 532,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/.gitignore",
+        "bytes": 124,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/.idea",
+        "reason": "excluded_directory",
+        "selected": false,
+        "excluded_subtree": true
+      },
+      {
+        "path": "JavaSecurity-main/LICENSE",
+        "bytes": 11325,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/README.md",
+        "bytes": 7071,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/access-control-spring-security.iml",
+        "bytes": 859,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/pom.xml",
+        "bytes": 2730,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/Application.java",
+        "bytes": 1988,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+        "bytes": 3001,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/contacts/Contact.java",
+        "bytes": 1226,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/contacts/ContactController.java",
+        "bytes": 2063,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/contacts/ContactService.java",
+        "bytes": 2865,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/resources/application.yml",
+        "bytes": 204,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/resources/data.sql",
+        "bytes": 504,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/resources/schema.sql",
+        "bytes": 215,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/resources/templates/contacts/details.html",
+        "bytes": 1602,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/resources/templates/contacts/list.html",
+        "bytes": 1207,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/main/resources/templates/index.html",
+        "bytes": 1112,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/access-control-spring-security/src/test/java/de/dominikschadow/javasecurity/ApplicationTest.java",
+        "bytes": 915,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/pom.xml",
+        "bytes": 1135,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/MD5.java",
+        "bytes": 2216,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/PBKDF2.java",
+        "bytes": 2904,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/src/main/java/de/dominikschadow/javasecurity/hash/SHA512.java",
+        "bytes": 3071,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/src/test/java/de/dominikschadow/javasecurity/hash/MD5Test.java",
+        "bytes": 1958,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/src/test/java/de/dominikschadow/javasecurity/hash/PBKDF2Test.java",
+        "bytes": 2323,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-hash/src/test/java/de/dominikschadow/javasecurity/hash/SHA512Test.java",
+        "bytes": 2010,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/pom.xml",
+        "bytes": 977,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java",
+        "bytes": 2046,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/DSA.java",
+        "bytes": 1848,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java",
+        "bytes": 2180,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+        "bytes": 2578,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/main/resources/samples.ks",
+        "bytes": 3600,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java",
+        "bytes": 4976,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/asymmetric/DSATest.java",
+        "bytes": 2612,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/asymmetric/RSATest.java",
+        "bytes": 1512,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java",
+        "bytes": 1481,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/pom.xml",
+        "bytes": 1111,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/main/java/de/dominikschadow/javasecurity/Keystore.java",
+        "bytes": 1081,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/main/java/de/dominikschadow/javasecurity/hash/SHA512.java",
+        "bytes": 2588,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+        "bytes": 1795,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/main/resources/samples.ks",
+        "bytes": 3648,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java",
+        "bytes": 2464,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/test/java/de/dominikschadow/javasecurity/hash/SHA512Test.java",
+        "bytes": 2226,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-shiro/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java",
+        "bytes": 2067,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/pom.xml",
+        "bytes": 1419,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/aead/AesEaxWithGeneratedKey.java",
+        "bytes": 2070,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/aead/AesGcmWithAwsKmsSavedKey.java",
+        "bytes": 3916,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/aead/AesGcmWithSavedKey.java",
+        "bytes": 2627,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithAwsKmsSavedKey.java",
+        "bytes": 4893,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKey.java",
+        "bytes": 2407,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java",
+        "bytes": 3007,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithSavedKey.java",
+        "bytes": 3539,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithGeneratedKey.java",
+        "bytes": 2149,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithSavedKey.java",
+        "bytes": 2707,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/signature/EcdsaWithGeneratedKey.java",
+        "bytes": 2435,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/signature/EcdsaWithSavedKey.java",
+        "bytes": 3577,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/aead/AesEaxWithGeneratedKeyTest.java",
+        "bytes": 2535,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/aead/AesGcmWithAwsKmsSavedKeyTest.java",
+        "bytes": 1775,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/aead/AesGcmWithSavedKeyTest.java",
+        "bytes": 2340,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithAwsKmsSavedKeyTest.java",
+        "bytes": 2199,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotationTest.java",
+        "bytes": 2414,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyTest.java",
+        "bytes": 2696,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithSavedKeyTest.java",
+        "bytes": 2759,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithGeneratedKeyTest.java",
+        "bytes": 1507,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithSavedKeyTest.java",
+        "bytes": 1732,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/signature/EcdsaWithGeneratedKeyTest.java",
+        "bytes": 1718,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/signature/EcdsaWithSavedKeyTest.java",
+        "bytes": 2173,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/aead-aes-gcm-kms.json",
+        "bytes": 533,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/aead-aes-gcm.json",
+        "bytes": 344,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/hmac-sha.json",
+        "bytes": 376,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/hybrid-ecies-kms-private.json",
+        "bytes": 793,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/hybrid-ecies-kms-public.json",
+        "bytes": 425,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/hybrid-ecies-private.json",
+        "bytes": 583,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/hybrid-ecies-public.json",
+        "bytes": 529,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/signature-ecdsa-private.json",
+        "bytes": 495,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/crypto-tink/src/test/resources/keysets/signature-ecdsa-public.json",
+        "bytes": 441,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/csp-spring-security.iml",
+        "bytes": 492,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/pom.xml",
+        "bytes": 2146,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/Application.java",
+        "bytes": 1089,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+        "bytes": 1395,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/Greeting.java",
+        "bytes": 771,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+        "bytes": 1476,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/index.html",
+        "bytes": 1588,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+        "bytes": 761,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/src/test/java/de/dominikschadow/javasecurity/ApplicationTest.java",
+        "bytes": 915,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csp-spring-security/target",
+        "reason": "excluded_directory",
+        "selected": false,
+        "excluded_subtree": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf/csrf.iml",
+        "bytes": 490,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/csrf/pom.xml",
+        "bytes": 1428,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf/src/main/webapp/WEB-INF/web.xml",
+        "bytes": 664,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf/src/main/webapp/index.jsp",
+        "bytes": 1747,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf/src/main/webapp/resources/css/styles.css",
+        "bytes": 168,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf-spring-security/csrf-spring-security.iml",
+        "bytes": 492,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/csrf-spring-security/pom.xml",
+        "bytes": 2348,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf-spring-security/src/test/java/de/dominikschadow/javasecurity/ApplicationTest.java",
+        "bytes": 915,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf-spring-security/src/test/java/de/dominikschadow/javasecurity/csrf/home/IndexControllerTest.java",
+        "bytes": 1589,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf-spring-security/src/test/java/de/dominikschadow/javasecurity/csrf/orders/OrderControllerTest.java",
+        "bytes": 2161,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/csrf-spring-security/target",
+        "reason": "excluded_directory",
+        "selected": false,
+        "excluded_subtree": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/direct-object-references.iml",
+        "bytes": 492,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/pom.xml",
+        "bytes": 2459,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/Application.java",
+        "bytes": 1089,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadController.java",
+        "bytes": 2622,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java",
+        "bytes": 2785,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/resources/ESAPI.properties",
+        "bytes": 192,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/resources/esapi-java-logging.properties",
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/resources/static/files/cover.jpg",
+        "bytes": 67876,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/resources/static/files/cover.pdf",
+        "bytes": 100537,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/main/resources/templates/index.html",
+        "bytes": 1722,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/direct-object-references/src/test/java/de/dominikschadow/javasecurity/ApplicationTest.java",
+        "bytes": 915,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/intercept-me.iml",
+        "bytes": 492,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/pom.xml",
+        "bytes": 2099,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/main/java/de/dominikschadow/javasecurity/Application.java",
+        "bytes": 1089,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/main/java/de/dominikschadow/javasecurity/tasks/FirstTask.java",
+        "bytes": 843,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/main/java/de/dominikschadow/javasecurity/tasks/InterceptMeController.java",
+        "bytes": 1811,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/main/resources/templates/index.html",
+        "bytes": 2245,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/main/resources/templates/result.html",
+        "bytes": 615,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/test/java/de/dominikschadow/javasecurity/ApplicationTest.java",
+        "bytes": 915,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/intercept-me/src/test/java/de/dominikschadow/javasecurity/tasks/InterceptMeControllerTest.java",
+        "bytes": 2786,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/pom.xml",
+        "bytes": 11103,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/certificates/keystore.jks",
+        "bytes": 2233,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/security-header/pom.xml",
+        "bytes": 1765,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/security-header.iml",
+        "bytes": 490,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+        "bytes": 1891,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+        "bytes": 1839,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPReportingFilter.java",
+        "bytes": 1961,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CacheControlFilter.java",
+        "bytes": 1900,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/HSTSFilter.java",
+        "bytes": 1710,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XContentTypeOptionsFilter.java",
+        "bytes": 2066,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XFrameOptionsFilter.java",
+        "bytes": 2017,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XXSSProtectionFilter.java",
+        "bytes": 1859,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/servlets/CSPReporting.java",
+        "bytes": 2173,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/servlets/FakeServlet.java",
+        "bytes": 2350,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/servlets/LoginServlet.java",
+        "bytes": 2391,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/WEB-INF/web.xml",
+        "bytes": 680,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/all/all.jsp",
+        "bytes": 559,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/cache-control/protected.jsp",
+        "bytes": 796,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/cache-control/unprotected.jsp",
+        "bytes": 800,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp",
+        "bytes": 355,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp/reporting.jsp",
+        "bytes": 359,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp/unprotected.jsp",
+        "bytes": 359,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp2/protected.jsp",
+        "bytes": 1141,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp2/protectedForm.jsp",
+        "bytes": 731,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp2/unprotected.jsp",
+        "bytes": 1145,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/csp2/unprotectedForm.jsp",
+        "bytes": 733,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/index.jsp",
+        "bytes": 2248,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/resources/css/styles.css",
+        "bytes": 435,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-content-type-options/protected.txt",
+        "bytes": 94,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-content-type-options/unprotected.txt",
+        "bytes": 94,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-frame-options/protected.jsp",
+        "bytes": 1125,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-frame-options/protectedForm.jsp",
+        "bytes": 731,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-frame-options/unprotected.jsp",
+        "bytes": 1129,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-frame-options/unprotectedForm.jsp",
+        "bytes": 733,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-xss-protection/protected.jsp",
+        "bytes": 341,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-header/src/main/webapp/x-xss-protection/unprotected.jsp",
+        "bytes": 345,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/pom.xml",
+        "bytes": 2363,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/security-logging.iml",
+        "bytes": 492,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/main/java/de/dominikschadow/javasecurity/logging/Application.java",
+        "bytes": 1097,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/main/java/de/dominikschadow/javasecurity/logging/home/HomeController.java",
+        "bytes": 2679,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/main/java/de/dominikschadow/javasecurity/logging/home/Login.java",
+        "bytes": 112,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/main/resources/logback.xml",
+        "bytes": 430,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/main/resources/templates/index.html",
+        "bytes": 1432,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/main/resources/templates/login.html",
+        "bytes": 685,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/security-logging/src/test/java/de/dominikschadow/javasecurity/logging/ApplicationTest.java",
+        "bytes": 923,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/serialize-me/pom.xml",
+        "bytes": 856,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/serialize-me/src/main/java/de/dominikschadow/javasecurity/serialize/Deserializer.java",
+        "bytes": 1266,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/serialize-me/src/main/java/de/dominikschadow/javasecurity/serialize/SerializeMe.java",
+        "bytes": 1287,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/serialize-me/src/main/java/de/dominikschadow/javasecurity/serialize/Serializer.java",
+        "bytes": 1268,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling/pom.xml",
+        "bytes": 1509,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling/session-handling.iml",
+        "bytes": 334,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/session-handling/src/main/java/de/dominikschadow/javasecurity/sessionhandling/servlets/LoginServlet.java",
+        "bytes": 2624,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling/src/main/webapp/index.jsp",
+        "bytes": 765,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling/src/main/webapp/resources/css/styles.css",
+        "bytes": 223,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/pom.xml",
+        "bytes": 2604,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/session-handling-spring-security.iml",
+        "bytes": 859,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/Application.java",
+        "bytes": 2004,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+        "bytes": 2808,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/greetings/GreetingController.java",
+        "bytes": 1528,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/greetings/GreetingService.java",
+        "bytes": 1291,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml",
+        "bytes": 238,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/data.sql",
+        "bytes": 426,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/schema.sql",
+        "bytes": 486,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/templates/admin/admin.html",
+        "bytes": 1084,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/templates/index.html",
+        "bytes": 1222,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/templates/user/user.html",
+        "bytes": 1086,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/session-handling-spring-security/src/test/java/de/dominikschadow/javasecurity/sessionhandling/ApplicationTest.java",
+        "bytes": 931,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/pom.xml",
+        "bytes": 2870,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/sql-injection.iml",
+        "bytes": 859,
+        "reason": "unsupported_file_type",
+        "selected": false
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java",
+        "bytes": 1089,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/Customer.java",
+        "bytes": 1213,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "bytes": 2776,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+        "bytes": 3063,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/ESAPI.properties",
+        "bytes": 181,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+        "bytes": 193,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/data.sql",
+        "bytes": 570,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/esapi-java-logging.properties",
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/schema.sql",
+        "bytes": 191,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/templates/index.html",
+        "bytes": 3480,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/main/resources/templates/result.html",
+        "bytes": 1563,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/sql-injection/src/test/java/de/dominikschadow/javasecurity/ApplicationTest.java",
+        "bytes": 915,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/pom.xml",
+        "bytes": 1788,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/java/de/dominikschadow/javasecurity/xss/CSPServlet.java",
+        "bytes": 2704,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/java/de/dominikschadow/javasecurity/xss/InputValidatedServlet.java",
+        "bytes": 2406,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/java/de/dominikschadow/javasecurity/xss/OutputEscapedServlet.java",
+        "bytes": 2583,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/java/de/dominikschadow/javasecurity/xss/UnprotectedServlet.java",
+        "bytes": 2431,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/resources/context.xml",
+        "bytes": 80,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/webapp/WEB-INF/web.xml",
+        "bytes": 729,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/webapp/alert.js",
+        "bytes": 26,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/webapp/escaped.jsp",
+        "bytes": 893,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/webapp/index.jsp",
+        "bytes": 2268,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/src/main/webapp/resources/css/styles.css",
+        "bytes": 342,
+        "reason": "selected_not_yet_read",
+        "selected": true
+      },
+      {
+        "path": "JavaSecurity-main/xss/xss.iml",
+        "bytes": 490,
+        "reason": "unsupported_file_type",
+        "selected": false
+      }
+    ],
+    "selected_files": 186,
+    "entry_reason_counts": {
+      "excluded_directory": 3,
+      "selected_not_yet_read": 186,
+      "unsupported_file_type": 22
+    },
+    "enumeration_complete": true,
+    "ai_source_read_limit_bytes": 33554432
+  },
+  "semantic_read_coverage": {
+    "skip_reasons": {},
+    "eligible_files": 121,
+    "processed_bytes": 246783,
+    "processed_files": 121,
+    "uncovered_files": {},
+    "processed_shards": 121
+  },
+  "provided_upload": null,
+  "original_upload_independently_checked": false,
+  "counts": {
+    "requests": 62,
+    "states": {
+      "present": 39,
+      "present_directory": 20,
+      "absent_at_exact_path": 3
+    }
+  },
+  "requests": [
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      },
+      "unit": "aicr-ecf91c646d1a268321b4",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 75,
+          "file_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 3001
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "keystore",
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric"
+      },
+      "unit": "aicr-acb68d69aaf16c19d639",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 2,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 39,
+        "symbol": "ALGORITHM",
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java"
+      },
+      "unit": "aicr-acb68d69aaf16c19d639",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 15,
+          "end_line": 55,
+          "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2180
+      }
+    },
+    {
+      "request": {
+        "kind": "callers",
+        "line": 48,
+        "symbol": "decrypt",
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java"
+      },
+      "unit": "aicr-acb68d69aaf16c19d639",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 31,
+          "symbol": "de.dominikschadow.javasecurity.asymmetric.RSATest#givenCorrectCiphertextWhenDecryptingThenReturnPlaintext()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/asymmetric/RSATest.java:31",
+          "end_line": 42,
+          "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/asymmetric/RSATest.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2180
+      }
+    },
+    {
+      "request": {
+        "kind": "callers",
+        "line": 41,
+        "symbol": "encrypt",
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java"
+      },
+      "unit": "aicr-acb68d69aaf16c19d639",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 31,
+          "symbol": "de.dominikschadow.javasecurity.asymmetric.RSATest#givenCorrectCiphertextWhenDecryptingThenReturnPlaintext()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/asymmetric/RSATest.java:31",
+          "end_line": 42,
+          "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/asymmetric/RSATest.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/asymmetric/RSA.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2180
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "AES",
+        "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java"
+      },
+      "unit": "aicr-c5f3f73175d9df5adbb3",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 66,
+          "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/symmetric/AES.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2578
+      }
+    },
+    {
+      "request": {
+        "kind": "search_declarations",
+        "symbol": "saveKey",
+        "file_path": "JavaSecurity-main/crypto-tink"
+      },
+      "unit": "aicr-ab1171768216dd770502",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/crypto-tink",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 32,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "saveKey",
+        "file_path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithSavedKey.java"
+      },
+      "unit": "aicr-ab1171768216dd770502",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 75,
+          "file_path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithSavedKey.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/mac/HmacShaWithSavedKey.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2707
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "GreetingController",
+        "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java"
+      },
+      "unit": "aicr-c45827b02488211ad84c",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 47,
+          "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 1476
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "result.html",
+        "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html"
+      },
+      "unit": "aicr-c45827b02488211ad84c",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 26,
+          "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 761
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "DownloadService",
+        "end_line": 55,
+        "file_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java"
+      },
+      "unit": "028d77b69b80bf1c670edfa82e3d65290ae8c2264f137a1c4253a200d9924d29",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 55,
+          "file_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2785
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "symbol": "referenceMap",
+        "file_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java"
+      },
+      "unit": "aicr-f204d99e712e6418ab0e",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 38,
+          "symbol": "de.dominikschadow.javasecurity.downloads.DownloadService#referenceMap",
+          "end_line": 38,
+          "file_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2785
+      }
+    },
+    {
+      "request": {
+        "kind": "service_callee",
+        "symbol": "de.dominikschadow.javasecurity.downloads.DownloadService#getFileByIndirectReference",
+        "file_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java"
+      },
+      "unit": "aicr-f204d99e712e6418ab0e",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 67,
+          "symbol": "de.dominikschadow.javasecurity.downloads.DownloadService#getFileByIndirectReference(String)@JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java:67",
+          "end_line": 73,
+          "file_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/direct-object-references/src/main/java/de/dominikschadow/javasecurity/downloads/DownloadService.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2785
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "CSPFilter",
+        "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java"
+      },
+      "unit": "aicr-b9b52fd6b8022a67fe20",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 51,
+          "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 1839
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "filter-mapping",
+        "file_path": "JavaSecurity-main/security-header/src/main/webapp/WEB-INF/web.xml"
+      },
+      "unit": "aicr-b9b52fd6b8022a67fe20",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 19,
+          "file_path": "JavaSecurity-main/security-header/src/main/webapp/WEB-INF/web.xml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/security-header/src/main/webapp/WEB-INF/web.xml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 680
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "pom.xml",
+        "file_path": "JavaSecurity-main/session-handling-spring-security"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/pom.xml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 12,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_declarations",
+        "line": 1,
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/session-handling-spring-security"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 39,
+          "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig#configureGlobal(AuthenticationManagerBuilder,DataSource,PasswordEncoder)@JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:39",
+          "end_line": 46,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        },
+        {
+          "kind": "source",
+          "line": 48,
+          "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig#configure(HttpSecurity)@JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:48",
+          "end_line": 69,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        },
+        {
+          "kind": "source",
+          "line": 38,
+          "symbol": "WebSecurityConfig",
+          "end_line": 71,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 12,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 60,
+        "file_path": "JavaSecurity-main/session-handling-spring-security/pom.xml"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/pom.xml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/pom.xml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2604
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 48,
+        "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig#configure(HttpSecurity)@JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:48",
+        "end_line": 69,
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 48,
+          "end_line": 69,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2808
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 38,
+        "symbol": "WebSecurityConfig",
+        "end_line": 71,
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 39,
+          "end_line": 46,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        },
+        {
+          "kind": "source",
+          "line": 48,
+          "end_line": 69,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        },
+        {
+          "kind": "source",
+          "line": 38,
+          "end_line": 71,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2808
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 39,
+        "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig#configureGlobal(AuthenticationManagerBuilder,DataSource,PasswordEncoder)@JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java:39",
+        "end_line": 46,
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 39,
+          "end_line": 46,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2808
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "data.sql",
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/data.sql"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 6,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "schema.sql",
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/schema.sql"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 6,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "application.yml",
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 14,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/application.yml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 238
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 60,
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/data.sql"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/data.sql"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/data.sql",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 426
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 60,
+        "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/schema.sql"
+      },
+      "unit": "aicr-84818d38fcfb54422ff5",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 18,
+          "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/schema.sql"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/session-handling-spring-security/src/main/resources/schema.sql",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 486
+      }
+    },
+    {
+      "request": {
+        "kind": "search_declarations",
+        "line": 1,
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection"
+      },
+      "unit": "aicr-d1e5d58791a89f6a72cd",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 13,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "esapi",
+        "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+      },
+      "unit": "aicr-3205b888ae0b868ff18f",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/pom.xml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2870
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "pom.xml",
+        "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+      },
+      "unit": "aicr-d1e5d58791a89f6a72cd",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/pom.xml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2870
+      }
+    },
+    {
+      "request": {
+        "kind": "global_auth_config",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "2338b66c42971b8dcfdea3b15afc0744a08c1a4f9eb6c0b0e106426ac51c2420",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "2338b66c42971b8dcfdea3b15afc0744a08c1a4f9eb6c0b0e106426ac51c2420",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "SecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "2338b66c42971b8dcfdea3b15afc0744a08c1a4f9eb6c0b0e106426ac51c2420",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "global_auth_config",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "global_auth_config",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "global_auth_config",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "symbol": "SecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 4,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "Application",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+      },
+      "unit": "aicr-d1e5d58791a89f6a72cd",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 1089
+      }
+    },
+    {
+      "request": {
+        "kind": "global_auth_config",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      },
+      "unit": "2338b66c42971b8dcfdea3b15afc0744a08c1a4f9eb6c0b0e106426ac51c2420",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+        "uploaded_state": "absent",
+        "exclusion_reason": "requested_path_absent",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "absent_at_exact_path",
+        "selected": false,
+        "interpretation": "Exact path absence does not establish absence of a security control or a missing upload."
+      }
+    },
+    {
+      "request": {
+        "kind": "global_auth_config",
+        "symbol": "WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+        "uploaded_state": "absent",
+        "exclusion_reason": "requested_path_absent",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "absent_at_exact_path",
+        "selected": false,
+        "interpretation": "Exact path absence does not establish absence of a security control or a missing upload."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "not_found",
+      "missing": [
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java"
+      ],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 51,
+          "end_line": 78,
+          "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 34,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+        },
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+        "uploaded_state": "absent",
+        "exclusion_reason": "requested_path_absent",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "absent_at_exact_path",
+        "selected": false,
+        "interpretation": "Exact path absence does not establish absence of a security control or a missing upload."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_declarations",
+        "symbol": "CustomerController",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 37,
+          "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#home(Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:37",
+          "end_line": 44,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 53,
+          "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#simpleQuery(Customer,Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:53",
+          "end_line": 58,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 67,
+          "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#escapedQuery(Customer,Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:67",
+          "end_line": 72,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 81,
+          "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#preparedStatementQuery(Customer,Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:81",
+          "end_line": 86,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 34,
+          "symbol": "CustomerController",
+          "end_line": 88,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 3,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 60,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/Customer.java"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 43,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/Customer.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/Customer.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 1213
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 52,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 52,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 100,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 88,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 53,
+        "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#simpleQuery(Customer,Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:53",
+        "end_line": 58,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 53,
+          "end_line": 58,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 37,
+        "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#home(Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:37",
+        "end_line": 44,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 37,
+          "end_line": 44,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 67,
+        "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#escapedQuery(Customer,Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:67",
+        "end_line": 72,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 67,
+          "end_line": 72,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 34,
+        "symbol": "CustomerController",
+        "end_line": 88,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 37,
+          "end_line": 44,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 53,
+          "end_line": 58,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 67,
+          "end_line": 72,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 34,
+          "end_line": 88,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        },
+        {
+          "kind": "source",
+          "line": 81,
+          "end_line": 86,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 81,
+        "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#preparedStatementQuery(Customer,Model)@JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:81",
+        "end_line": 86,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "already_supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 81,
+          "end_line": 86,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "already_supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 2776
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "CustomerService",
+        "end_line": 55,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+      },
+      "unit": "2338b66c42971b8dcfdea3b15afc0744a08c1a4f9eb6c0b0e106426ac51c2420",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 55,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 3063
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 65,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+      },
+      "unit": "5314c29d41e1155c5ec6d6bb0dcfaad87ef0458e080d1ed3fcd72fd2a18cc2c7",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+        },
+        {
+          "kind": "source",
+          "line": 61,
+          "end_line": 65,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 3063
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "CustomerService",
+        "end_line": 100,
+        "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+      },
+      "unit": "6103979503d1c36711d05e6814b5763f69a7dfa7f20fabf8335205ad428e98af",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 90,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 3063
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "spring.datasource.url",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+      },
+      "unit": "aicr-3205b888ae0b868ff18f",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 193
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 13,
+        "symbol": "application.yml",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+      },
+      "unit": "aicr-d1e5d58791a89f6a72cd",
+      "retrieval_status": "not_found",
+      "missing": [
+        "line_out_of_range:JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 193
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "symbol": "application.yml",
+        "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+      },
+      "unit": "aicr-d1e5d58791a89f6a72cd",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 12,
+          "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 193
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "line": 1,
+        "symbol": "META-INF/context.xml",
+        "file_path": "JavaSecurity-main/xss"
+      },
+      "unit": "aicr-0367c3c641bc5b9b13ba",
+      "retrieval_status": "not_found",
+      "missing": [
+        "inventory_not_found"
+      ],
+      "actual_targets": [],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/xss",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "not_found"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 11,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "line": 1,
+        "symbol": "web.xml",
+        "file_path": "JavaSecurity-main/xss"
+      },
+      "unit": "aicr-0367c3c641bc5b9b13ba",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/xss/src/main/webapp/WEB-INF/web.xml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/xss",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 11,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "search_files",
+        "line": 1,
+        "symbol": "pom.xml",
+        "file_path": "JavaSecurity-main/xss"
+      },
+      "unit": "aicr-0367c3c641bc5b9b13ba",
+      "retrieval_status": "inventoried",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 60,
+          "file_path": "JavaSecurity-main/xss/pom.xml"
+        }
+      ],
+      "next_action": "select_actual_declaration",
+      "recorded_scope": {
+        "selected": false,
+        "requested_path": "JavaSecurity-main/xss",
+        "uploaded_state": "unknown",
+        "exclusion_reason": "presence_not_verified",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "inventoried"
+      },
+      "inventory": {
+        "state": "present_directory",
+        "selected_descendant_files": 11,
+        "interpretation": "Directory existence inferred from recorded descendants; not a readable source file."
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 60,
+        "file_path": "JavaSecurity-main/xss/pom.xml"
+      },
+      "unit": "aicr-0367c3c641bc5b9b13ba",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 47,
+          "file_path": "JavaSecurity-main/xss/pom.xml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/xss/pom.xml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 1788
+      }
+    },
+    {
+      "request": {
+        "kind": "source",
+        "line": 1,
+        "end_line": 60,
+        "file_path": "JavaSecurity-main/xss/src/main/webapp/WEB-INF/web.xml"
+      },
+      "unit": "aicr-0367c3c641bc5b9b13ba",
+      "retrieval_status": "supplied",
+      "missing": [],
+      "actual_targets": [
+        {
+          "kind": "source",
+          "line": 1,
+          "end_line": 20,
+          "file_path": "JavaSecurity-main/xss/src/main/webapp/WEB-INF/web.xml"
+        }
+      ],
+      "next_action": "evaluate_source",
+      "recorded_scope": {
+        "selected": true,
+        "requested_path": "JavaSecurity-main/xss/src/main/webapp/WEB-INF/web.xml",
+        "uploaded_state": "present",
+        "read_limit_bytes": 33554432,
+        "requested_read_state": "supplied"
+      },
+      "inventory": {
+        "state": "present",
+        "selected": true,
+        "reason": "selected_not_yet_read",
+        "bytes": 729
+      }
+    }
+  ],
+  "limitations": [
+    "selected is eligibility, not successful reading or full page coverage",
+    "host inventory covers extracted workspace; original upload is independently checked only when provided",
+    "unknown/excluded trees and missing symbol queries are not evidence of safety"
+  ]
+}

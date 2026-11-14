@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const automatedVerdictContractVersion = "aicr-exact-verdict-v25-untrusted-source-rejection-integrity"
+const automatedVerdictContractVersion = "aicr-exact-verdict-v27-source-integrity-repair"
 
 type exactVerdictCacheStats struct {
 	Eligible  int

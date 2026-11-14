@@ -516,14 +516,16 @@ func (h *Handler) GetSettings(c *gin.Context) {
 			"top_k":         config.Config.RAGTopK,
 		},
 		"scan_config": gin.H{
-			"max_files":                 config.Config.MaxAnalyzeFiles,
-			"max_file_size":             config.Config.MaxFileSizeKB,
-			"concurrency":               config.Config.ScanConcurrency,
-			"concurrency_limit":         scan.ScanConcurrencyLimit(),
-			"ai_agent_max_file_inputs":  config.Config.AIAgentMaxFileInputs,
-			"ai_agent_max_findings":     config.Config.AIAgentMaxFindings,
-			"ai_agent_candidate_policy": "all_candidates_bounded_batches",
-			"sandbox_image":             config.Config.SandboxImage,
+			"max_files":                       config.Config.MaxAnalyzeFiles,
+			"max_file_size":                   config.Config.MaxFileSizeKB,
+			"concurrency":                     config.Config.ScanConcurrency,
+			"concurrency_limit":               scan.ScanConcurrencyLimit(),
+			"ai_agent_global_concurrency":     effectiveAIAgentGlobalConcurrency(),
+			"ai_agent_global_concurrency_max": config.MaxAIAgentGlobalConcurrency,
+			"ai_agent_max_file_inputs":        config.Config.AIAgentMaxFileInputs,
+			"ai_agent_max_findings":           config.Config.AIAgentMaxFindings,
+			"ai_agent_candidate_policy":       "all_candidates_bounded_batches",
+			"sandbox_image":                   config.Config.SandboxImage,
 		},
 	})
 }
@@ -546,6 +548,14 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if raw, ok := req["ai_agent_global_concurrency"]; ok {
+		value, err := parseAIAgentGlobalConcurrency(raw)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_agent_global_concurrency", "message": fmt.Sprintf("ai_agent_global_concurrency: %v", err)})
+			return
+		}
+		req["ai_agent_global_concurrency"] = strconv.Itoa(value)
 	}
 	if raw, ok := req["scan_concurrency"]; ok {
 		effective := scan.ResizeScheduler(parseIntSafe(raw, config.Config.ScanConcurrency))
@@ -591,6 +601,12 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 	if v, ok := req["ai_agent_max_findings"]; ok {
 		value, _ := parseAIDeepReviewLimit(v)
 		config.Config.AIAgentMaxFindings = value
+	}
+	if v, ok := req["ai_agent_global_concurrency"]; ok {
+		if value, err := parseAIAgentGlobalConcurrency(v); err == nil {
+			config.Config.AIAgentGlobalConcurrency = value
+			config.Config.AIAgentConcurrency = value
+		}
 	}
 	// LLM 高级参数
 	if v, ok := req["llm_temperature"]; ok {
@@ -723,6 +739,35 @@ func parseAIDeepReviewLimit(raw string) (int, error) {
 		return 0, fmt.Errorf("must be between %d and %d", config.MinAIAgentDeepReviewLimit, config.MaxAIAgentDeepReviewLimit)
 	}
 	return value, nil
+}
+
+func parseAIAgentGlobalConcurrency(raw string) (int, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, fmt.Errorf("must be an integer")
+	}
+	if value < config.MinAIAgentGlobalConcurrency || value > config.MaxAIAgentGlobalConcurrency {
+		return 0, fmt.Errorf("must be between %d and %d", config.MinAIAgentGlobalConcurrency, config.MaxAIAgentGlobalConcurrency)
+	}
+	return value, nil
+}
+
+func effectiveAIAgentGlobalConcurrency() int {
+	limit := config.DefaultAIAgentGlobalConcurrency
+	if config.Config != nil {
+		if config.Config.AIAgentGlobalConcurrency > 0 {
+			limit = config.Config.AIAgentGlobalConcurrency
+		} else if config.Config.AIAgentConcurrency > 0 {
+			limit = config.Config.AIAgentConcurrency
+		}
+	}
+	if limit < config.MinAIAgentGlobalConcurrency {
+		return config.MinAIAgentGlobalConcurrency
+	}
+	if limit > config.MaxAIAgentGlobalConcurrency {
+		return config.MaxAIAgentGlobalConcurrency
+	}
+	return limit
 }
 
 // parseFloatSafe 安全解析浮点数，失败返回默认值

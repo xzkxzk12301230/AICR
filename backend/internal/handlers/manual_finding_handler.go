@@ -174,24 +174,44 @@ func (h *Handler) DeleteManualFinding(c *gin.Context) {
 }
 
 func (h *Handler) refreshScanFindingCounts(taskID string) {
+	if h == nil || h.DB == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
 	var rows []struct {
 		Severity string
 		Count    int64
 	}
+	const normalizedSeverityExpr = "LOWER(COALESCE(NULLIF(TRIM(severity), ''), 'info'))"
 	query := h.DB.Model(&models.Finding{}).
-		Select("severity, count(*) as count").
+		Select(normalizedSeverityExpr+" AS severity, count(*) as count").
 		Where("scan_task_id = ?", taskID)
 	query = applyFormalFindingScope(query, "")
-	query.Group("severity").
-		Scan(&rows)
-	updates := map[string]interface{}{"findings": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+	if err := query.Group(normalizedSeverityExpr).Scan(&rows).Error; err != nil {
+		return
+	}
+	counts := map[string]int64{
+		"critical": 0,
+		"high":     0,
+		"medium":   0,
+		"low":      0,
+		"info":     0,
+	}
 	total := int64(0)
 	for _, row := range rows {
 		total += row.Count
-		if _, ok := updates[row.Severity]; ok {
-			updates[row.Severity] = row.Count
+		key := strings.ToLower(strings.TrimSpace(row.Severity))
+		if _, ok := counts[key]; !ok {
+			key = "info"
 		}
+		counts[key] += row.Count
 	}
-	updates["findings"] = total
+	updates := map[string]interface{}{
+		"findings": total,
+		"critical": counts["critical"],
+		"high":     counts["high"],
+		"medium":   counts["medium"],
+		"low":      counts["low"],
+		"info":     counts["info"],
+	}
 	h.DB.Model(&models.ScanTask{}).Where("id = ?", taskID).Updates(updates)
 }

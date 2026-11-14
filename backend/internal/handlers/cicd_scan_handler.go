@@ -3,12 +3,12 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/aicr/platform/internal/models"
-	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
 )
 
@@ -86,18 +86,21 @@ func (h *Handler) CICDTriggerScan(c *gin.Context) {
 		return
 	}
 
+	var cleanupCallback func()
 	if req.CallbackURL != "" {
 		if err := h.saveCICDCallback(task.ID, req.CallbackURL, req.CallbackToken); err != nil {
+			h.cleanupPendingScanTask(task.ID)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_callback", "message": err.Error()})
 			return
 		}
+		cleanupCallback = func() {
+			if err := h.DB.Unscoped().Delete(&models.SystemSetting{}, "key = ?", cicdCallbackPrefix+task.ID).Error; err != nil {
+				log.Printf("[CICD] failed to clean up callback setting for task %s: %v", task.ID, err)
+			}
+		}
 	}
 
-	if err := scan.EnqueueScan(h.DB, &task, submissionCtx); err != nil {
-		if respondScanSubmissionPaused(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
+	if !h.enqueueScanWithCleanup(c, &task, submissionCtx, cleanupCallback) {
 		return
 	}
 	releaseSubmission()

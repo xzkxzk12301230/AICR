@@ -27,6 +27,8 @@ type semanticSource struct {
 type semanticClass struct {
 	name, qualified          string
 	parents                  []string
+	traits                   []string
+	traitAdapted             bool
 	fields                   map[string]string
 	methods                  []*semanticMethod
 	source                   *semanticSource
@@ -418,6 +420,29 @@ func parseSemanticMembers(c *semanticClass) {
 			i = end
 			continue
 		}
+		if s.language == "php" && t[i].text == "use" {
+			start := i + 1
+			for i++; i < c.close; i++ {
+				if t[i].text == "," || t[i].text == ";" || t[i].text == "{" {
+					if i > start {
+						c.traits = append(c.traits, strings.ReplaceAll(s.span(start, i-1), " ", ""))
+					}
+					start = i + 1
+					if t[i].text == "{" {
+						c.traitAdapted = true
+						if t[i].pair > i {
+							i = t[i].pair
+						}
+						break
+					}
+					if t[i].text == ";" {
+						break
+					}
+				}
+			}
+			segment = i + 1
+			continue
+		}
 		if t[i].text == "class" || t[i].text == "interface" || t[i].text == "trait" || t[i].text == "record" {
 			if i > 0 && (t[i-1].text == "::" || t[i-1].text == ".") {
 				continue
@@ -706,7 +731,7 @@ func parseSemanticCalls(m *semanticMethod) {
 		}
 		name := t[i-1].text
 		switch name {
-		case "if", "for", "while", "switch", "catch", "try", "synchronized", "function", "isset", "empty", "array", "return":
+		case "if", "elseif", "else", "for", "foreach", "while", "switch", "catch", "try", "synchronized", "function", "isset", "empty", "array", "return", "unset", "list", "echo", "print":
 			continue
 		}
 		call := &semanticCall{caller: m, name: name, start: i - 1, end: t[i].pair, line: t[i-1].line, endLine: t[t[i].pair].line}
@@ -740,7 +765,7 @@ func parseSemanticCalls(m *semanticMethod) {
 			call.start = i - 2
 			call.receiverType = name
 			call.name = "<constructor>"
-		} else {
+		} else if s.language != "php" {
 			call.receiverType = m.class.qualified
 		}
 		if call.receiver == "this" || call.receiver == "$this" || call.receiver == "self" || call.receiver == "static" {

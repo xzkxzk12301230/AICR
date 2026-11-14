@@ -178,6 +178,12 @@ func matchesAnyScanPattern(rel string, patterns []string) bool {
 
 func isScannableProjectFile(path string, extensions map[string]bool) bool {
 	base := strings.ToLower(filepath.Base(path))
+	// Application markdown is rendered input (for example Jetstream policy
+	// and terms pages). Include it in default collection; explicit targets
+	// and excludes are still applied by filterSelectedFiles afterwards.
+	if strings.EqualFold(filepath.Ext(path), ".md") && strings.Contains("/"+strings.ToLower(filepath.ToSlash(path)), "/resources/markdown/") {
+		return true
+	}
 	if extensions[strings.ToLower(filepath.Ext(path))] {
 		return true
 	}

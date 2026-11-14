@@ -1,15 +1,21 @@
 package scan
 
 import (
+	"path"
 	"strings"
 
 	"github.com/aicr/platform/internal/services/ai"
 )
 
+func isLockFile(filePath string) bool {
+	base := strings.ToLower(path.Base(filePath))
+	return base == "composer.lock" || base == "package-lock.json" || base == "yarn.lock" || base == "pnpm-lock.yaml" || base == "cargo.lock"
+}
+
 // Pages are complete source intervals, not claims of whole-file coverage. A
 // lookup is complete only when all intervals in the requested scope have been
 // delivered. Stable interval fingerprints advance retrieval beyond file heads.
-func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceReference, delivered, selected map[string]bool) ([]ai.RepositorySourceReference, bool) {
+func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceReference, delivered, selected map[string]bool, omitted ...func(ai.RepositorySourceReference)) ([]ai.RepositorySourceReference, bool) {
 	source := r.source(ref.FilePath)
 	if source.reason != "" {
 		return []ai.RepositorySourceReference{ref}, false
@@ -20,6 +26,52 @@ func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceRefere
 	start, end := max(0, ref.Line-1), min(len(lines), ref.EndLine)
 	if start >= end {
 		return []ai.RepositorySourceReference{ref}, false
+	}
+	if isLockFile(ref.FilePath) {
+		if treeJSON, _, ok := r.lockFileDependencyTree(ref.FilePath, ref.Symbol); ok {
+			page := ai.RepositorySourceReference{
+				Kind:          "dependency_lock_facts",
+				FilePath:      ref.FilePath,
+				Symbol:        ref.Symbol,
+				Line:          1,
+				EndLine:       1,
+				Code:          treeJSON,
+				Applicability: "依赖检索防火墙提取的结构化依赖 JSON 树；严禁逐页翻页拉取原始锁文件",
+			}
+			return []ai.RepositorySourceReference{page}, true
+		}
+		if ref.Symbol != "" {
+			for i, line := range lines {
+				if strings.Contains(line, ref.Symbol) {
+					startLine := max(0, i-2)
+					endLine := min(len(lines), i+30)
+					page := ai.RepositorySourceReference{
+						Kind:          "requested_source_page",
+						FilePath:      ref.FilePath,
+						Symbol:        ref.Symbol,
+						Line:          startLine + 1,
+						EndLine:       endLine,
+						Code:          strings.Join(lines[startLine:endLine], "\n"),
+						Applicability: "locked dependency package definition for " + ref.Symbol,
+					}
+					return []ai.RepositorySourceReference{page}, true
+				}
+			}
+		}
+		last := min(end, start+60)
+		if start < last {
+			page := ai.RepositorySourceReference{
+				Kind:          "requested_source_page",
+				FilePath:      ref.FilePath,
+				Symbol:        ref.Symbol,
+				Line:          start + 1,
+				EndLine:       last,
+				Code:          strings.Join(lines[start:last], "\n"),
+				Applicability: "lockfile excerpt; specify package name as symbol to lookup specific package version instead of paging entire lockfile",
+			}
+			return []ai.RepositorySourceReference{page}, true
+		}
+		return []ai.RepositorySourceReference{ref}, true
 	}
 	var pages []ai.RepositorySourceReference
 	var prior []ai.RepositorySourceReference
@@ -35,8 +87,13 @@ func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceRefere
 		if delivered[key] {
 			// A model may need an earlier interval again after prompt compaction.
 			// Return it separately from fresh progress; keep both windows bounded.
-			if len(prior) < 4 {
+			if len(prior) < 24 {
 				prior = append(prior, page)
+			} else {
+				complete = false // historical delivery is not current delivery
+				if len(omitted) > 0 {
+					omitted[0](page)
+				}
 			}
 			continue
 		}
@@ -46,6 +103,9 @@ func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceRefere
 		// prompts there stayed far below the 390K context (p90 58K tokens).
 		if len(pages) >= 8 {
 			complete = false
+			if len(omitted) > 0 {
+				omitted[0](page)
+			}
 			continue
 		}
 		pages = append(pages, page)

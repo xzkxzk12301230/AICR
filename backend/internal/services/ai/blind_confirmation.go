@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const BlindConfirmationPolicy = "blind-source-contract-v3-exact-lines-comment-context"
+const BlindConfirmationPolicy = "blind-source-contract-v4-unified-evidence"
 
 var blindConfirmationInstruction = promptText("blind_confirmation.md")
 
@@ -136,23 +136,7 @@ func withConfirmationSource(input AgentInput, f FindingInput) FindingInput {
 	return f
 }
 
-func confirmationCategory(f FindingInput) string {
-	text := strings.ToLower(strings.Join([]string{f.CWE, f.Title, f.Category, f.VulnerabilityType}, " "))
-	switch {
-	case textContainsAnyAgent(text, "cwe-89", "sql injection", "sql注入", "sql 注入") && !textContainsAnyAgent(text, "nosql", "cwe-943"):
-		return "sql"
-	case findingUsesDisclosureReview(f):
-		return "disclosure"
-	case textContainsAnyAgent(text, "cwe-639", "cwe-862", "cwe-863", "cwe-306", "cwe-285", "cwe-284", "越权", "授权", "访问控制", "idor", "authorization", "access control", "missing authentication"):
-		return "authorization"
-	case findingUsesLogicEvidence(f):
-		return "business_state"
-	case findingUsesIntrinsicEvidence(f):
-		return "intrinsic"
-	default:
-		return "taint"
-	}
-}
+func confirmationCategory(f FindingInput) string { return findingEvidenceContract(f) }
 
 func categoryConfirmationInstruction(f FindingInput) string {
 	switch confirmationCategory(f) {
@@ -172,6 +156,25 @@ func categoryConfirmationInstruction(f FindingInput) string {
 var confirmationSQLCall = regexp.MustCompile(`(?i)(?:\.|->|::)\s*(?:query\w*|execute\w*|exec|raw|selectOne|selectList|createNativeQuery)\s*\(`)
 var confirmationLiteralSQL = regexp.MustCompile("(?is)^\\s*(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`[^`]*`)\\s*([,)])")
 var confirmationSQLKeyword = regexp.MustCompile(`(?i)^\s*(?:SELECT|UPDATE|INSERT|DELETE|WITH|REPLACE|ALTER|DROP|CREATE)\b`)
+
+// ThinkPHP Db::raw (and analogous PHP ORM raw()) creates an expression. It
+// does not execute SQL. Keep the execution requirement on query/execute/etc.;
+// where/select and a raw expression alone cannot confirm an injection.
+var confirmationPHPRawBuilder = regexp.MustCompile(`(?i)(?:->|::)\s*raw\s*\(`)
+
+func confirmationSQLExecutionMask(filePath, mask string) string {
+	if !strings.HasSuffix(strings.ToLower(filePath), ".php") {
+		return mask
+	}
+	return confirmationPHPRawBuilder.ReplaceAllStringFunc(mask, func(match string) string {
+		return strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\r' {
+				return r
+			}
+			return ' '
+		}, match)
+	})
+}
 
 func confirmationHasDynamicSQLSink(code, mask string) bool {
 	for _, loc := range confirmationSQLCall.FindAllStringIndex(mask, -1) {
@@ -240,16 +243,24 @@ func confirmationMapperSQL(f FindingInput, n FindingChainNode) (execution, dynam
 
 func blindVerificationPrompt(prompt string, f FindingInput) string {
 	prompt = verificationPromptForFinding(prompt, f)
+	prompt += "\n" + blindConfirmationInstruction + "\n" + categoryConfirmationInstruction(f)
 	if category := confirmationCategory(f); category == "authorization" || category == "business_state" {
+		// Apply after every schema is appended. The independent-review schema
+		// otherwise reintroduced source/sink roles after the logic contract.
 		prompt = strings.ReplaceAll(prompt, `"role":"source|propagation|sink|defense"`, `"role":"entry|subject|object|guard|state_check|effect|commit"`)
 	}
-	return prompt + "\n" + blindConfirmationInstruction + "\n" + categoryConfirmationInstruction(f)
+	return prompt
 }
 
 // These checks establish necessary source facts, NOT exploitability. Semantic
 // actor/guard/alias validation remains the independent model + final sink gate.
 // Never auto-reject because a fact is absent or a framework is unrecognized.
 func confirmationContractErrors(f FindingInput, d findingVerificationDecision) []string {
+	resolved := resolveVerificationEvidenceIDs(f, d)
+	if containsChainString(resolved.MissingEvidence, "invalid_evidence_id") {
+		return []string{"source: invalid or conflicting evidence_id"}
+	}
+	d = resolved
 	d = normalizeFindingVerificationDecision(d)
 	if d.VerificationStatus != "confirmed" && d.VerificationStatus != "rejected" {
 		return nil
@@ -271,8 +282,9 @@ func confirmationContractErrors(f FindingInput, d findingVerificationDecision) [
 		roles[role] = true
 		if role == "sink" {
 			mapper, dynamicMapper := confirmationMapperSQL(f, n)
-			sqlExecution = sqlExecution || mapper || confirmationSQLCall.MatchString(mask)
-			dynamicSQL = dynamicSQL || dynamicMapper || confirmationHasDynamicSQLSink(code, mask)
+			executionMask := confirmationSQLExecutionMask(n.FilePath, mask)
+			sqlExecution = sqlExecution || mapper || confirmationSQLCall.MatchString(executionMask)
+			dynamicSQL = dynamicSQL || dynamicMapper || confirmationHasDynamicSQLSink(code, executionMask)
 		}
 	}
 	if boundCount == 0 {
@@ -346,6 +358,9 @@ func confirmationNodeSource(f FindingInput, n FindingChainNode) (string, string,
 // verbatim at its path/line; executable is empty when the quoted lines are
 // only comments.
 func confirmationNodeQuote(f FindingInput, n FindingChainNode) (window, executable string, quoted bool) {
+	if n.EvidenceID != "" && (f.RepositoryEvidence == nil || !resolveEvidenceNode(&n, f.RepositoryEvidence.References)) {
+		return "", "", false
+	}
 	if f.RepositoryEvidence == nil || n.Line < 1 || strings.TrimSpace(n.Evidence) == "" {
 		return "", "", false
 	}
@@ -427,6 +442,7 @@ func independentDecisionBase(f FindingInput) FindingInput {
 // Replace model-provided function context with the host's original interval.
 // Final variable/binding checks must not operate on an invented function body.
 func bindIndependentDecisionNodes(f FindingInput, d findingVerificationDecision) []FindingChainNode {
+	d = resolveVerificationEvidenceIDs(f, d)
 	var nodes []FindingChainNode
 	for _, n := range d.ChainNodes {
 		if _, _, ok := confirmationNodeSource(f, n); !ok {
@@ -448,6 +464,7 @@ func bindIndependentDecisionNodes(f FindingInput, d findingVerificationDecision)
 }
 
 func enforceConfirmationContract(f FindingInput, d findingVerificationDecision) findingVerificationDecision {
+	d = resolveVerificationEvidenceIDs(f, d)
 	d = normalizeFindingVerificationDecision(d)
 	errors := confirmationContractErrors(f, d)
 	if d.VerificationStatus == "confirmed" {

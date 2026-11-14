@@ -30,10 +30,13 @@ type Review struct {
 }
 
 type syncer struct {
-	db       *gorm.DB
-	now      time.Time
-	tasks    map[string]*models.ScanTask
-	projects map[string]*models.Project
+	db            *gorm.DB
+	now           time.Time
+	tasks         map[string]*models.ScanTask
+	projects      map[string]*models.Project
+	trackCache    map[string]*models.FindingTrack
+	latestCache   map[string]*models.Finding
+	earliestCache map[string]*models.Finding
 }
 
 func newSyncer(db *gorm.DB) *syncer {
@@ -87,6 +90,15 @@ func SyncRows(db *gorm.DB, rowIDs []string) error {
 	if err != nil {
 		return err
 	}
+	var trackIDs []string
+	for _, row := range rows {
+		if row.TrackID != "" {
+			trackIDs = append(trackIDs, row.TrackID)
+		}
+	}
+	if err := s.preloadObservations(trackIDs); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, row := range rows {
 		if row.TrackID == "" || seen[row.TrackID] {
@@ -106,6 +118,9 @@ func SyncTracks(db *gorm.DB, trackIDs []string) error {
 	mu.Lock()
 	defer mu.Unlock()
 	s := newSyncer(db)
+	if err := s.preloadObservations(trackIDs); err != nil {
+		return err
+	}
 	seen := map[string]bool{}
 	for _, id := range trackIDs {
 		id = strings.TrimSpace(id)
@@ -136,7 +151,7 @@ func (s *syncer) linkRows(rowIDs []string) ([]models.Finding, error) {
 		return nil, nil
 	}
 	var rows []models.Finding
-	if err := s.db.Unscoped().Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := trackingFindings(s.db.Unscoped()).Where("id IN ?", ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	pendingScans := map[string]bool{}
@@ -148,6 +163,7 @@ func (s *syncer) linkRows(rowIDs []string) ([]models.Finding, error) {
 	if len(pendingScans) == 0 {
 		return rows, nil
 	}
+	relinked := false
 	for scanID := range pendingScans {
 		task := s.task(scanID)
 		if task == nil || task.TracksSyncedAt == nil {
@@ -157,9 +173,13 @@ func (s *syncer) linkRows(rowIDs []string) ([]models.Finding, error) {
 		if err := s.observeScan(scanID, false); err != nil {
 			return nil, err
 		}
+		relinked = true
+	}
+	if !relinked {
+		return rows, nil
 	}
 	rows = rows[:0]
-	if err := s.db.Unscoped().Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := trackingFindings(s.db.Unscoped()).Where("id IN ?", ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -198,7 +218,7 @@ func (s *syncer) observeScan(scanID string, allowResolve bool) error {
 	}
 
 	var rows []models.Finding
-	if err := s.db.Where("scan_task_id = ?", task.ID).Order("line_number ASC, id ASC").Find(&rows).Error; err != nil {
+	if err := trackingFindings(s.db).Where("scan_task_id = ?", task.ID).Order("line_number ASC, id ASC").Find(&rows).Error; err != nil {
 		return err
 	}
 	observations := make([]Observation, len(rows))
@@ -320,6 +340,9 @@ func (s *syncer) observeScan(scanID string, allowResolve bool) error {
 			}
 			touch(assigned[i])
 		}
+		if err := ts.preloadObservations(touched); err != nil {
+			return err
+		}
 		for _, id := range touched {
 			if err := ts.recompute(id, nil, nil); err != nil {
 				return err
@@ -376,13 +399,44 @@ func ResolvableScan(task *models.ScanTask) bool {
 	}
 	config := map[string]interface{}{}
 	if json.Unmarshal([]byte(task.Config), &config) == nil {
-		for _, key := range []string{"changed_files", "files", "paths"} {
-			if list, ok := config[key].([]interface{}); ok && len(list) > 0 {
+		for _, key := range []string{"changed_files", "files", "paths", "target_files", "exclude_patterns"} {
+			if hasNonEmptyScanFilter(config[key]) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func hasNonEmptyScanFilter(raw interface{}) bool {
+	switch val := raw.(type) {
+	case []interface{}:
+		for _, item := range val {
+			if s, ok := item.(string); ok {
+				if hasNonSpace(s) {
+					return true
+				}
+				continue
+			}
+			if item != nil {
+				return true
+			}
+		}
+	case string:
+		return hasNonSpace(val)
+	}
+	return false
+}
+
+func hasNonSpace(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '\r', '\n':
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func (s *syncer) resolveUnseen(task *models.ScanTask, branch, commit string, observed map[string]bool) error {
@@ -431,12 +485,19 @@ func liveRows(db *gorm.DB) *gorm.DB {
 }
 
 func (s *syncer) observation(trackID string, newest bool) (*models.Finding, bool, error) {
+	cache := s.latestCache
+	if !newest {
+		cache = s.earliestCache
+	}
+	if row, loaded := cache[trackID]; loaded {
+		return row, row != nil, nil
+	}
 	order := "scan_tasks.created_at DESC, findings.created_at DESC, findings.id DESC"
 	if !newest {
 		order = "scan_tasks.created_at ASC, findings.created_at ASC, findings.id ASC"
 	}
 	var rows []models.Finding
-	if err := liveRows(s.db).Select("findings.*").Where("findings.track_id = ?", trackID).
+	if err := trackingFindings(liveRows(s.db)).Where("findings.track_id = ?", trackID).
 		Order(order).Limit(1).Find(&rows).Error; err != nil {
 		return nil, false, err
 	}
@@ -450,7 +511,12 @@ func (s *syncer) observation(trackID string, newest bool) (*models.Finding, bool
 // when an analyst just changed reviewedRow.
 func (s *syncer) recompute(trackID string, review *Review, reviewedRow *models.Finding) error {
 	var track models.FindingTrack
-	if err := s.db.First(&track, "id = ?", trackID).Error; err != nil {
+	if cached, loaded := s.trackCache[trackID]; loaded {
+		if cached == nil {
+			return nil
+		}
+		track = *cached
+	} else if err := s.db.First(&track, "id = ?", trackID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil
 		}
@@ -521,7 +587,7 @@ func (s *syncer) recompute(trackID string, review *Review, reviewedRow *models.F
 	if earliest, found, err := s.observation(trackID, false); err != nil {
 		return err
 	} else if found {
-		if first := s.task(earliest.ScanTaskID); first != nil && (track.FirstSeenScanID == "" || first.CreatedAt.Before(track.CreatedAt)) {
+		if first := s.task(earliest.ScanTaskID); first != nil && (track.FirstSeenScanID == "" || track.FirstSeenScanID != first.ID || first.CreatedAt.Before(track.CreatedAt)) {
 			track.FirstSeenScanID = first.ID
 			track.CreatedAt = first.CreatedAt
 		}

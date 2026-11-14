@@ -94,14 +94,14 @@ func repairDecisionNodeShapes(nodes []FindingChainNode) []FindingChainNode {
 
 func recoveryRequestKind(kind string) bool {
 	switch kind {
-	case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "laravel_route", "quota_usage_point":
+	case "search_files", "search_declarations", "search_schema", "callers", "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "laravel_route", "thinkphp_route", "quota_usage_point":
 		return true
 	}
 	return false
 }
 
 func verificationPromptForFinding(prompt string, finding FindingInput) string {
-	prompt += "\n" + verificationDecisionOutputContract
+	prompt += "\n" + verificationDecisionOutputContract + "\n" + evidenceIDInstruction + structuredLookupInstruction + "\nHOST EVIDENCE CONTRACT: " + findingEvidenceContract(finding) + ". This determines which proof roles and facets apply, regardless of scanner provenance or prose labels.\n" + categoryConfirmationInstruction(finding)
 	if !strings.Contains(prompt, frameworkDefenseContract) {
 		prompt += "\n" + frameworkDefenseInstruction([]FindingInput{finding})
 	}
@@ -118,11 +118,11 @@ func verificationPromptForFinding(prompt string, finding FindingInput) string {
 		return prompt
 	}
 	prompt = strings.ReplaceAll(prompt, `"role":"source|propagation|sink|defense"`, `"role":"entry|subject|object|guard|state_check|effect|commit"`)
-	return prompt + "\nMANDATORY LOGIC OUTPUT: chain_nodes must contain source-backed entry, object/state_check and effect/commit for a confirmed result. Each node requires name, file_path, original line and exact evidence. If unsupported, request exact missing evidence; never fabricate these nodes."
+	return prompt + "\nMANDATORY LOGIC OUTPUT: chain_nodes must contain source-backed entry, object/state_check and effect/commit for a confirmed result. Bind each node using host evidence_id and evidence_offset, or file_path, original line and exact evidence when no ID is available. If unsupported, request exact missing evidence; never fabricate these nodes."
 }
 
-func findingUsesDisclosureReview(finding FindingInput) bool {
-	return textContainsAnyAgent(strings.ToLower(strings.Join([]string{finding.CWE, finding.Title, finding.Category}, " ")), "cwe-200", "cwe-209", "cwe-532", "敏感信息泄露", "会话 id 泄露", "session id disclosure")
+func findingUsesDisclosureReview(f FindingInput) bool {
+	return findingEvidenceContract(f) == "disclosure"
 }
 
 func findingUsesCORSReview(finding FindingInput) bool {
@@ -133,6 +133,11 @@ func findingUsesCORSReview(finding FindingInput) bool {
 // Diagnose the same contract that recovery checks. Never manufacture a role,
 // facet, guard or proof while repairing model output.
 func verificationRepairErrors(f FindingInput, d findingVerificationDecision) []string {
+	resolved := resolveVerificationEvidenceIDs(f, d)
+	if containsChainString(resolved.MissingEvidence, "invalid_evidence_id") {
+		return []string{"source: invalid or conflicting evidence_id"}
+	}
+	d = resolved
 	d = normalizeFindingVerificationDecision(d)
 	var errors []string
 	if !findingUsesIntrinsicEvidence(f) {

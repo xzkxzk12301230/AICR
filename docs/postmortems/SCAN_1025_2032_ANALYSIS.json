@@ -1,0 +1,1688 @@
+{
+  "title": "scan-tasks-since-1025-2032 告警分析（仅分析）",
+  "analysis_date": "2026-10-26",
+  "scope": "读取四个任务的 task_summary、agent_checkpoints、findings 和完整后端日志，并对照当前源码；未修改业务代码、配置或提示词，未发起模型请求或重扫。",
+  "counting_notes": [
+    "业务链主原因每任务一类；检索细因可重叠；unknown 按检查维度统计。",
+    "候选补证告警包含 blocked trace 和缺失证据中的执行失败标记，不能只数 trace.blocked。",
+    "needs_review 包含外部事实、业务规则和其他待复核候选；不等于自动补证告警数，也不等于已确认漏洞。",
+    "对比使用同项目最近一次导出：jshERP 为 10-24，其余为 10-25 上午；idurar 上午两次运行只按一个业务链基线比较。",
+    "来源指纹相同，但内置提示词、检索策略及 Analyzer/Confirmer 模型变化，不是单变量实验。"
+  ],
+  "totals": {
+    "chain_jobs": 1814,
+    "chain_incomplete": 608,
+    "latest_same_project_baseline_incomplete": 430,
+    "increase": 178,
+    "primary_reasons": {
+      "no_new": 274,
+      "budget": 94,
+      "unclosed": 107,
+      "source_not_in_scan": 4,
+      "contract": 122,
+      "round_limit": 7
+    },
+    "candidate_warnings": 70,
+    "all_needs_review": 171,
+    "high_or_critical_needs_review": 65
+  },
+  "projects": [
+    {
+      "project": "idurar",
+      "export": "scan-tasks-since-1025-2032\\idurar-erp-crm-master-1025-20h33",
+      "task_id": "9d0711d7-e4eb-4682-94ce-63ee9df66fee",
+      "status": "completed_with_warnings",
+      "duration_seconds": 6326,
+      "baseline_export": "idurar-erp-crm-master-1025-08h45",
+      "same_source_fingerprint": true,
+      "llm": {
+        "model": "fast",
+        "top_p": 1,
+        "provider": "sec_llm",
+        "concurrency": 12,
+        "temperature": 0,
+        "deterministic": true,
+        "scanner_model": "fast",
+        "analyzer_model": "agent",
+        "context_window": 390000,
+        "execution_mode": "production_full",
+        "per_task_burst": 12,
+        "confirmer_model": "agent",
+        "timeout_seconds": 900,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "max_output_tokens": 8192,
+        "requests_per_second": 6,
+        "per_task_concurrency": 5
+      },
+      "prompt_version": "prompts-33a48377f0a3",
+      "custom_prompts": "",
+      "policies": {
+        "evidence_lookup_policy": "structured-class-caller-window-provenance-20261025",
+        "source_selection_policy": "selection-read-provenance-v1",
+        "evidence_followup_policy": "risk-ranked-evidence-followup-v1",
+        "evidence_recovery_policy": "evidence-recovery-v20-manifest-source-provenance",
+        "business_chain_audit_policy": "business-chain-v15-scoped-manifest-navigation",
+        "llm_completion_recovery_policy": "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback"
+      },
+      "previous": {
+        "incomplete": 31,
+        "contract": 9,
+        "budget": 10,
+        "no_new": 9,
+        "unclosed": 2,
+        "candidate_warning": [
+          11,
+          13
+        ],
+        "all_needs_review": [
+          19,
+          20
+        ]
+      },
+      "chain_jobs": 115,
+      "incomplete": 49,
+      "primary_reasons": {
+        "no_new": 8,
+        "budget": 11,
+        "unclosed": 1,
+        "source_not_in_scan": 0,
+        "contract": 29,
+        "round_limit": 0
+      },
+      "contract_failure_types": {
+        "invalid_check_contract": 10,
+        "invalid_chain_response": 19
+      },
+      "contract_detail_job_counts_overlapping": {
+        "source_mismatch": 8,
+        "missing_dimensions_after_validation_or_merge": 10,
+        "invalid_evidence_id_or_conflicting_coordinates": 2
+      },
+      "budget_stop_types": {
+        "token_budget": 8,
+        "logical_call_budget": 3
+      },
+      "unknown_dimensions": {
+        "state_transition": 18,
+        "idempotency": 28,
+        "object_ownership": 20,
+        "amount_integrity": 7,
+        "transaction_boundary": 14
+      },
+      "candidate_warning_count": 4,
+      "all_needs_review": 10,
+      "review_severities": {
+        "info": 3,
+        "high": 4,
+        "medium": 2,
+        "low": 1
+      },
+      "candidate_recovery_stops": {
+        "external_evidence_required": 3,
+        "decision_reached": 3,
+        "round_limit": 2,
+        "no_trace": 1,
+        "incomplete_verification_fields": 1
+      },
+      "round_limit_last_round": {
+        "4": 1,
+        "5": 1
+      },
+      "round_limit_last_added": {
+        "0": 2
+      },
+      "high_risk_review_items": [
+        {
+          "id": "f1d42c2f-abde-46a0-9a32-75c9dd539b13",
+          "title": "NoSQL 注入",
+          "severity": "high",
+          "file": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/paginatedList.js",
+          "line": 15,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 11,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "01212161-15e7-4995-b95b-e4434fd517dc",
+          "title": "密码重置令牌可预测且缺乏速率限制导致暴力破解风险",
+          "severity": "high",
+          "file": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js",
+          "line": 30,
+          "automated": false,
+          "stop": null,
+          "stage": null,
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "d66a9600-17cd-4449-986f-e95fc1eb7ead",
+          "title": "支付金额更新逻辑缺陷导致潜在超额支付或负数支付",
+          "severity": "high",
+          "file": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js",
+          "line": 31,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "6efa93fe-015c-44ce-9fce-828ac69c29bd",
+          "title": "账户验证令牌使用非密码学安全随机标识",
+          "severity": "high",
+          "file": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js",
+          "line": 46,
+          "automated": true,
+          "stop": "decision_reached",
+          "stage": "analyzer",
+          "last_round": 1,
+          "added": 4,
+          "missing": [],
+          "validation_errors": []
+        }
+      ]
+    },
+    {
+      "project": "java",
+      "export": "scan-tasks-since-1025-2032\\java-1025-20h33",
+      "task_id": "aa56436a-c71d-41cd-b16f-f2d788c5d8ae",
+      "status": "completed_with_warnings",
+      "duration_seconds": 1094,
+      "baseline_export": "java-1025-08h45",
+      "same_source_fingerprint": true,
+      "llm": {
+        "model": "fast",
+        "top_p": 1,
+        "provider": "sec_llm",
+        "concurrency": 12,
+        "temperature": 0,
+        "deterministic": true,
+        "scanner_model": "fast",
+        "analyzer_model": "agent",
+        "context_window": 390000,
+        "execution_mode": "production_full",
+        "per_task_burst": 12,
+        "confirmer_model": "agent",
+        "timeout_seconds": 900,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "max_output_tokens": 8192,
+        "requests_per_second": 6,
+        "per_task_concurrency": 5
+      },
+      "prompt_version": "prompts-33a48377f0a3",
+      "custom_prompts": "",
+      "policies": {
+        "evidence_lookup_policy": "structured-class-caller-window-provenance-20261025",
+        "source_selection_policy": "selection-read-provenance-v1",
+        "evidence_followup_policy": "risk-ranked-evidence-followup-v1",
+        "evidence_recovery_policy": "evidence-recovery-v20-manifest-source-provenance",
+        "business_chain_audit_policy": "business-chain-v15-scoped-manifest-navigation",
+        "llm_completion_recovery_policy": "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback"
+      },
+      "previous": {
+        "incomplete": 1,
+        "contract": 0,
+        "budget": 0,
+        "no_new": 1,
+        "unclosed": 0,
+        "candidate_warning": 3,
+        "all_needs_review": 6
+      },
+      "chain_jobs": 37,
+      "incomplete": 2,
+      "primary_reasons": {
+        "no_new": 0,
+        "budget": 0,
+        "unclosed": 0,
+        "source_not_in_scan": 0,
+        "contract": 2,
+        "round_limit": 0
+      },
+      "contract_failure_types": {
+        "invalid_chain_response": 2
+      },
+      "contract_detail_job_counts_overlapping": {},
+      "budget_stop_types": {},
+      "unknown_dimensions": {},
+      "candidate_warning_count": 0,
+      "all_needs_review": 0,
+      "review_severities": {},
+      "candidate_recovery_stops": {},
+      "round_limit_last_round": {},
+      "round_limit_last_added": {},
+      "high_risk_review_items": []
+    },
+    {
+      "project": "jshERP",
+      "export": "scan-tasks-since-1025-2032\\jshERP-master-1025-20h33",
+      "task_id": "eb4f15b0-0628-4431-90a3-345a94c6b59d",
+      "status": "completed_with_warnings",
+      "duration_seconds": 37568,
+      "baseline_export": "jshERP-master-1024-13h45",
+      "same_source_fingerprint": true,
+      "llm": {
+        "model": "fast",
+        "top_p": 1,
+        "provider": "sec_llm",
+        "concurrency": 12,
+        "temperature": 0,
+        "deterministic": true,
+        "scanner_model": "fast",
+        "analyzer_model": "agent",
+        "context_window": 390000,
+        "execution_mode": "production_full",
+        "per_task_burst": 12,
+        "confirmer_model": "agent",
+        "timeout_seconds": 900,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "max_output_tokens": 8192,
+        "requests_per_second": 6,
+        "per_task_concurrency": 5
+      },
+      "prompt_version": "prompts-33a48377f0a3",
+      "custom_prompts": "",
+      "policies": {
+        "evidence_lookup_policy": "structured-class-caller-window-provenance-20261025",
+        "source_selection_policy": "selection-read-provenance-v1",
+        "evidence_followup_policy": "risk-ranked-evidence-followup-v1",
+        "evidence_recovery_policy": "evidence-recovery-v20-manifest-source-provenance",
+        "business_chain_audit_policy": "business-chain-v15-scoped-manifest-navigation",
+        "llm_completion_recovery_policy": "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback"
+      },
+      "previous": {
+        "incomplete": 175,
+        "contract": 9,
+        "budget": 27,
+        "no_new": 126,
+        "unclosed": 12,
+        "candidate_warning": 109,
+        "all_needs_review": 139
+      },
+      "chain_jobs": 750,
+      "incomplete": 245,
+      "primary_reasons": {
+        "no_new": 158,
+        "budget": 36,
+        "unclosed": 29,
+        "source_not_in_scan": 0,
+        "contract": 20,
+        "round_limit": 2
+      },
+      "contract_failure_types": {
+        "invalid_check_contract": 19,
+        "invalid_chain_response": 1
+      },
+      "contract_detail_job_counts_overlapping": {
+        "invalid_evidence_id_or_conflicting_coordinates": 10,
+        "missing_dimensions_after_validation_or_merge": 19,
+        "source_mismatch": 9
+      },
+      "budget_stop_types": {
+        "token_budget": 35,
+        "logical_call_budget": 1
+      },
+      "unknown_dimensions": {
+        "object_ownership": 172,
+        "state_transition": 154,
+        "idempotency": 158,
+        "transaction_boundary": 115,
+        "amount_integrity": 81,
+        "tenant_isolation": 41
+      },
+      "candidate_warning_count": 55,
+      "all_needs_review": 135,
+      "review_severities": {
+        "info": 38,
+        "high": 57,
+        "medium": 38,
+        "critical": 2
+      },
+      "candidate_recovery_stops": {
+        "external_evidence_required": 60,
+        "round_limit": 51,
+        "no_trace": 11,
+        "decision_reached": 11,
+        "invalid_output": 1,
+        "no_new_evidence": 1
+      },
+      "round_limit_last_round": {
+        "5": 11,
+        "4": 33,
+        "6": 7
+      },
+      "round_limit_last_added": {
+        "0": 40,
+        "1": 6,
+        "12": 1,
+        "2": 2,
+        "5": 2
+      },
+      "high_risk_review_items": [
+        {
+          "id": "e20c22cc-998c-4493-a9e6-4dcd27e201cb",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/OrderUtils.java",
+          "line": 21,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "reference_not_found:com.jsh.erp.utils.QueryUtils#order:",
+            "reference_search_ambiguous:com.jsh.erp.utils.OrderUtils#getOrderString:"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "728bd589-7267-47f5-9248-53bb6060444b",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/OrderUtils.java",
+          "line": 26,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 6,
+          "added": 1,
+          "missing": [
+            "reference_not_found:com.jsh.erp.utils.QueryUtils#order:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/QueryUtils.java"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "5b873cf3-d1c1-4c19-874d-fabec8ef226e",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/OrderUtils.java",
+          "line": 37,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 5,
+          "added": 0,
+          "missing": [
+            "inventory_not_found",
+            "inventory_partial"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "c378aa96-0762-45ca-8e58-6724a2bc9391",
+          "title": "路径遍历",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java",
+          "line": 40,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 5,
+          "added": 12,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "b3d2e52e-3931-42b0-b05b-4c685848a30c",
+          "title": "批量删除接口缺乏显式租户隔离，依赖拦截器可能导致越权删除",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/MaterialExtendMapperEx.xml",
+          "line": 46,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 5,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "9a380bb4-6c2b-4727-a0df-653cfd1ca845",
+          "title": "功能菜单信息接口存在越权访问风险 (IDOR)",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+          "line": 51,
+          "automated": false,
+          "stop": null,
+          "stage": null,
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "64b02f61-2fea-4aff-bc5f-041ee21ffdda",
+          "title": "新增商品扩展信息接口缺少对象级授权校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/MaterialExtendController.java",
+          "line": 54,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "ecefd140-cb75-47d8-8957-4df421090b60",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/OrderUtils.java",
+          "line": 60,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 5,
+          "added": 0,
+          "missing": [
+            "reference_not_found:com.jsh.erp.utils.QueryUtils#order:"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "648b0f0e-16d6-4c74-8b46-28c8eaa04559",
+          "title": "租户隔离缺失：新增部门时未强制覆盖租户ID，允许前端篡改 tenant_id",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/OrganizationService.java",
+          "line": 63,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "ee0258e0-6fb9-44f2-b199-892947300659",
+          "title": "DepotHead 信息获取接口存在水平越权风险",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/DepotHeadController.java",
+          "line": 63,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "63e857b8-a118-4e15-a9aa-84cdc015dd86",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/OrderUtils.java",
+          "line": 64,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 6,
+          "added": 0,
+          "missing": [
+            "reference_search_ambiguous:getOrderString:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/OrderUtils.java",
+            "reference_not_found:QueryUtils.order:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/QueryUtils.java",
+            "outside_scan_selection:jshERP-master/jshERP-boot/src/main/resources/mapper_xml"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "726c673b-9df3-4581-bccb-ba86d68cc3fe",
+          "title": "路径遍历",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java",
+          "line": 66,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "local_lookup_unresolved:com.jsh.erp.utils.FileUtils#listFile(String):jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "07767d5e-59ae-4346-a85d-fedd98826e3e",
+          "title": "批量删除接口缺乏对象归属校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/MaterialExtendController.java",
+          "line": 78,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "244e8593-8357-4489-8283-6123edd65d3c",
+          "title": "角色更新接口缺乏对象级授权校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java",
+          "line": 78,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 2,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "2def0525-78de-4008-96d4-5b8159dbb254",
+          "title": "对象级授权缺失：任意财务单据删除",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/AccountHeadController.java",
+          "line": 79,
+          "automated": true,
+          "stop": "invalid_output",
+          "stage": "confirmer",
+          "last_round": 6,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "844d312a-4b4b-465d-ac1d-ecfda1717ce3",
+          "title": "日志插入接口存在越权写入风险（用户ID和租户ID可伪造）",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java",
+          "line": 84,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "c26b1f7e-49f9-4193-ba5e-495611d45d1c",
+          "title": "商品属性更新接口缺乏对象归属权校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialAttributeService.java",
+          "line": 93,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 3,
+          "added": 0,
+          "missing": [
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialAttributeService.java:nested_execution_scope_not_resolved:73",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialAttributeService.java:nested_execution_scope_not_resolved:91",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialAttributeService.java:93 updateByPrimaryKeySelective declaration_only",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialAttributeService.java:95 append receiver_type_unresolved",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialAttributeService.java:95 toString receiver_type_unresolved",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:nested_execution_scope_not_resolved:84",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:nested_execution_scope_not_resolved:96",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:135 getLocalIp method_signature_unresolved:com.jsh.erp.service.LogService#getLocalIp",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:137 getCountByIpAndDate declaration_only",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:142 <constructor> method_signature_unresolved:com.jsh.erp.datasource.entities.Log#Log",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:145 getLocalIp method_signature_unresolved:com.jsh.erp.service.LogService#getLocalIp",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java:150 insertSelective declaration_only",
+            "repository_call_window",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/MaterialAttributeController.java:76 returnStr method_signature_unresolved:com.jsh.erp.controller.MaterialAttributeController#returnStr",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java:nested_execution_scope_not_resolved:156",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java:nested_execution_scope_not_resolved:178",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java:nested_execution_scope_not_resolved:650",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/Tools.java:137 format receiver_type_unresolved",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RedisService.java:180 get receiver_type_unresolved",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RedisService.java:181 get receiver_type_unresolved",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RedisService.java:183 delete receiver_type_unresolved",
+            "repository_method_window",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/config/TenantConfig.java:nested_execution_scope_not_resolved:31",
+            "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/config/TenantConfig.java:nested_execution_scope_not_resolved:71",
+            "repository_reference_window"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "5788f8b4-d204-4406-ac1d-6bbf1b6671c8",
+          "title": "租户隔离绕过：通过请求体注入tenantId",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/PersonService.java",
+          "line": 98,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "9ec24cf2-5514-429c-9f49-8ee09d77c3c5",
+          "title": "多租户隔离潜在失效：新增操作未显式设置租户ID",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/PersonService.java",
+          "line": 98,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "1ef47b35-441f-49bb-9d24-8d81fab0d6dd",
+          "title": "对象级授权缺失：任意财务单据审核/反审核",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/AccountHeadController.java",
+          "line": 101,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "382b4994-3d8a-4b47-a93f-1332a1c683e0",
+          "title": "系统配置新增接口缺乏权限校验及租户ID强制覆盖",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/SystemConfigService.java",
+          "line": 104,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "a07dd98f-bf07-405f-8a1f-f70de819cb72",
+          "title": "系统配置新增接口存在越权写入风险（租户ID未校验）",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/SystemConfigService.java",
+          "line": 104,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "238f0760-8f40-45ef-b07a-c19237235545",
+          "title": "租户隔离绕过：客户端可伪造 tenant_id",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialPropertyService.java",
+          "line": 112,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 2,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "9f595041-44e0-4fd2-a55a-cb648c0d1a7d",
+          "title": "Semgrep 安全规则命中（opt.aicr-rules.semgrep.aicr-js-eval）",
+          "severity": "critical",
+          "file": "jshERP-master/jshERP-web/src/utils/util.js",
+          "line": 113,
+          "automated": false,
+          "stop": null,
+          "stage": null,
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "bedf6ba9-cd6b-47c3-a3c1-7e794f3bf7f5",
+          "title": "动态路由配置中的 eval 代码注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-web/public/static/translate.js",
+          "line": 113,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "8a0702d7-f1a9-4a3d-af35-d1342e04eb3b",
+          "title": "租户隔离绕过：INSERT 语句显式包含 tenant_id 导致可能接受客户端传入的租户 ID",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/UnitMapper.xml",
+          "line": 114,
+          "automated": false,
+          "stop": null,
+          "stage": null,
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "a27c2692-4483-4ac6-b67b-1f9168fad8bc",
+          "title": "MyBatis ${orderByClause} 动态排序字段注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/DepotHeadMapper.xml",
+          "line": 117,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "reference_not_found:com.jsh.erp.datasource.entities.DepotHeadExample#setOrderByClause:"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "955d65d5-3c4a-4617-b958-1cfc2700ee5c",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/QueryUtils.java",
+          "line": 118,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 5,
+          "added": 1,
+          "missing": [
+            "reference_not_found:com.jsh.erp.utils.QueryUtils#filter:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp",
+            "inventory_partial"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "ec1c16cb-a80b-416a-be55-58404ee56abb",
+          "title": "批量设置角色状态接口缺乏对象级授权校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java",
+          "line": 121,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "acbdb10b-11ca-43e4-9ce9-c792b86d0044",
+          "title": "租户ID注入导致跨租户数据写入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialCategoryService.java",
+          "line": 122,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "bc559146-0162-4dae-89dd-ed0960cf5bcb",
+          "title": "角色创建接口存在租户隔离绕过风险",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+          "line": 123,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "46b1f42b-959f-44e3-b98c-2578f24c618a",
+          "title": "租户隔离绕过：允许用户修改记录的 tenant_id 字段",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialPropertyService.java",
+          "line": 126,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 3,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "6731ad31-07fa-4230-90fc-3ef35c1dbdd5",
+          "title": "水平越权删除商品 (IDOR)",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/MaterialController.java",
+          "line": 128,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "b5d90999-ecbc-4ced-b3ed-db5a81fa4d39",
+          "title": "SQL 注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/QueryUtils.java",
+          "line": 128,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 6,
+          "added": 0,
+          "missing": [
+            "reference_not_found:com.jsh.erp.utils.QueryUtils#filter:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/QueryUtils.java"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "d9b5b8b2-a16b-4b11-a33b-09031f87debf",
+          "title": "路径遍历",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java",
+          "line": 131,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "local_lookup_unresolved:com.jsh.erp.utils.FileUtils#createFile(String):jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java",
+            "local_lookup_unresolved:com.jsh.erp.utils.FileUtils#createFile(String,String):jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "c9a27046-cbd0-4fdb-9bb4-826be8eeeec2",
+          "title": "用户创建时租户ID未强制绑定，可能导致租户隔离失效",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java",
+          "line": 156,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "bc1dd4fc-21a8-46a1-a82d-f5311a533f36",
+          "title": "路径遍历",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java",
+          "line": 185,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "18bef60f-6588-4a19-89a1-550323b15167",
+          "title": "账户余额字段可被直接篡改",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/AccountService.java",
+          "line": 188,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "00c6ea5d-27b7-4ef7-b38d-d144a521a9cf",
+          "title": "租户ID可被显式更新导致隔离失效风险",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/MaterialCurrentStockMapper.xml",
+          "line": 203,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "a1622ffd-5b18-4391-a849-53dc7ef6a0d7",
+          "title": "自定义 Mapper 删除操作可能绕过租户隔离",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+          "line": 205,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 2,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "ca1175bd-643f-4397-ba8d-06ea70d5f87a",
+          "title": "商品更新接口存在租户ID篡改风险",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialService.java",
+          "line": 207,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "339dc8b5-a40f-45a0-b4ad-812fe61313ce",
+          "title": "路径遍历",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/FileUtils.java",
+          "line": 228,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "f91d8301-6524-4932-b501-c8174519120e",
+          "title": "越权访问：findRoleFunction 接口使用客户端传入的 keyId 查询角色功能权限",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+          "line": 234,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "a4f81b89-f4f3-4922-88f4-ae7ac7619c5e",
+          "title": "批量删除用户接口存在水平越权风险 (IDOR)",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java",
+          "line": 254,
+          "automated": false,
+          "stop": null,
+          "stage": null,
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "2d9e3ce3-2846-44ab-803c-d61dbd6524bf",
+          "title": "序列号更新接口允许修改租户ID导致数据越权或隔离失效",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/SerialNumberMapper.xml",
+          "line": 275,
+          "automated": true,
+          "stop": "no_new_evidence",
+          "stage": "confirmer",
+          "last_round": 3,
+          "added": 0,
+          "missing": [
+            "reference_dispatch_ambiguous:updateByExampleSelective:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/SerialNumberMapper.java"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "db4ee98c-a941-4d13-912a-5721a12e642d",
+          "title": "jsExpand 函数中的动态脚本注入",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-web/src/utils/util.js",
+          "line": 285,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "56bf5eb8-1190-4f5d-b0bb-ec6fe364b9a0",
+          "title": "单位更新接口允许篡改租户ID导致越权或数据转移",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/UnitMapper.xml",
+          "line": 299,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 2,
+          "added": 3,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "b46bcc21-8b47-490e-b746-f4e59cec0737",
+          "title": "插件备份路径遍历",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/PluginController.java",
+          "line": 302,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 0,
+          "missing": [
+            "local_lookup_unresolved:service_callee:com.gitee.starblues.integration.operator.PluginOperator#backupPlugin:jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/PluginController.java"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "9884b568-32c7-45b2-b818-4912fa8eaf95",
+          "title": "水平越权批量修改供应商状态",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/SupplierController.java",
+          "line": 310,
+          "automated": false,
+          "stop": "decision_reached",
+          "stage": "confirmer",
+          "last_round": 1,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "c7345940-7b0d-4245-8938-9bb3f38e13ba",
+          "title": "XSS - 反射型",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-web/src/utils/util.js",
+          "line": 313,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "reference_not_found:jsExpand:"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "a4b0ca42-8641-47d9-bd39-8eb0de9fe6fd",
+          "title": "租户隔离潜在失效：INSERT 操作未显式设置 tenant_id 且依赖拦截器行为",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/MaterialExtendService.java",
+          "line": 316,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "3ea0bfa5-b79d-4fd1-8fcd-e7bb5418652c",
+          "title": "业务逻辑缺陷：前端直接控制财务单据金额字段",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/AccountHeadService.java",
+          "line": 356,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "dcd00e7b-a5ab-47ae-bd61-910daac989d1",
+          "title": "允许更新租户ID字段导致潜在跨租户数据篡改风险",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/MaterialMapper.xml",
+          "line": 523,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 3,
+          "added": 4,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "690f7beb-8574-4fd6-8312-ad11c024e661",
+          "title": "用户密码明文存储",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java",
+          "line": 616,
+          "automated": false,
+          "stop": null,
+          "stage": null,
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "36e2399f-ca95-46ff-819c-80f755b62cff",
+          "title": "批量设置商品成本价接口缺少功能级授权校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/MaterialController.java",
+          "line": 837,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 6,
+          "added": 1,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "e0b3665d-72d6-4fa1-8f8b-ff0a01fbc600",
+          "title": "批量更新商品信息接口缺少对象级授权校验",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/MaterialController.java",
+          "line": 856,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 6,
+          "added": 2,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "55aef041-a2a4-4485-bd2a-fb17e23dfa4b",
+          "title": "金额完整性校验缺失：主表金额字段未由服务端重新计算",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java",
+          "line": 1221,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "81bf1d4e-5ebe-410b-9315-21f2154c2035",
+          "title": "金额完整性校验缺失：结算金额未与单据总金额强绑定",
+          "severity": "high",
+          "file": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/DepotHeadService.java",
+          "line": 1260,
+          "automated": false,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": null,
+          "added": 0,
+          "missing": [],
+          "validation_errors": []
+        },
+        {
+          "id": "a62e6dd2-9c66-434d-9405-1c761b778c30",
+          "title": "Semgrep 安全规则命中（opt.aicr-rules.semgrep.aicr-js-eval）",
+          "severity": "critical",
+          "file": "jshERP-master/jshERP-web/public/static/translate.js",
+          "line": 12143,
+          "automated": true,
+          "stop": "external_evidence_required",
+          "stage": "confirmer",
+          "last_round": 3,
+          "added": 1,
+          "missing": [],
+          "validation_errors": []
+        }
+      ]
+    },
+    {
+      "project": "monica",
+      "export": "scan-tasks-since-1025-2032\\monica-main-1025-20h33",
+      "task_id": "f113e644-1da5-45a0-bcab-4ad2250160df",
+      "status": "completed_with_warnings",
+      "duration_seconds": 30823,
+      "baseline_export": "monica-main-1025-08h45",
+      "same_source_fingerprint": true,
+      "llm": {
+        "model": "fast",
+        "top_p": 1,
+        "provider": "sec_llm",
+        "concurrency": 12,
+        "temperature": 0,
+        "deterministic": true,
+        "scanner_model": "fast",
+        "analyzer_model": "agent",
+        "context_window": 390000,
+        "execution_mode": "production_full",
+        "per_task_burst": 12,
+        "confirmer_model": "agent",
+        "timeout_seconds": 900,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "max_output_tokens": 8192,
+        "requests_per_second": 6,
+        "per_task_concurrency": 5
+      },
+      "prompt_version": "prompts-33a48377f0a3",
+      "custom_prompts": "",
+      "policies": {
+        "evidence_lookup_policy": "structured-class-caller-window-provenance-20261025",
+        "source_selection_policy": "selection-read-provenance-v1",
+        "evidence_followup_policy": "risk-ranked-evidence-followup-v1",
+        "evidence_recovery_policy": "evidence-recovery-v20-manifest-source-provenance",
+        "business_chain_audit_policy": "business-chain-v15-scoped-manifest-navigation",
+        "llm_completion_recovery_policy": "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback"
+      },
+      "previous": {
+        "incomplete": 223,
+        "contract": 26,
+        "budget": 47,
+        "no_new": 101,
+        "unclosed": 44,
+        "candidate_warning": 16,
+        "all_needs_review": 20
+      },
+      "chain_jobs": 912,
+      "incomplete": 312,
+      "primary_reasons": {
+        "no_new": 108,
+        "budget": 47,
+        "unclosed": 77,
+        "source_not_in_scan": 4,
+        "contract": 71,
+        "round_limit": 5
+      },
+      "contract_failure_types": {
+        "invalid_check_contract": 70,
+        "invalid_chain_response": 1
+      },
+      "contract_detail_job_counts_overlapping": {
+        "invalid_evidence_id_or_conflicting_coordinates": 30,
+        "missing_dimensions_after_validation_or_merge": 70,
+        "source_mismatch": 41
+      },
+      "budget_stop_types": {
+        "token_budget": 41,
+        "logical_call_budget": 6
+      },
+      "unknown_dimensions": {
+        "tenant_isolation": 55,
+        "idempotency": 174,
+        "transaction_boundary": 209,
+        "object_ownership": 32,
+        "state_transition": 28
+      },
+      "candidate_warning_count": 11,
+      "all_needs_review": 26,
+      "review_severities": {
+        "medium": 19,
+        "high": 2,
+        "info": 1,
+        "low": 4
+      },
+      "candidate_recovery_stops": {
+        "no_trace": 1,
+        "round_limit": 10,
+        "request_budget_exhausted": 1,
+        "decision_reached": 4,
+        "external_evidence_required": 10
+      },
+      "round_limit_last_round": {
+        "4": 5,
+        "6": 5
+      },
+      "round_limit_last_added": {
+        "0": 7,
+        "4": 1,
+        "3": 2
+      },
+      "high_risk_review_items": [
+        {
+          "id": "c2132d8e-0e9f-49cb-b0f7-4879b8ba583e",
+          "title": "XSS - 反射型",
+          "severity": "high",
+          "file": "monica-main/resources/js/Pages/PrivacyPolicy.vue",
+          "line": 19,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        },
+        {
+          "id": "fedd5668-e309-47d6-9c33-76a1a05b5c80",
+          "title": "XSS - 反射型",
+          "severity": "high",
+          "file": "monica-main/resources/js/Pages/TermsOfService.vue",
+          "line": 19,
+          "automated": true,
+          "stop": "round_limit",
+          "stage": "confirmer",
+          "last_round": 4,
+          "added": 0,
+          "missing": [
+            "inventory_not_found"
+          ],
+          "validation_errors": []
+        }
+      ]
+    }
+  ],
+  "runtime": {
+    "request_events": {
+      "started": 16499,
+      "completed": 15969,
+      "failed": 530
+    },
+    "by_stage": {
+      "('recon', 'started')": 16,
+      "('recon', 'completed')": 16,
+      "('analyzer', 'started')": 5116,
+      "('scanner', 'started')": 977,
+      "('analyzer', 'completed')": 4841,
+      "('scanner', 'completed')": 951,
+      "('scanner', 'failed')": 26,
+      "('unlabeled', 'started')": 15,
+      "('unlabeled', 'completed')": 15,
+      "('analyzer', 'failed')": 275,
+      "('business_chain_audit', 'started')": 8459,
+      "('business_chain_audit', 'completed')": 8459,
+      "('confirmer', 'started')": 1777,
+      "('confirmer', 'completed')": 1555,
+      "('confirmer', 'failed')": 222,
+      "('remediation', 'started')": 139,
+      "('remediation', 'completed')": 132,
+      "('remediation', 'failed')": 7
+    },
+    "finish_length_by_stage": {
+      "scanner": 13,
+      "analyzer": 281,
+      "confirmer": 228,
+      "recon": 4,
+      "remediation": 13,
+      "business_chain_audit": 2
+    },
+    "usage_sum_from_sse": {
+      "recon": {
+        "prompt_tokens": 102431,
+        "completion_tokens": 60091,
+        "reasoning_tokens": 0
+      },
+      "analyzer": {
+        "prompt_tokens": 173615309,
+        "completion_tokens": 35795002,
+        "reasoning_tokens": 31858121
+      },
+      "scanner": {
+        "prompt_tokens": 17453559,
+        "completion_tokens": 970402,
+        "reasoning_tokens": 0
+      },
+      "": {
+        "prompt_tokens": 28028,
+        "completion_tokens": 15829,
+        "reasoning_tokens": 0
+      },
+      "business_chain_audit": {
+        "prompt_tokens": 177862041,
+        "completion_tokens": 13307815,
+        "reasoning_tokens": 0
+      },
+      "confirmer": {
+        "prompt_tokens": 62969940,
+        "completion_tokens": 17493025,
+        "reasoning_tokens": 16529643
+      },
+      "remediation": {
+        "prompt_tokens": 4096696,
+        "completion_tokens": 817441,
+        "reasoning_tokens": 520770
+      }
+    },
+    "latency_ms": {
+      "recon": {
+        "count": 16,
+        "median": 34523.5,
+        "p95": 163813,
+        "total": 924212
+      },
+      "analyzer": {
+        "count": 4841,
+        "median": 24245,
+        "p95": 61980,
+        "total": 137189805
+      },
+      "scanner": {
+        "count": 951,
+        "median": 7215,
+        "p95": 55943,
+        "total": 14748868
+      },
+      "unlabeled": {
+        "count": 15,
+        "median": 15510,
+        "p95": 23920,
+        "total": 207641
+      },
+      "business_chain_audit": {
+        "count": 8459,
+        "median": 17690,
+        "p95": 34674,
+        "total": 159995125
+      },
+      "confirmer": {
+        "count": 1555,
+        "median": 31794,
+        "p95": 72959,
+        "total": 54351313
+      },
+      "remediation": {
+        "count": 132,
+        "median": 20224.0,
+        "p95": 56483,
+        "total": 3260999
+      }
+    },
+    "slow_sql_by_table": {
+      "agent_events": 3,
+      "findings": 1925,
+      "finding_review_knowledge": 1,
+      "agent_checkpoints": 7,
+      "llm_usage_events": 1
+    }
+  },
+  "key_findings": [
+    {
+      "topic": "契约失败是本次增量最大来源",
+      "evidence": "相同项目最近基线合计 44→122（+78）。monica 71 中 70 为 invalid_check_contract、1 为 invalid_chain_response；idurar 29 中 10/19；jshERP 20 中 19/1；java 2 全为 invalid_chain_response。",
+      "interpretation": "monica 的引用错位和证据 ID 冲突仍突出。checks: missing 可能是无效检查被过滤/合并后的结果，不能把它们都解释为模型漏填。响应日志只有摘要、形状和哈希，不能对每个 invalid_chain_response 进一步断言具体解析失败字段。",
+      "evidence_files": [
+        "backend/internal/services/ai/business_chain_audit.go:406",
+        "backend/internal/services/ai/business_chain_contract.go:508",
+        "scan-tasks-since-1025-2032/backend_logs_full.txt:1932",
+        "scan-tasks-since-1025-2032/backend_logs_full.txt:2088"
+      ]
+    },
+    {
+      "topic": "预算结算已生效，固定预算仍阻断",
+      "evidence": "1812 个可完整对账的任务，reserved_tokens 全部等于逐次 max(输入估算,实际输入)+实际输出 的和；另外 2 个含截断，未纳入该等式验证。预算主停止原因 94：token 84、逻辑调用 10。",
+      "interpretation": "不是未部署，也不是所有 94 个都撞 token 上限。512000 token 和 14 次逻辑调用仍存在，成功请求释放的是闲置输出预留，保守输入估算仍保留。",
+      "example": {
+        "job_id": "4c200d13ec98c01eb4732f82ef813219af0abadb4264820f0e7cdffd116505e6",
+        "requests": [
+          {
+            "estimated_input": 13996,
+            "actual_input": 7910,
+            "actual_output": 943
+          },
+          {
+            "estimated_input": 14195,
+            "actual_input": 7987,
+            "actual_output": 441
+          }
+        ],
+        "settled_reserved_tokens": 29575,
+        "full_output_reserve_without_settlement": 44575
+      },
+      "evidence_files": [
+        "backend/internal/services/ai/business_chain_usage.go:32",
+        "backend/internal/services/ai/business_chain_state.go:84"
+      ]
+    },
+    {
+      "topic": "模型路由变化与空正文重试",
+      "evidence": "Analyzer/Confirmer 从 fast 改为 agent，业务链仍 fast。16499 次物理请求中 530 次失败：504 次输出预算耗尽无正文、26 次流结束无正文；业务链阶段请求失败 0。Analyzer 和 Confirmer 的 reasoning token 分别约占其输出 token 的 89% 和 94.5%。",
+      "interpretation": "这些是请求尝试，不是 530 个失败任务。本批不是 500/502/504 网关错误复发。输出预算学习、重采样及两次关闭 thinking 回退有实际日志，但不能据此宣称每个候选都已有效恢复。业务链契约失败增量不能直接归因于 agent。"
+    },
+    {
+      "topic": "候选告警减少不等于同等规模的审计闭合",
+      "evidence": "jshERP 补证告警 109→55，但 needs_review 139→135；本批其中 60 个 trace 为 external_evidence_required。51 个 round_limit 中 40 个最后一轮新增源码为 0；monica 的 10 个中 7 个、idurar 的 2 个全部如此。",
+      "interpretation": "部分停滞转入了 round_limit 或外部事实类别。round_limit 是 4 轮基础循环/有进展时最多 6 轮的终态标签，不能把 51 个都解释为六轮一直有进展而被硬切断。也不能把 external_evidence_required 等同安全或误报。",
+      "evidence_files": [
+        "backend/internal/services/ai/evidence_recovery.go:430",
+        "backend/internal/services/ai/evidence_recovery.go:519",
+        "backend/internal/services/ai/evidence_recovery.go:903",
+        "backend/internal/services/scan/scanner_evidence_contract.go:72"
+      ]
+    },
+    {
+      "topic": "检索仍是最大绝对停止桶",
+      "evidence": "274 个 no_new。jshERP 158 个，终止及最后检索细因中 85 个涉及 reference_not_found、13 个 reference_search_ambiguous、8 个 dispatch ambiguity。样本为扫描内 Mapper 的 updateByExample 等方法查 callers 无命中。",
+      "interpretation": "协议不支持与语义定位失败不同。本批已有 FQCN 解析后进入调用者检索的记录，不能继续归为 unsupported_request，也不能由零调用命中推出源码缺失或方法没有实际调用者。"
+    },
+    {
+      "topic": "框架与输入治理部分生效",
+      "evidence": "monica 912 条链均有依赖事实（例如 composer.json 声明 laravel/framework ^12.0）；jshERP 672 条、idurar 60 条。源码选择清单没有 app/Http/Kernel.php，存在 bootstrap/app.php。200 个 monica job 至少有一次 Kernel 请求被 supplied 到真实 bootstrap 源码，另有 not_found 记录，两者可能重叠。jshERP docs/jsh_erp.sql 已被选择，大小 91947 字节。",
+      "interpretation": "不能继续把 Kernel 缺失简单定性成上传遗漏，也不能要求补造旧框架文件；导航不保证审计结论完成。未读完与未上传、未选择需分开。依赖版本约束不是已验证的精确运行版本。"
+    },
+    {
+      "topic": "Java 的 0 个 unknown 不是全部通过",
+      "evidence": "GreetingController.greeting 与 CustomerController.home 两任务返回体及一次修复仍未通过契约，最后没有有效 checks。",
+      "interpretation": "旧版 WebSecurityConfig 检索停滞不再是这两条告警的直接原因。unknown 计数为 0 只是没有可计数检查。"
+    },
+    {
+      "topic": "数据库慢查询热点已变化",
+      "evidence": "全日志 1937 条 SLOW SQL，1925 涉及 findings、7 涉及 agent_checkpoints。SELECT 1859 条；findingtrack/tracker.go 的 139/162/201 行分别 626/626/591 次慢查询。",
+      "interpretation": "本批不支持“主要是检查点大 JSON 写入”的旧归因；发现项跟踪的重复读取更突出。日志覆盖少量启动迁移，不能把全部慢 SQL 都归到四个扫描内部。",
+      "evidence_files": [
+        "backend/internal/services/findingtrack/tracker.go:139",
+        "backend/internal/services/findingtrack/tracker.go:162",
+        "backend/internal/services/findingtrack/tracker.go:201"
+      ]
+    }
+  ],
+  "analysis_priorities": [
+    "优先定位业务链输出契约/引文坐标问题：monica 70 个检查契约失败、idurar 19 个整体响应失败。",
+    "分开调查 agent 的 reasoning 耗尽与候选补证回退；保留原始不确定性，不用安全结论消除告警。",
+    "区分 callers 的真实零命中、语义索引缺口及歧义；再评估预算和窗口不足。",
+    "风险复核先看 jshERP 的 57 high+2 critical、idurar 的 4 high、monica 的 2 high；严重度来自候选标签，不是已确认风险。"
+  ],
+  "limits": [
+    "没有网关原始业务响应体，也未重新调用模型；不能还原所有解析失败的确切字段。",
+    "没有对每个最终 confirmed/rejected 进行人工源码复核，不能用告警下降证明准确率提升。",
+    "本文只分析，不改代码、不改默认模板、不补造源码、不调整预算或重新执行扫描。"
+  ],
+  "peer_analysis_review": {
+    "verdict": "主要数量统计大体一致，但主因归属及若干机制解释不成立；不能以此排除引擎/提示词问题，也不能把全部补证轮次停止归因于空正文。",
+    "verified_additions": {
+      "empty_truncated_response_actual_completion_tokens": {
+        "8192": 37,
+        "16384": 100,
+        "32768": 365,
+        "49152": 2
+      },
+      "business_chain_truncated_jobs": [
+        {
+          "job_id": "97ce67af003aa17127f0d681d6aeb643285618dfea96f6741d5db0d366f7cbf1",
+          "project": "jshERP",
+          "final_stop": "chain_token_budget",
+          "log_line": 33105
+        },
+        {
+          "job_id": "2d82ad6c99903a6fde7087e84b15984652f7bd27eb3a376960cc64c111021d5a",
+          "project": "monica",
+          "final_stop": "chain_token_budget",
+          "log_line": 97081
+        }
+      ],
+      "jshERP_51_round_limit_candidates": {
+        "last_request_statuses_include_unsupplied": 45,
+        "all_last_request_statuses_supplied_or_already_supplied": 6,
+        "last_step_missing": 44,
+        "last_step_no_new_source": 40,
+        "last_step_truncation_recorded": 4,
+        "any_step_truncation_recorded": 10,
+        "note": "这些计数可重叠；补证 step 的截断标志不覆盖所有上游内部重试，不能以无标志证明从未发生截断。"
+      },
+      "request_failure_task_counts": {
+        "java": 27,
+        "idurar": 40,
+        "jshERP": 322,
+        "monica": 141
+      },
+      "observation_events": {
+        "finish_reason_length": 541,
+        "observed_truncation_recovery": 167,
+        "note": "SSE 结束原因与恢复事件是不同层次的同一请求链记录，不能相加作为独立失败。"
+      }
+    },
+    "corrections": [
+      "业务链仍 fast，8459 次请求无 event=failed，仅两次 length，最终均为预算停止；不能用 agent 截断解释本批 122 个业务链契约失败。",
+      "空正文同样进入 completion recovery。日志 1660 行为空正文失败，1661 行随即 8192→16384 恢复；大部分空正文已耗尽 32768，而非全部卡在 8192。",
+      "jshERP 51 个 round_limit 中，只有 6 个最后请求全部 supplied/already_supplied，45 个仍有未供给完整的请求；不能断言源码全到位后因模型输出失败耗尽轮次。",
+      "trace.blocked 统计 idurar=3、jshERP=53 正确；告警还统计 marker-only 自动验证失败，所以实际候选告警为 4 和 55。这是口径差异。",
+      "预算停止不是全部 chain_token_budget：94 个中 token=84、逻辑调用=10。输出预留结算已按 1812 个任务逐次验证生效。",
+      "jshERP 154→121 是 reportable_findings；全部候选 886→963。idurar 上午两次分别 confirmed 34/33，reportable 124/123，比较时不能混用两次基线。",
+      "没有记录 5xx/SSE 业务错误，不等于已排除所有网关/上游问题；26 次非截断空正文仅凭该文案不能定性责任方。"
+    ],
+    "adoptable": [
+      "对同一发现指纹的 confirmed/rejected 迁移做源码抽检，尤其新增 rejected。",
+      "对推理 token 占比、实际输出上限、恢复次数和最终候选状态做分层统计。",
+      "用固定模型对比引擎变化、固定引擎对比模型变化；不能从本次同时变更中断言主因。"
+    ]
+  }
+}

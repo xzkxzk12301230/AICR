@@ -99,7 +99,7 @@ func TestRepairObservedOutputRecoveryNeverAcceptsTruncatedJSON(t *testing.T) {
 func TestRepairAmbiguousBodyAndFullCodeRemainUnavailable(t *testing.T) {
 	source := repairSourceFixture()
 	reply := remediationReply(map[string]string{"status": "ready", "fix_body": "return Model.findOne({owner:req.user._id});", "fix_code": "const read = async (req, res) => { return Model.findOne({owner:req.user._id}); };"})
-	llm := &sequenceLLM{responses: []string{reply, reply}}
+	llm := &sequenceLLM{responses: []string{reply, reply, reply}}
 	result, err := GenerateFindingRemediation(context.Background(), llm, FindingInput{FilePath: source.FilePath, VerificationStatus: "confirmed"}, source)
 	if err != nil || result.Status != "unavailable" || result.FixCode != "" {
 		t.Fatalf("ambiguous repair accepted: %#v %v", result, err)

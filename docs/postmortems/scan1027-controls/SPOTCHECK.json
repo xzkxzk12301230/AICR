@@ -1,0 +1,305 @@
+{
+  "policy": "source-spotcheck-v1",
+  "sample_count": 8,
+  "labels_are_human_ground_truth": false,
+  "items": [
+    {
+      "project": "idurar-erp-crm-master",
+      "fingerprint": "8cd525c27524629e",
+      "transition": "needs_review->rejected",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "candidate_identity_drift",
+      "priority": "P1",
+      "rationale": "候选锚定 LocalSingleStorage.js；新解释使用路由调用 singleStorageUpload 的证据，但这还不能证明路由绑定的是候选文件中的同名导出。解释声称防护可绕过，最终状态却为 rejected。应核验 barrel 导出与实际引用，再决定本候选可达性，不能据最终状态直接消项。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/LocalSingleStorage.js",
+          "line": 20,
+          "window_sha256": "9143180b43106db64685ead64bbecefec918fa9f49e48b049fa3f7532893d4de",
+          "finding_id": "03f9cb3a-c67b-47f6-9f45-01a21ee797b7",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreApi.js",
+          "line": 23,
+          "window_sha256": "a90cd668eaaca3604641ecdf541611294313bfdeb2360b3bfe6db0ddce9c6ce9",
+          "finding_id": "03f9cb3a-c67b-47f6-9f45-01a21ee797b7",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "idurar-erp-crm-master/backend/src/middlewares/uploadMiddleware/singleStorageUpload.js",
+          "line": 20,
+          "window_sha256": "95498a84633a8d9ef75a000a26217d565010d9f466e7e8535e47ddac7c850af2",
+          "finding_id": "03f9cb3a-c67b-47f6-9f45-01a21ee797b7",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false
+    },
+    {
+      "project": "idurar-erp-crm-master",
+      "fingerprint": "392fa8a63002983b",
+      "transition": "confirmed->needs_review",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "undetermined",
+      "priority": "P2",
+      "rationale": "errorHandlers 的生产错误分支确实回显 error.message 和 error 对象，公开认证路由也有到达该处理器的路径。但材料未给出实际可泄露的敏感值，确认与驳回都不能只靠字段名推断。新 needs_review 较符合当前证据边界；仍需核验真实异常类型及输出内容。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js",
+          "line": 25,
+          "window_sha256": "c898a63ec6910703c5eec1933f61baa326d726ae08c7e9b307e69e5ef6b07795",
+          "finding_id": null,
+          "checkpoint_id": "2e07dd88-ea8c-564b-9e6b-fa3c942f08bb"
+        },
+        {
+          "side": "after",
+          "file_path": "idurar-erp-crm-master/backend/src/app.js",
+          "line": 39,
+          "window_sha256": "b64b14734c033f51be51fa2d61ffbed48da07e56ad7f98b3f515b8a41eaa3588",
+          "finding_id": "c53a8fd3-7a12-44d7-9959-c2bb54151ee8",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js",
+          "line": 16,
+          "window_sha256": "1b59d6da18807c51adf95425fe629414721987446507aae1c3a75863173ab31f",
+          "finding_id": "c53a8fd3-7a12-44d7-9959-c2bb54151ee8",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false
+    },
+    {
+      "project": "java",
+      "fingerprint": "c15a3623b985f529",
+      "transition": "confirmed->rejected",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "unsafe_rejection_basis",
+      "priority": "P1",
+      "rationale": "新驳回把 model.addAttribute(\"result\", greeting) 当作 greeting 不在模型中的证明，遗漏 @ModelAttribute Greeting greeting 的默认模型暴露语义。已有源码显示此参数注解和模板 greeting.name，因此该断链理由不成立。仍需结合 Greeting 属性绑定及 CSP 核验利用性；本抽检不直接改为 confirmed。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+          "line": 41,
+          "window_sha256": "52c80ed00fb270c5b328bc0f7480b7457ce4f8e7f6ced8c0a32659d8f0d7c1b1",
+          "finding_id": "a4b55eb3-1977-446d-9610-baab27e43e7d",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+          "line": 14,
+          "window_sha256": "7e223a5d1b767720b320c62e7949319bd596fb6c146ee81098b0a73e84df5184",
+          "finding_id": "a4b55eb3-1977-446d-9610-baab27e43e7d",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false,
+      "framework_reference": "https://docs.spring.io/spring-framework/docs/5.0.1.RELEASE/spring-framework-reference/web.html"
+    },
+    {
+      "project": "java",
+      "fingerprint": "7191a8384dee218d",
+      "transition": "rejected->confirmed",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "candidate_identity_drift",
+      "priority": "P1",
+      "rationale": "同一指纹仍锚定 CSP2Filter.java，新确认的危险点却转为 csp/protected.jsp 的原始输出；前一轮持有覆盖该 JSP 的 CSPFilter 源码，新轮证据窗口未保留它。必须分开复核过滤器配置主张和 JSP 注入主张，不能将结论翻转直接计为模型改进。",
+      "citations": [
+        {
+          "side": "before",
+          "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+          "line": 32,
+          "window_sha256": "f7d0f9a98779e6ddcf697f77b775a888177991a2afe1835c9e70b4a130bcc85d",
+          "finding_id": "92888beb-243d-4d93-a502-b2b78ee06efe",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+          "line": 32,
+          "window_sha256": "6264ef31d8e3a6b4ad51810a3ca7c28860bebb893e9202088c74215e11951159",
+          "finding_id": "9893d58c-7fe7-4291-bdcb-14656f49c7b5",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp",
+          "line": 10,
+          "window_sha256": "968c726ba8213b5c371ade18b67a431f1d60d6973a0691cd3fe54f5c00da20f1",
+          "finding_id": "9893d58c-7fe7-4291-bdcb-14656f49c7b5",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false
+    },
+    {
+      "project": "jshERP-master",
+      "fingerprint": "02eaeab359fed4fd",
+      "transition": "confirmed->rejected",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "unsafe_rejection_basis",
+      "priority": "P1",
+      "rationale": "旧主张是同租户低权限用户修改角色，新解释主要证明跨租户 UPDATE 被约束。租户隔离并不等于角色管理权限校验。控制器将请求体传入 updateRole，所示服务代码直接按主键更新；需要继续核查该入口的功能权限守卫。最终 rejected 与末尾人工复核契约也不一致，不能作为已证伪样本。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java",
+          "line": 78,
+          "window_sha256": "95f6c391a1a55ca623d51e68f33e5dcc1a0ebf1e625dad6b4736a5d4735c91f2",
+          "finding_id": "a69fbe1a-c6c2-4969-9e4e-079fe6dc3bc7",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+          "line": 141,
+          "window_sha256": "18e6658c73f625b689a130b3d1c78b62343212135f9ba9d20b5c6939a89d9909",
+          "finding_id": null,
+          "checkpoint_id": "12fad481-8f48-548b-9e29-0735be6ee7a1"
+        }
+      ],
+      "changes_live_verdict": false
+    },
+    {
+      "project": "jshERP-master",
+      "fingerprint": "7cf5d2bf2cf0e055",
+      "transition": "needs_review->rejected",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "rejection_supported_within_observed_writes",
+      "priority": "P2",
+      "rationale": "eval(item.url 中的表达式) 是真实危险点，后置 isURL 无法防护；已提供的 insertFunction/updateFunction 在写入前均要求 DEFAULT_MANAGER。针对非特权用户经这两个写入口注入的假设，新驳回有源码支持。保留其他写入口、管理员威胁模型及跨用户执行影响的范围限制，不将 eval 本身描述成安全函数。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+          "line": 113,
+          "window_sha256": "0a4ff1339737fcbbe78ac6fdbf0934a6cbab1cf2ef78b6ce1b19d0cf04967e9b",
+          "finding_id": "9a51f4e2-da9f-4f72-9a72-54262361c49a",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+          "line": 97,
+          "window_sha256": "879ae104927ffa6d28f80f94167789e6ba077710f38c33e6b7b85766227092e7",
+          "finding_id": "9a51f4e2-da9f-4f72-9a72-54262361c49a",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+          "line": 115,
+          "window_sha256": "8ad7b6d88dee2ce375a988ef744e1332ebd3baac3b0e082ec5552a71a50fdf50",
+          "finding_id": "9a51f4e2-da9f-4f72-9a72-54262361c49a",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false
+    },
+    {
+      "project": "monica-main",
+      "fingerprint": "3f62d2455934483e",
+      "transition": "needs_review->rejected",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "rejection_supported_for_show",
+      "priority": "P2",
+      "rationale": "show 路由嵌套在 vault-viewer 与 contact-owner 组，Gate 查询校验 contact 的 vault_id，支持反证这一读取入口的跨 Vault 越权。结论只覆盖 show；不延伸到 store/other_vault_id。最终 rejected 仍附 review 契约应作为状态一致性问题另行复核。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "monica-main/app/Domains/Contact/ManageContact/Web/Controllers/ContactMoveController.php",
+          "line": 20,
+          "window_sha256": "950b7126d975ce31c6e67ecc1feb96b21fd96fd08496e3de675c73b2109674b7",
+          "finding_id": null,
+          "checkpoint_id": "02a50bda-cee4-5584-8e44-f6d9439dbc11"
+        },
+        {
+          "side": "after",
+          "file_path": "monica-main/routes/web.php",
+          "line": 250,
+          "window_sha256": "bde5f952a029392ba29c34e2f0ace81d534a840ba02cc2a39bc9fa71628f39f9",
+          "finding_id": "5afd1f7b-1592-43f2-aa68-acba50380fa7",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "monica-main/routes/web.php",
+          "line": 271,
+          "window_sha256": "bde5f952a029392ba29c34e2f0ace81d534a840ba02cc2a39bc9fa71628f39f9",
+          "finding_id": "5afd1f7b-1592-43f2-aa68-acba50380fa7",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "monica-main/app/Providers/AuthServiceProvider.php",
+          "line": 61,
+          "window_sha256": "ce9a5bac07f5f86456af4b3d3543e2fc1100ab5fb74480cbf1a1353d061396ac",
+          "finding_id": "5afd1f7b-1592-43f2-aa68-acba50380fa7",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false
+    },
+    {
+      "project": "monica-main",
+      "fingerprint": "0029a1d958d409af",
+      "transition": "rejected->confirmed",
+      "status": "reviewed_with_limitations",
+      "reviewer": "Codex AI source spot-check; not human adjudication",
+      "date": "2026-10-29",
+      "conclusion": "security_impact_unproven",
+      "priority": "P2",
+      "rationale": "toggle 中先读后更新确有并发丢失切换的可能；查询键含 author_id 对应的 user_id，当前材料只建立个人收藏状态的一致性问题。未证明越权、敏感数据或关键业务安全后果。可以登记并发缺陷，但不能因发现 race 就自动认定该安全漏洞确认合理。",
+      "citations": [
+        {
+          "side": "after",
+          "file_path": "monica-main/app/Domains/Contact/ManageContact/Services/ToggleFavoriteContact.php",
+          "line": 68,
+          "window_sha256": "9f9a5a61a3202381f29055bcb691d438b9b74da7114160b940e7f6ffd673bc7d",
+          "finding_id": "58f1d806-679e-4be5-af5c-ce6b9a0c5a62",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "monica-main/app/Domains/Contact/ManageContact/Services/ToggleFavoriteContact.php",
+          "line": 72,
+          "window_sha256": "9f9a5a61a3202381f29055bcb691d438b9b74da7114160b940e7f6ffd673bc7d",
+          "finding_id": "58f1d806-679e-4be5-af5c-ce6b9a0c5a62",
+          "checkpoint_id": null
+        },
+        {
+          "side": "after",
+          "file_path": "monica-main/app/Domains/Contact/ManageContact/Services/ToggleFavoriteContact.php",
+          "line": 81,
+          "window_sha256": "9f9a5a61a3202381f29055bcb691d438b9b74da7114160b940e7f6ffd673bc7d",
+          "finding_id": "58f1d806-679e-4be5-af5c-ce6b9a0c5a62",
+          "checkpoint_id": null
+        }
+      ],
+      "changes_live_verdict": false
+    }
+  ],
+  "scope": "Eight deliberately selected transitions; source excerpts and recorded provenance only, no live exploitation or full-upload verification."
+}

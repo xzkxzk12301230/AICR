@@ -40,8 +40,12 @@ type ToolFinding struct {
 	AdvisoryTitle    string `json:"advisory_title,omitempty"`
 	// Only used while correlating a detector hit with the exact source line.
 	// Never serialize the detected secret into checkpoints or finding evidence.
-	SecretRaw      string `json:"-"`
-	SecretVerified bool   `json:"secret_verified,omitempty"`
+	SecretRaw string `json:"-"`
+	// SecretProof records that this candidate passed the line-bound local proof
+	// at scan time. Checkpoints persist it because SecretRaw is never stored,
+	// so a restored result cannot re-run the proof and must reuse the verdict.
+	SecretProof   bool `json:"secret_proof,omitempty"`
+	SecretVerified bool `json:"secret_verified,omitempty"`
 	// DataFlow is a tool-reported Source -> Sink path (Joern), rendered in the
 	// Source/Propagation/Sink format the verification stages expect.
 	DataFlow string `json:"data_flow,omitempty"`
@@ -61,7 +65,10 @@ type ToolScanResult struct {
 }
 
 type ToolRunEvent struct {
-	Tool     string
+	Tool   string
+	// Target is the scan target the tool ran against; it pairs with Tool to
+	// identify the persisted result a resumed execution can reuse.
+	Target   string
 	Status   string
 	Result   ToolScanResult
 	Duration time.Duration
@@ -1352,21 +1359,33 @@ func (t *ExternalTools) RunAll(ctx context.Context, projectRoot, targetPath, lan
 
 // RunAllObserved emits progress immediately before and after each tool run.
 func (t *ExternalTools) RunAllObserved(ctx context.Context, projectRoot, targetPath, language string, timeout int, observer ToolRunObserver) []ToolScanResult {
+	return t.RunAllObservedFiltered(ctx, projectRoot, targetPath, language, timeout, observer, nil)
+}
+
+// RunAllObservedFiltered behaves like RunAllObserved but skips every tool whose
+// (tool, target) pair the resume callback reports as already persisted. Skipped
+// tools produce no result entry and no events; the caller re-attaches their
+// persisted results. Targets mirror the paths passed to each tool so a resumed
+// execution reuses results of the exact same invocation.
+func (t *ExternalTools) RunAllObservedFiltered(ctx context.Context, projectRoot, targetPath, language string, timeout int, observer ToolRunObserver, resume func(tool, target string) bool) []ToolScanResult {
 	var jobs []ToolJob
-	run := func(tool string, execute func() ToolScanResult) {
-		jobs = append(jobs, ToolJob{Tool: tool, Execute: execute})
+	run := func(tool, target string, execute func() ToolScanResult) {
+		if resume != nil && resume(tool, target) {
+			return
+		}
+		jobs = append(jobs, ToolJob{Tool: tool, Target: target, Execute: execute})
 	}
 
 	// Semgrep 适用于所有语言
-	run("semgrep", func() ToolScanResult { return t.RunSemgrep(ctx, projectRoot, targetPath, "", timeout) })
+	run("semgrep", targetPath, func() ToolScanResult { return t.RunSemgrep(ctx, projectRoot, targetPath, "", timeout) })
 
 	// Gitleaks 适用于所有项目（密钥泄露）
-	run("gitleaks", func() ToolScanResult { return t.RunGitleaks(ctx, projectRoot, targetPath, timeout) })
+	run("gitleaks", targetPath, func() ToolScanResult { return t.RunGitleaks(ctx, projectRoot, targetPath, timeout) })
 
 	// TruffleHog 使用不同的检测器补充 Gitleaks，并可标识已验证凭证。
-	run("trufflehog", func() ToolScanResult { return t.RunTruffleHog(ctx, projectRoot, targetPath, timeout) })
+	run("trufflehog", targetPath, func() ToolScanResult { return t.RunTruffleHog(ctx, projectRoot, targetPath, timeout) })
 	// Trivy complements language-specific tools with cross-language SCA and IaC/license checks.
-	run("trivy", func() ToolScanResult { return t.RunTrivyFS(ctx, projectRoot, targetPath, timeout) })
+	run("trivy", targetPath, func() ToolScanResult { return t.RunTrivyFS(ctx, projectRoot, targetPath, timeout) })
 
 	// 按语言选择工具
 	language = strings.ToLower(strings.TrimSpace(language))
@@ -1375,31 +1394,29 @@ func (t *ExternalTools) RunAllObserved(ctx context.Context, projectRoot, targetP
 		"pyproject.toml": true, "poetry.lock": true, "pipfile.lock": true,
 	})
 	if language == "python" || language == "py" || len(pythonManifests) > 0 {
-		run("bandit", func() ToolScanResult { return t.RunBandit(ctx, projectRoot, targetPath, timeout) })
+		run("bandit", targetPath, func() ToolScanResult { return t.RunBandit(ctx, projectRoot, targetPath, timeout) })
 	}
 	for _, manifest := range pythonManifests {
 		if strings.HasPrefix(strings.ToLower(filepath.Base(manifest)), "requirements") {
-			target := relativeToolTarget(projectRoot, manifest)
-			run("pip-audit", func() ToolScanResult { return t.RunPipAudit(ctx, projectRoot, target, timeout) })
+			pipTarget := relativeToolTarget(projectRoot, manifest)
+			run("pip-audit", pipTarget, func() ToolScanResult { return t.RunPipAudit(ctx, projectRoot, pipTarget, timeout) })
 		}
 	}
 
 	goManifests := projectFilesByName(projectRoot, map[string]bool{"go.mod": true})
 	for _, directory := range uniqueToolDirectories(projectRoot, goManifests) {
-		target := directory
-		run("gosec", func() ToolScanResult { return t.RunGosec(ctx, projectRoot, target, timeout) })
+		run("gosec", directory, func() ToolScanResult { return t.RunGosec(ctx, projectRoot, directory, timeout) })
 	}
 
 	jsManifests := projectFilesByName(projectRoot, map[string]bool{
 		"package.json": true, "package-lock.json": true, "npm-shrinkwrap.json": true, "yarn.lock": true, "pnpm-lock.yaml": true,
 	})
 	for _, directory := range uniqueToolDirectories(projectRoot, jsManifests) {
-		target := directory
-		run("npm-audit", func() ToolScanResult { return t.RunNpmAuditAt(ctx, projectRoot, target, timeout) })
+		run("npm-audit", directory, func() ToolScanResult { return t.RunNpmAuditAt(ctx, projectRoot, directory, timeout) })
 	}
 
 	// OSV-Scanner 适用于所有有依赖文件的项目
-	run("osv-scanner", func() ToolScanResult { return t.RunOSVScanner(ctx, projectRoot, targetPath, timeout) })
+	run("osv-scanner", targetPath, func() ToolScanResult { return t.RunOSVScanner(ctx, projectRoot, targetPath, timeout) })
 
 	return RunToolJobs(ctx, jobs, 2, observer)
 }

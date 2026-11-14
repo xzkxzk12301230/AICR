@@ -1,0 +1,231 @@
+{
+  "log_export": "scan-tasks-since-1025-0844",
+  "analysis_date": "2026-10-25",
+  "baseline": {
+    "tasks": [
+      {
+        "export": "idurar-erp-crm-master-1025-08h45",
+        "task_id": "d09cce86-0cda-4c10-9c78-4b3c611c405a",
+        "status": "completed_with_warnings",
+        "business_chain_jobs": 115,
+        "business_chain_incomplete": 31,
+        "candidate_warning_count": 11,
+        "candidate_blocked_stop_reasons": {
+          "no_new_evidence": 3,
+          "round_limit": 2,
+          "incomplete_verification_fields": 4,
+          "request_budget_exhausted": 2
+        },
+        "source_fingerprint": "a72bc6d1f89ba1f9f7e1a43395c7ad9cb2d1e1c41871d968534db653a4f614cb",
+        "policies": {
+          "business_chain_audit_policy": "business-chain-v13-scoped-absence-coordinate-repair",
+          "evidence_lookup_policy": "structured-discovery-callers-20261025",
+          "evidence_recovery_policy": "evidence-recovery-v18-source-aware-progress"
+        }
+      },
+      {
+        "export": "idurar-erp-crm-master-1025-08h45_2",
+        "task_id": "769287f7-87e4-47cb-bb7e-8583126fe1f7",
+        "status": "completed_with_warnings",
+        "business_chain_jobs": 115,
+        "business_chain_incomplete": 31,
+        "candidate_warning_count": 13,
+        "candidate_blocked_stop_reasons": {
+          "incomplete_verification_fields": 8,
+          "no_new_evidence": 2,
+          "round_limit": 2,
+          "request_budget_exhausted": 1
+        },
+        "source_fingerprint": "a72bc6d1f89ba1f9f7e1a43395c7ad9cb2d1e1c41871d968534db653a4f614cb",
+        "policies": {
+          "business_chain_audit_policy": "business-chain-v13-scoped-absence-coordinate-repair",
+          "evidence_lookup_policy": "structured-discovery-callers-20261025",
+          "evidence_recovery_policy": "evidence-recovery-v18-source-aware-progress"
+        }
+      },
+      {
+        "export": "java-1025-08h45",
+        "task_id": "ecc9e8c3-dde4-4861-a4af-a7a617708d6e",
+        "status": "completed_with_warnings",
+        "business_chain_jobs": 37,
+        "business_chain_incomplete": 1,
+        "candidate_warning_count": 3,
+        "candidate_blocked_stop_reasons": {
+          "incomplete_verification_fields": 3
+        },
+        "source_fingerprint": "cfd315585284c878d32fe1879ea753af5c362c03dadefb5cd13a3ad4ce1bf95b",
+        "policies": {
+          "business_chain_audit_policy": "business-chain-v13-scoped-absence-coordinate-repair",
+          "evidence_lookup_policy": "structured-discovery-callers-20261025",
+          "evidence_recovery_policy": "evidence-recovery-v18-source-aware-progress"
+        }
+      },
+      {
+        "export": "monica-main-1025-08h45",
+        "task_id": "90e6ff6b-7980-4ae9-a5dc-3487029e411a",
+        "status": "completed_with_warnings",
+        "business_chain_jobs": 912,
+        "business_chain_incomplete": 223,
+        "candidate_warning_count": 16,
+        "candidate_blocked_stop_reasons": {
+          "round_limit": 5,
+          "no_new_evidence": 9,
+          "incomplete_verification_fields": 2
+        },
+        "source_fingerprint": "6b9be4ca2e42a6267c484947b069ed71ac1d402eb06a78ea3a28a85e76e1b065",
+        "policies": {
+          "business_chain_audit_policy": "business-chain-v13-scoped-absence-coordinate-repair",
+          "evidence_lookup_policy": "structured-discovery-callers-20261025",
+          "evidence_recovery_policy": "evidence-recovery-v18-source-aware-progress"
+        }
+      }
+    ],
+    "counting_notes": [
+      "两次 idurar 使用相同源码指纹，但任务 ID、候选补证结果不同；分别记录，不将它们当作两个项目或合并结果。",
+      "主原因每业务链只计一类，细因按任务去重但可重叠，不能相加。",
+      "本批没有 jshERP 或 CRMEB 的扫描结果。"
+    ],
+    "llm_request_events": {
+      "started": 8613,
+      "completed": 8609,
+      "failed": 4
+    },
+    "gateway_500_failures": [
+      {
+        "task": "90e6ff6b-7980-4ae9-a5dc-3487029e411a",
+        "stage": "business_chain_audit",
+        "unit": "c2d61982fb176894e54fd711bea34337f59e9de8e6e0ec4774eb985b3fec8517",
+        "line": 43447,
+        "attempt": 1,
+        "successful_retry_lines": [],
+        "final_checkpoint": {
+          "gaps": [
+            "chain_token_budget"
+          ],
+          "calls": 9,
+          "provider_calls": 9,
+          "reserved_tokens": 435130
+        }
+      },
+      {
+        "task": "90e6ff6b-7980-4ae9-a5dc-3487029e411a",
+        "stage": "business_chain_audit",
+        "unit": "34443f942dad93b3426183253d15df221e96546e1a472b8b0a49b4904fcc9766",
+        "line": 43520,
+        "attempt": 1,
+        "successful_retry_lines": [
+          43648
+        ]
+      },
+      {
+        "task": "90e6ff6b-7980-4ae9-a5dc-3487029e411a",
+        "stage": "business_chain_audit",
+        "unit": "443c6c2ccdd59e3df475ccdb2ed79a40d7b84b9e4569852cf5a9bb3bf2fdd1e3",
+        "line": 44000,
+        "attempt": 1,
+        "successful_retry_lines": [
+          44175
+        ]
+      },
+      {
+        "task": "90e6ff6b-7980-4ae9-a5dc-3487029e411a",
+        "stage": "analyzer",
+        "unit": "aicr-73819c4c9254e38fe479",
+        "line": 57574,
+        "attempt": 1,
+        "successful_retry_lines": [
+          57762
+        ]
+      }
+    ],
+    "provider_pressure_log_lines": [
+      43446,
+      43519,
+      43999,
+      57573
+    ]
+  },
+  "fixes": [
+    {
+      "area": "business_chain_token_budget",
+      "files": [
+        "backend/internal/services/ai/business_chain_state.go",
+        "backend/internal/services/ai/business_chain_usage.go",
+        "backend/internal/services/ai/usage_meter.go"
+      ],
+      "problem": "成功请求仍永久占用全部最大输出预留；输入和多轮来源累积后提前触及 512000。",
+      "change": "发送前仍持久化完整预留。仅对一次成功且非截断、非空、有唯一明确网关用量的请求结算未使用输出额度；输入取宿主估算与网关报告的较大值，不抵扣缓存输入。失败、估算、缺失、多次用量不释放。结算落盘失败恢复内存额度并返回错误。",
+      "limits_unchanged": {
+        "max_reserved_tokens": 512000,
+        "max_logical_calls": 14,
+        "max_provider_attempts": 42
+      }
+    },
+    {
+      "area": "laravel_configuration_lookup",
+      "files": [
+        "backend/internal/services/scan/repository_laravel_bootstrap_lookup.go",
+        "backend/internal/services/scan/repository_evidence_lookup.go"
+      ],
+      "problem": "通用 middleware 查询把不存在的 app/Http/Kernel.php 当作必需文件，忽略项目实际 bootstrap/app.php 注册源码。",
+      "change": "仅对通用 global_auth_config 查询，核验同一应用 Kernel 不存在、实际 bootstrap 中有导入的 Illuminate Foundation Application configure 与 withMiddleware 后读取原始配置源码。明确 Kernel 类请求、精确 source 请求、扫描排除但存在的 Kernel、其他应用均不替换。配置检索完成不代表鉴权有效。"
+    },
+    {
+      "area": "candidate_source_progress",
+      "files": [
+        "backend/internal/services/ai/evidence_recovery.go"
+      ],
+      "problem": "已读源码改换切片边界产生新指纹，被当成新证据消耗补证轮次。",
+      "change": "检索及打包后的进度计数均核验原始文件、行区间与逐行内容；已完整供应的相同子区间只供一次有界复核。新增、变化、截断或有缺口源码不被压成重复。"
+    },
+    {
+      "area": "prompt_storage_metadata",
+      "files": [
+        "backend/internal/services/ai/business_chain_prompt_view.go",
+        "backend/internal/services/ai/business_chain_contract.go"
+      ],
+      "problem": "每轮重复发送导航/检索清单里的源码存储哈希，消耗输入预算。",
+      "change": "仅从模型视图去掉 SourceHash 与 SourceFingerprint 值，持久化检查点完整保留；原始源码、evidence_id、路径、行号、检索状态与未闭合缺口保留。"
+    },
+    {
+      "area": "citation_contract_prompt",
+      "files": [
+        "backend/internal/services/ai/business_chain_audit.go"
+      ],
+      "problem": "主提示词示例仍以复制行号/引文形式演示引用，容易在后续轮次发生坐标错误。",
+      "change": "主输出示例使用宿主 evidence_id 和 evidence_offset；严格引用校验保持不变。"
+    }
+  ],
+  "new_policies": {
+    "business_chain_audit_policy": "business-chain-v14-reported-usage-source-repair",
+    "evidence_recovery_policy": "evidence-recovery-v19-source-interval-progress",
+    "evidence_lookup_policy": "structured-discovery-laravel-bootstrap-20261025"
+  },
+  "verification": {
+    "focused_regression_exit_code": 0,
+    "full_backend_command": "go test ./... -count=1",
+    "full_backend_exit_code": 0,
+    "full_backend_log": "backend/.go-cache/scan1025-latest-full.log",
+    "tests": [
+      "backend/internal/services/ai/scan_1025_budget_test.go",
+      "backend/internal/services/ai/scan_1025_prompt_test.go",
+      "backend/internal/services/scan/scan_1025_bootstrap_test.go"
+    ],
+    "coverage": [
+      "发送前硬预算与持久化预留",
+      "明确用量结算及不确定用量/失败/截断/结算写入失败不释放",
+      "配置来源、扫描排除、跨应用、注释伪匹配与错误 Application 类型不替代",
+      "提示词精简不修改检查点，不丢源码和 evidence ID",
+      "候选重复子区间只做一次复核，仍保持 needs_review"
+    ]
+  },
+  "remaining_limits": [
+    "当前为本地代码修复与测试结果，未部署或重新调用远端模型扫描，不能把本批旧日志的 223/31/1 个未闭合任务宣布已解决。",
+    "主停止原因中 monica 的 47 个预算终止均属于 token 类；两次 idurar 各为 7 个 token 和 3 个逻辑调用上限。用量结算不会解除逻辑调用上限，也不能保证大输入任务不再触顶。",
+    "本批实际出现 4 次 gateway 500 业务错误：3 次 attempt=2 成功，另 1 次已安排重试但受业务链 token 上限阻挡。SSE 错误分类、重试和降并发已生效，不能称为 4 次全部重试成功。",
+    "项目自己的 BaseService 源码在检查点中存在；请求 execute 未命中不等于整个类来自框架，不能全局当作 not_applicable。",
+    "idurar 存在 Mongoose/NoSQL 候选与 SQL 类 CWE/验证契约不匹配的案例，尚需逐候选纠正分类；本次未绕过真实 SQL 执行与参数绑定校验。",
+    "真实源码/调用方/运行时事实缺失、证据不足与契约拒绝仍须保留 needs_review 或未完成状态，不能用提示词强行收口。"
+  ],
+  "reproduce_gap_breakdown": "python scripts/summarize_business_chain_gaps.py scan-tasks-since-1025-0844 --output docs/postmortems/SCAN_1025_CHAIN_GAP_BREAKDOWN.json"
+}

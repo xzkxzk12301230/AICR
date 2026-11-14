@@ -16,9 +16,13 @@ type remediationBraceBlock struct {
 	start, open, close int
 	header             string // tokenized declaration before the body
 	callable           bool   // a parameter list precedes the body; control statements excluded
+	classDecl          bool   // a class/interface/trait/enum declaration
 }
 
-var remediationControlHeader = regexp.MustCompile(`^(?:if|for|while|switch|catch|try|else|do|return)\b`)
+var (
+	remediationControlHeader = regexp.MustCompile(`^(?:if|for|while|switch|catch|try|else|do|return)\b`)
+	remediationClassHeader   = regexp.MustCompile(`\b(?:class|interface|trait|enum)\b`)
+)
 
 func remediationConfigurationPath(path string) bool {
 	switch strings.ToLower(filepath.Ext(path)) {
@@ -97,7 +101,8 @@ func remediationBraceBlocks(code string) ([]remediationBraceBlock, string) {
 		visible := strings.TrimSpace(string(mask[at:open]))
 		beforeParams, _, hasParams := strings.Cut(visible, "(")
 		callable := hasParams && strings.Contains(visible, ")") && !remediationControlHeader.MatchString(strings.TrimSpace(beforeParams))
-		blocks = append(blocks, remediationBraceBlock{start: at, open: open, close: close, header: remediationCodeTokens(code[at:open]), callable: callable})
+		classDecl := remediationClassHeader.MatchString(visible) && !remediationControlHeader.MatchString(visible)
+		blocks = append(blocks, remediationBraceBlock{start: at, open: open, close: close, header: remediationCodeTokens(code[at:open]), callable: callable, classDecl: classDecl})
 		at = close + 1
 	}
 }
@@ -107,7 +112,7 @@ func remediationBraceBlocks(code string) ([]remediationBraceBlock, string) {
 // still a valid class-member or top-level edit.
 func remediationBraceReplacementReason(original, replacement string) string {
 	sourceBlocks, problem := remediationBraceBlocks(original)
-	if problem != "" || len(sourceBlocks) != 1 || !sourceBlocks[0].callable {
+	if problem != "" || len(sourceBlocks) != 1 || !(sourceBlocks[0].callable || sourceBlocks[0].classDecl) {
 		return "原始源码未包含完整函数边界。"
 	}
 	want := sourceBlocks[0]
@@ -116,7 +121,7 @@ func remediationBraceReplacementReason(original, replacement string) string {
 		return problem
 	}
 	main := blocks[0]
-	if !main.callable || main.header != want.header {
+	if (!main.callable && !main.classDecl) || main.header != want.header {
 		for _, block := range blocks[1:] {
 			if block.header == want.header {
 				return "替换代码应以原函数声明开头；新增的辅助函数请放在原函数之后。"
@@ -128,7 +133,7 @@ func remediationBraceReplacementReason(original, replacement string) string {
 		if helper.header == want.header {
 			return "替换代码重复声明了原函数。"
 		}
-		if !helper.callable || remediationHasNonASCII(storageExecutionMask(replacement[helper.start:helper.open])) {
+		if (!helper.callable && !helper.classDecl) || remediationHasNonASCII(storageExecutionMask(replacement[helper.start:helper.open])) {
 			return "原函数之后只允许追加完整的辅助函数，不能包含说明文字或其他语句。"
 		}
 	}
@@ -363,7 +368,7 @@ func remediationGenericEnvelope(path, source string) (prefix, body, suffix strin
 		return source[:offset], source[offset:], "", true
 	}
 	blocks, problem := remediationBraceBlocks(source)
-	if problem != "" || len(blocks) != 1 || !blocks[0].callable {
+	if problem != "" || len(blocks) != 1 || !(blocks[0].callable || blocks[0].classDecl) {
 		return "", "", "", false
 	}
 	block := blocks[0]

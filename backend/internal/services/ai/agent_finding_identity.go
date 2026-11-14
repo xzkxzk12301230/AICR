@@ -17,14 +17,14 @@ func findingsUseLogicEvidence(findings []FindingInput) bool {
 
 func findingsUseIntrinsicEvidence(findings []FindingInput) bool {
 	for _, finding := range findings {
-		if findingUsesIntrinsicEvidence(finding) {
+		if legacyIntrinsicEvidence(finding) {
 			return true
 		}
 	}
 	return false
 }
 
-func findingUsesLogicEvidence(finding FindingInput) bool {
+func legacyLogicEvidence(finding FindingInput) bool {
 	// Candidate provenance is not an evidence type. The PHP trust-boundary
 	// detector also emits redirects, which require source/URL/sink evidence.
 	if strings.EqualFold(strings.TrimSpace(finding.CWE), "CWE-601") {
@@ -34,7 +34,7 @@ func findingUsesLogicEvidence(finding FindingInput) bool {
 	// credentials described in an access-control file) must not inherit the
 	// business-logic contract merely because the model also mentioned access
 	// control in its prose.
-	if findingUsesIntrinsicEvidence(finding) {
+	if legacyIntrinsicEvidence(finding) {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(finding.Scanner), "logic_semantic") {
@@ -51,7 +51,7 @@ func findingUsesLogicEvidence(finding FindingInput) bool {
 	)
 }
 
-func findingUsesIntrinsicEvidence(finding FindingInput) bool {
+func legacyIntrinsicEvidence(finding FindingInput) bool {
 	switch strings.ToLower(strings.TrimSpace(finding.Dimension)) {
 	case "bug", "performance", "maintainability", "style":
 		// A reliability or quality defect is established by the code itself;
@@ -187,7 +187,27 @@ func IsGenericFindingIdentity(value string) bool {
 	if isFindingPlaceholder(value) {
 		return true
 	}
-	normalized := strings.ToLower(strings.Join(strings.Fields(strings.Trim(strings.TrimSpace(value), "-_/.,;:：()（）[]{}<>`'\"")), " "))
+	trimmed := strings.TrimSpace(value)
+	if strings.HasPrefix(trimmed, "业务链安全风险:") ||
+		strings.HasPrefix(trimmed, "业务链安全风险：") ||
+		strings.HasPrefix(trimmed, "业务链安全风险") ||
+		strings.HasPrefix(trimmed, "业务链风险") ||
+		strings.HasPrefix(trimmed, "业务链:") ||
+		strings.HasPrefix(trimmed, "业务链：") {
+		return true
+	}
+	normalized := strings.ToLower(strings.Join(strings.Fields(strings.Trim(trimmed, "-_/.,;:：()（）[]{}<>`'\"")), " "))
+	if strings.HasPrefix(normalized, "业务链安全风险") ||
+		strings.HasPrefix(normalized, "业务链风险") ||
+		strings.HasPrefix(normalized, "业务链:") ||
+		strings.HasPrefix(normalized, "业务链：") ||
+		strings.HasPrefix(normalized, "业务链") ||
+		strings.HasPrefix(normalized, "business_chain") ||
+		strings.HasPrefix(normalized, "business chain") ||
+		strings.HasPrefix(normalized, "dimension:") ||
+		strings.HasPrefix(normalized, "dimension ") {
+		return true
+	}
 	switch normalized {
 	case "security", "security risk", "security finding", "security flaw", "security vulnerability",
 		"security issue", "potential security issue", "generic security issue", "general", "generic",
@@ -283,6 +303,11 @@ var genericFindingContextLabels = map[string]bool{
 	"bug": true, "quality": true, "performance": true, "maintainability": true,
 	"logic": true, "business logic": true, "unsafe": true, "insecure": true, "weak": true,
 	"improper": true, "missing": true, "error": true,
+	"business_chain": true, "business chain": true, "业务链": true,
+	"object_ownership": true, "tenant_isolation": true, "amount_integrity": true,
+	"state_transition": true, "idempotency": true, "transaction_boundary": true,
+	"payment_tampering": true, "function_authorization": true, "workflow_bypass": true,
+	"account_recovery": true, "race_replay": true,
 	"模板": true, "配置": true, "文件": true, "文件类型": true, "代码": true, "源码": true,
 	"脚本": true, "样式": true, "页面": true, "前端": true, "后端": true, "客户端": true,
 	"服务端": true, "应用": true, "接口": true, "路由": true, "控制器": true, "服务": true,

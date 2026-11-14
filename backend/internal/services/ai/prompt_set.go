@@ -54,6 +54,8 @@ func PromptSetVersion() string {
 			}
 		}
 		hash.Write([]byte(untrustedSourcePolicy))
+		hash.Write([]byte("\x00" + businessChainInstruction + "\x00" + businessChainEntryContractInstruction))
+		hash.Write([]byte("\x00" + evidenceIDInstruction + "\x00" + structuredLookupInstruction + "\x00" + dependencyNavigationInstruction))
 		promptSet.version = "prompts-" + hex.EncodeToString(hash.Sum(nil))[:12]
 	})
 	return promptSet.version

@@ -83,8 +83,8 @@ func recordAgentCheckpoint(db *gorm.DB, taskID, agentID, agentName, phase string
 		Iteration: iteration,
 		StateJSON: string(raw),
 	}
-	if phase == "analysis" {
-		// Analysis snapshots contain complete finding evidence and can be several
+	if phase == "agent_stage_resume" {
+		// Stage resume snapshots contain complete finding evidence and can be several
 		// megabytes each. Only the latest resumable snapshot is useful; retaining
 		// every agent lifecycle event caused unbounded database and API growth.
 		_ = db.Transaction(func(tx *gorm.DB) error {
@@ -506,10 +506,11 @@ func removeOperationalEvidenceFields(value interface{}) {
 func computeScanQualityMetrics(findings []models.Finding) (float64, float64, map[string]interface{}) {
 	total := len(findings)
 	metrics := map[string]interface{}{
-		"total_findings": total,
-		"by_severity":    map[string]int{},
-		"by_status":      map[string]int{},
-		"by_scanner":     map[string]int{},
+		"evidence_followup": ScanFollowupMetrics(findings),
+		"total_findings":    total,
+		"by_severity":       map[string]int{},
+		"by_status":         map[string]int{},
+		"by_scanner":        map[string]int{},
 	}
 	if total == 0 {
 		metrics["review_coverage"] = 1.0

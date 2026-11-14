@@ -30,6 +30,7 @@ func (x *repositorySemanticIndex) buildFrameworkBindings(ctx context.Context) {
 			continue
 		}
 		if s.language == "php" {
+			x.bindThinkPHPRoutes(s)
 			x.bindLaravelRoutes(s)
 			x.bindLaravelRegistrations(s)
 		}
@@ -194,6 +195,9 @@ func (x *repositorySemanticIndex) bindLaravelRoutes(s *semanticSource) {
 		if t[i].text != "Route" || t[i+1].text != "::" || t[i+3].text != "(" {
 			continue
 		}
+		if _, thinkPHP := thinkPHPRouteReceiver(s, i); thinkPHP {
+			continue // the same facade spelling has a different action grammar
+		}
 		end := i + 3
 		for end < len(t) && t[end].text != ";" {
 			if t[end].pair > end {
@@ -344,7 +348,9 @@ func (x *repositorySemanticIndex) bindLaravelRegistrations(s *semanticSource) {
 					}
 				}
 			}
-			x.bindings = append(x.bindings, semanticFrameworkBinding{kind: "gate_registration", path: s.path, line: t[i].line, endLine: t[end].line, code: s.span(i, end), symbol: semanticUnquote(t[i+4].text), targets: targets, applicability: "Gate definition only; match exact ability and guarded object to the calling operation"})
+			if t[i+2].text == "define" && t[i+4].kind == "literal" && i+5 < end && t[i+5].text == "," {
+				x.bindings = append(x.bindings, semanticFrameworkBinding{kind: "gate_registration", path: s.path, line: t[i].line, endLine: t[end].line, code: s.span(i, end), symbol: semanticUnquote(t[i+4].text), targets: targets, applicability: "Gate definition only; match exact ability and guarded object to the calling operation"})
+			}
 		}
 	}
 }

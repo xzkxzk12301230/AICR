@@ -67,8 +67,11 @@ func TestRecoveryRepairsFieldsAfterRetrievalWithoutRestartingDiscovery(t *testin
 		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef("Service")}}
 	}}
 	f, d, _, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, recoveryCandidate(), findingVerificationDecision{VerificationStatus: "needs_review", EvidenceRequests: []EvidenceRequest{{Kind: "service_callee", Symbol: "Service"}}}, AgentAnalyzer)
-	if err != nil || calls != 2 || len(llm.prompts) != 2 || d.VerificationStatus != "rejected" || f.EvidenceRecovery.Blocked {
+	if err != nil || calls != 1 || len(llm.prompts) != 2 || d.VerificationStatus != "rejected" || f.EvidenceRecovery.Blocked {
 		t.Fatalf("repair after source retrieval failed: %v %+v", err, f.EvidenceRecovery)
+	}
+	if len(f.EvidenceRecovery.Steps) != 2 || f.EvidenceRecovery.Steps[1].RepairKind != "output_repair" {
+		t.Fatal("field repair restarted retrieval")
 	}
 }
 
@@ -80,10 +83,16 @@ func TestRecoveryContinuationUsesUnsentPagesDespiteNewModelQuestion(t *testing.T
 		if calls == 1 {
 			return EvidenceLookupResult{Complete: false, Missing: []string{"lookup_source_continuation:Service.java"}, Continuations: []EvidenceRequest{{Kind: "source", FilePath: "Service.java", Line: 500, EndLine: 800}}, References: []RepositorySourceReference{recoveryRef("Head")}}
 		}
-		if len(q) < 2 || q[0].FilePath != "Service.java" || q[0].Kind != "source" || q[0].Line != 500 || q[0].EndLine != 800 {
-			t.Fatalf("lost continuation: %+v", q)
+		if calls == 2 {
+			if len(q) != 1 || q[0].FilePath != "Service.java" || q[0].Kind != "source" || q[0].Line != 500 || q[0].EndLine != 800 {
+				t.Fatalf("lost exact local continuation: %+v", q)
+			}
+			return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{{FilePath: "Service.java", Line: 500, EndLine: 800, Code: strings.Repeat("guard();\n", 300) + "return;"}}}
 		}
-		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef("Tail")}}
+		if len(q) != 1 || q[0].Kind != "model_scope" || q[0].Symbol != "Order" {
+			t.Fatalf("fresh model question lost or completed tail replayed: %+v", q)
+		}
+		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef("Order")}}
 	}}
 	f, d, _, err := recoverVerificationEvidence(context.Background(), recoveryAdapter(llm), input, recoveryCandidate(), findingVerificationDecision{VerificationStatus: "needs_review"}, AgentAnalyzer)
 	if err != nil || d.VerificationStatus != "rejected" || f.EvidenceRecovery.Blocked {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aicr/platform/internal/services/ai"
@@ -124,8 +125,11 @@ func (x *repositorySemanticIndex) evidenceForUncached(finding ai.FindingInput) *
 		}
 		addRef(ai.RepositorySourceReference{Kind: "method_source", Symbol: m.id, FilePath: m.class.source.path, Line: m.line, EndLine: m.endLine, FocusLine: current.focus, Code: semanticMethodSource(m), Applicability: "exact method scope; independently verify argument/field/return data flow and branch guards"})
 		if len(m.class.source.parseGaps) > 0 {
-			evidence.Complete = false
 			for _, gap := range m.class.source.parseGaps {
+				if !semanticGapAffectsMethod(gap, m) {
+					continue
+				}
+				evidence.Complete = false
 				evidence.Gaps = appendUniqueString(evidence.Gaps, m.class.source.path+":"+gap)
 			}
 		}
@@ -139,7 +143,7 @@ func (x *repositorySemanticIndex) evidenceForUncached(finding ai.FindingInput) *
 					evidence.Gaps = appendUniqueString(evidence.Gaps, "repository_call_depth")
 				}
 			}
-			if len(call.targets) > 1 || call.resolution == "declaration_only" || strings.HasPrefix(call.resolution, "duplicate_") || call.resolution == "receiver_type_unresolved" || strings.HasPrefix(call.resolution, "method_signature_unresolved") {
+			if len(call.targets) > 1 || call.resolution == "declaration_only" || strings.HasPrefix(call.resolution, "duplicate_") || call.resolution == "receiver_type_unresolved" || strings.HasPrefix(call.resolution, "global_function_unresolved:") || strings.HasPrefix(call.resolution, "method_signature_unresolved") {
 				evidence.Complete = false
 				evidence.Gaps = appendUniqueString(evidence.Gaps, fmt.Sprintf("%s:%d %s %s", m.class.source.path, call.line, call.name, call.resolution))
 			}
@@ -177,6 +181,9 @@ func (x *repositorySemanticIndex) evidenceForUncached(finding ai.FindingInput) *
 		addRef(ai.RepositorySourceReference{Kind: b.kind, Symbol: b.symbol, FilePath: b.path, Line: b.line, EndLine: b.endLine, Code: b.code, Applicability: b.applicability})
 		if source := x.sources[b.path]; source != nil {
 			for _, gap := range source.parseGaps {
+				if strings.HasPrefix(b.kind, "thinkphp_") && strings.HasPrefix(gap, "thinkphp_") && !thinkPHPGapInRange(gap, b.line, b.endLine) {
+					continue // a sibling route's unresolved middleware is not this route
+				}
 				evidence.Complete = false
 				evidence.Gaps = appendUniqueString(evidence.Gaps, b.path+":"+gap)
 			}
@@ -205,7 +212,7 @@ func (x *repositorySemanticIndex) evidenceForUncached(finding ai.FindingInput) *
 		}
 		if direct {
 			addBinding(b)
-			if b.kind == "laravel_route" || b.kind == "laravel_route_group" {
+			if b.kind == "laravel_route" || b.kind == "laravel_route_group" || b.kind == "thinkphp_route" || b.kind == "thinkphp_route_group" {
 				routeText.WriteString(b.code)
 			}
 			if b.kind == "job_dispatch" {
@@ -440,4 +447,17 @@ func semanticCodeSagSameScope(a, b codeSagEvent) bool {
 		return true
 	}
 	return a.Metadata["semantic_scope"] != "" && a.Metadata["semantic_scope"] != "unresolved" && a.Metadata["semantic_scope"] == b.Metadata["semantic_scope"]
+}
+
+// A closure in a different method is not a gap in this method's navigation.
+// Unknown parser diagnostics remain conservative, and the selected method's
+// full source (including its closure bodies) is still supplied to the model.
+func semanticGapAffectsMethod(gap string, m *semanticMethod) bool {
+	if line, ok := strings.CutPrefix(gap, "nested_execution_scope_not_resolved:"); ok {
+		n, err := strconv.Atoi(line)
+		if err == nil {
+			return n >= m.line && n <= m.endLine
+		}
+	}
+	return true
 }

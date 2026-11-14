@@ -30,7 +30,7 @@ import BenchmarkQuality, { benchmarkMetrics } from '@/components/BenchmarkQualit
 import ScanHealthPanel from '@/components/ScanHealthPanel'
 import { LLMUsageCompact, TaskLLMUsage } from '@/components/LLMUsageSummary'
 import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
-import { agentTaskAPI, projectAPI } from '@/lib/api'
+import { agentTaskAPI, consumeSSEStream, projectAPI, refreshAccessTokenSingleFlight } from '@/lib/api'
 import { scanOverallProgress, scanProgressStatus } from '@/lib/scanProgress'
 import { scanHealthReport } from '@/lib/scanHealth'
 import { useAuthStore } from '@/store/auth'
@@ -99,26 +99,48 @@ function parseJSONField(value: any) {
   }
 }
 
-async function consumeAgentStream(id: string, onEvent: (event: any) => void, signal: AbortSignal) {
-  const token = useAuthStore.getState().token
-  if (!token) return
-  const response = await fetch(`/api/v1/agent-tasks/${encodeURIComponent(id)}/stream`, { headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' }, signal })
-  if (!response.ok || !response.body) throw new Error(`agent stream failed: ${response.status}`)
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (!signal.aborted) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const frames = buffer.split(/\r?\n\r?\n/)
-    buffer = frames.pop() || ''
-    for (const frame of frames) {
-      const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
-      if (!data) continue
-      try { onEvent(JSON.parse(data)) } catch { /* ignore malformed heartbeat frames */ }
-    }
-  }
+function isSameAgentEvent(existing: any, incoming: any): boolean {
+  if (!existing || !incoming) return false
+  if (existing.id && incoming.id && existing.id === incoming.id) return true
+  const existingSeq = Number(existing.sequence || 0)
+  const incomingSeq = Number(incoming.sequence || 0)
+  if (existingSeq > 0 && incomingSeq > 0 && existingSeq === incomingSeq) return true
+  const existingType = existing.event_type || existing.event || existing.type || ''
+  const incomingType = incoming.event_type || incoming.event || incoming.type || ''
+  return Boolean(
+    existingType
+    && existingType === incomingType
+    && (existing.created_at || '') === (incoming.created_at || '')
+    && (existing.message || '') === (incoming.message || '')
+  )
+}
+
+function appendUniqueAgentEvent(list: any[], event: any): any[] {
+  if (!Array.isArray(list)) return [event]
+  return list.some((item) => isSameAgentEvent(item, event)) ? list : [...list, event]
+}
+
+async function consumeAgentStream(id: string, onEvent: (event: any) => void, signal: AbortSignal, initialSequence = 0) {
+  let lastSequence = initialSequence
+  await consumeSSEStream({
+    url: () => {
+      const base = `/api/v1/agent-tasks/${encodeURIComponent(id)}/stream`
+      return lastSequence > 0 ? `${base}?after_sequence=${lastSequence}` : base
+    },
+    onEvent: (event: any, eventName: string) => {
+      const seq = Number(event?.sequence || 0)
+      if (seq > lastSequence) {
+        lastSequence = seq
+      }
+      const normalized = eventName === 'agent_event' && event && !event.event && event.event_type
+        ? { ...event, event: event.event_type }
+        : event
+      onEvent(normalized)
+    },
+    signal,
+    getToken: () => useAuthStore.getState().token,
+    refreshToken: refreshAccessTokenSingleFlight,
+  })
 }
 
 export default function AgentTasks() {
@@ -193,6 +215,9 @@ export default function AgentTasks() {
       return
     }
     const controller = new AbortController()
+    const initialSequence = Array.isArray(detail.agent_events)
+      ? detail.agent_events.reduce((maxSeq: number, item: any) => Math.max(maxSeq, Number(item?.sequence || 0)), 0)
+      : 0
     consumeAgentStream(detail.id, (event) => {
       setDetail((current: any) => {
         if (!current) return current
@@ -200,17 +225,21 @@ export default function AgentTasks() {
           return { ...current, ...event }
         }
         const currentEvents = Array.isArray(current.agent_events) ? current.agent_events : []
-        return { ...current, ...event, agent_events: [...currentEvents, event] }
+        return { ...current, ...event, agent_events: appendUniqueAgentEvent(currentEvents, event) }
       })
       if (event.event && event.event !== 'progress' && event.event !== 'heartbeat') {
-        setEvents((current) => [...current, event])
-        setLogs((current) => [...current, event])
+        setEvents((current) => appendUniqueAgentEvent(current, event))
+        setLogs((current) => appendUniqueAgentEvent(current, event))
       }
       if (['completed', 'completed_with_warnings', 'failed', 'cancelled'].includes(event.status)) {
         load()
         viewDetail(detail.id)
       }
-    }, controller.signal).catch(() => undefined)
+    }, controller.signal, initialSequence).catch((error) => {
+      if (!controller.signal.aborted) {
+        console.warn('agent stream failed:', error)
+      }
+    })
     return () => controller.abort()
   }, [detail?.id, detail?.status])
 

@@ -1,0 +1,1268 @@
+{
+  "project": "java-1028-22h50",
+  "primary": {
+    "no_new_chain_source": 5
+  },
+  "jobs": [
+    {
+      "job": "a0b334f047d815e6694d55533b664d58034c836ef30f950bec8dc0ab5027f9d4",
+      "status": "incomplete",
+      "failure": {
+        "code": "no_new_chain_source",
+        "kind": "retrieval_stalled",
+        "retryable": false,
+        "next_action": "refine_source_target"
+      },
+      "gaps": [
+        "inventory_not_found",
+        "no_new_chain_source"
+      ],
+      "calls": 4,
+      "reserved_tokens": 56584,
+      "unknown": [
+        "object_ownership"
+      ],
+      "last": {
+        "round": 4,
+        "missing": [
+          "inventory_not_found"
+        ],
+        "complete": false,
+        "requests": [
+          {
+            "kind": "search_files",
+            "symbol": "SecurityConfig",
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+          },
+          {
+            "kind": "search_files",
+            "symbol": "WebSecurityConfigurerAdapter",
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+          }
+        ],
+        "current_source": [
+          {
+            "line": 51,
+            "end_line": 78,
+            "file_path": "JavaSecurity-main/sql-injection/pom.xml",
+            "source_fingerprint": "aafb80fb4cba1f526bea4d0944ce259a407b79b8ce12a9b0b60bd8c98a00ffbc"
+          },
+          {
+            "line": 1,
+            "end_line": 34,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java",
+            "source_fingerprint": "d48bf3268b77dc3b0d435ecf8bd80d324f67ef36439976f42ffc5b150c5aa9a7"
+          },
+          {
+            "line": 1,
+            "end_line": 12,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+            "source_fingerprint": "a3613b360d6c316bd6386fc3b39151276e89c1c4d273187ee776f2f674b607cf"
+          },
+          {
+            "line": 1,
+            "end_line": 47,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "fdaf27323000f2c7ad1dc07761235aa1b839bce010881fb48147623a0ec85a8d"
+          },
+          {
+            "line": 2,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:2:Copyright",
+            "end_line": 87,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "835d94dde039640a4b69b0468a1afa1859df654bbfad0e8bd689714826271f4a"
+          },
+          {
+            "line": 53,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:53:simpleQuery",
+            "end_line": 58,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "59f899e20110df8ed9cf471197dd0a3fcfcf78e9c5545d17a4fe0ace11fe611e"
+          },
+          {
+            "line": 66,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:66:simpleQuery",
+            "end_line": 72,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "a9dcfae65f16d4ef2e74107abf6cfec5ac82887863bc2351ac134bb6a4fa08d3"
+          },
+          {
+            "line": 67,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:67:escapedQuery",
+            "end_line": 72,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "8de5c01e5c95514ab299428960afd8fef9539055e63772b7e4ec353fca7cb820"
+          },
+          {
+            "line": 56,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:56:escapedQuery",
+            "end_line": 64,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "8c1eaa73be1182328135af8396070eba96d83cc0c5736ac83a914c8fad7c4898"
+          },
+          {
+            "line": 81,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:81:preparedStatementQuery",
+            "end_line": 86,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "39e488706c1f07d2d7cede60ae202b8e96cf1285796a092cc12deb76ebe38796"
+          },
+          {
+            "line": 48,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:48:preparedStatementQuery",
+            "end_line": 54,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "d4dd901700a6ad8008f9fabd9bea5a5567e552e33b015d214ced41f67a27702a"
+          },
+          {
+            "line": 74,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:74:mapRows",
+            "end_line": 88,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "566d9d5adf6298e4569bc110fffb7673926cd6bbe25ccc81e201981779d5d4f4"
+          }
+        ],
+        "request_statuses": [
+          {
+            "status": "not_found",
+            "missing": [
+              "inventory_not_found"
+            ],
+            "request": {
+              "kind": "search_files",
+              "symbol": "SecurityConfig",
+              "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": false,
+              "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+              "uploaded_state": "unknown",
+              "exclusion_reason": "presence_not_verified",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "not_found"
+            },
+            "alternative_targets": [
+              {
+                "kind": "source",
+                "line": 37,
+                "end_line": 38,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 53,
+                "end_line": 54,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 67,
+                "end_line": 68,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 81,
+                "end_line": 82,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              }
+            ]
+          },
+          {
+            "status": "not_found",
+            "missing": [
+              "inventory_not_found"
+            ],
+            "request": {
+              "kind": "search_files",
+              "symbol": "WebSecurityConfigurerAdapter",
+              "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": false,
+              "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+              "uploaded_state": "unknown",
+              "exclusion_reason": "presence_not_verified",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "not_found"
+            },
+            "alternative_targets": [
+              {
+                "kind": "source",
+                "line": 37,
+                "end_line": 38,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 53,
+                "end_line": 54,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 67,
+                "end_line": 68,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 81,
+                "end_line": 82,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              }
+            ]
+          }
+        ]
+      },
+      "remaining": [
+        {
+          "kind": "search_files",
+          "symbol": "SecurityConfig",
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+        },
+        {
+          "kind": "search_files",
+          "symbol": "WebSecurityConfigurerAdapter",
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+        }
+      ],
+      "validation_errors": null
+    },
+    {
+      "job": "b81eb37fa0d52dfcb76f0b0a0bfbc5cc6437a01f5db116f28ccd88d3d6f410df",
+      "status": "incomplete",
+      "failure": {
+        "code": "no_new_chain_source",
+        "kind": "retrieval_stalled",
+        "retryable": false,
+        "next_action": "refine_source_target"
+      },
+      "gaps": [
+        "local_lookup_unresolved:service_callee:com.google.crypto.tink.KeysetManager:",
+        "no_new_chain_source"
+      ],
+      "calls": 5,
+      "reserved_tokens": 65579,
+      "unknown": [
+        "idempotency",
+        "transaction_boundary"
+      ],
+      "last": {
+        "round": 4,
+        "missing": [
+          "local_lookup_unresolved:service_callee:com.google.crypto.tink.KeysetManager:"
+        ],
+        "complete": false,
+        "requests": [
+          {
+            "kind": "service_callee",
+            "symbol": "com.google.crypto.tink.KeysetManager"
+          }
+        ],
+        "current_source": [
+          {
+            "line": 1,
+            "end_line": 71,
+            "file_path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java",
+            "source_fingerprint": "362ca6ca25314d064d49b476317f570a7e32f584e5d652190fd3cb7f267764fe"
+          },
+          {
+            "line": 41,
+            "symbol": "de.dominikschadow.javasecurity.tink.hybrid.EciesWithGeneratedKeyAndKeyRotationTest#encryptionAndDecryptionWithValidInputsIsSuccessful()@JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotationTest.java:41",
+            "end_line": 55,
+            "file_path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotationTest.java",
+            "source_fingerprint": "51880670df711c7603ccccc929d246a95229b5d965ace5e76a511eb57efeb5c3"
+          },
+          {
+            "line": 43,
+            "symbol": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java:43:rotateKey",
+            "end_line": 49,
+            "file_path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithGeneratedKeyAndKeyRotation.java",
+            "source_fingerprint": "641ad8937f2d3b86bdbf00d12d76b47de367f5ce0d9afa7d782187e914cc6467"
+          },
+          {
+            "line": 53,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 73,
+            "file_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "bcf17150428474a23c5ce9566d8d1d0d53b9844e92ce2d0d6c879e20b0e1b2d4"
+          },
+          {
+            "line": 31,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 38,
+            "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "ff8a146c032c34546dfe3dbd7e35f9245ae645927a7cd4f85bd360037bab546b"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSP2Filter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+            "source_fingerprint": "7eea5f82eab98b3be97427f97cbdc660f568e00cc86ab65dac4adf3410609b43"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+            "source_fingerprint": "27ee55f40cbc2b7e7ba6ba2942f47b7e8ff3f08793d9e8fe4bd9a93f95279119"
+          },
+          {
+            "line": 35,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPReportingFilter#doFilter",
+            "end_line": 42,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPReportingFilter.java",
+            "source_fingerprint": "76262a32a6ee3a326b2137d0e26f72788517a041c3463ce0c0529e484837d139"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CacheControlFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CacheControlFilter.java",
+            "source_fingerprint": "6457311abd0f70690067ccbe1a814fe7ddc3c35308e835806842cbd9319914fa"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.HSTSFilter#doFilter",
+            "end_line": 40,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/HSTSFilter.java",
+            "source_fingerprint": "e922148bae352b9e1c2c261748e05f720feaa8afed472c4ad217df6826894191"
+          },
+          {
+            "line": 36,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XContentTypeOptionsFilter#doFilter",
+            "end_line": 44,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XContentTypeOptionsFilter.java",
+            "source_fingerprint": "1d7b3ea24c3b18f03b74082b88ddbe75a65bee16d21efea2590b1f3e5460ae72"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XFrameOptionsFilter#doFilter",
+            "end_line": 43,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XFrameOptionsFilter.java",
+            "source_fingerprint": "ca47b97029bc2952d4dbf2a7eca8a5a1623bfb240f6679d3a23b8c2d0edb4c58"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XXSSProtectionFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XXSSProtectionFilter.java",
+            "source_fingerprint": "17d1b7292f2dacab3afb564fc8068b1ceec9c72310bc9456c7b5240e7e6aa087"
+          },
+          {
+            "line": 48,
+            "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig",
+            "end_line": 69,
+            "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+            "source_fingerprint": "76e538f28581e8ff8c128f60b5af3e9e18ad2979b38b0b2fbafc10c3490db118"
+          }
+        ],
+        "request_statuses": [
+          {
+            "status": "not_found",
+            "missing": [
+              "local_lookup_unresolved:service_callee:com.google.crypto.tink.KeysetManager:"
+            ],
+            "request": {
+              "kind": "service_callee",
+              "symbol": "com.google.crypto.tink.KeysetManager"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": false,
+              "requested_path": ".",
+              "uploaded_state": "unknown",
+              "exclusion_reason": "presence_not_verified",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "not_found"
+            }
+          }
+        ]
+      },
+      "remaining": [
+        {
+          "kind": "service_callee",
+          "symbol": "com.google.crypto.tink.KeysetManager"
+        }
+      ],
+      "validation_errors": [
+        "checks: missing tenant_isolation",
+        "tenant_isolation: non-unknown check requires quoted source, including not_applicable; cite the actual operation that bounds applicability or use unknown"
+      ]
+    },
+    {
+      "job": "c93d317d3028e47df0d7871ffd61fa02e8b5679b4a104e6dcf6680fed1598004",
+      "status": "incomplete",
+      "failure": {
+        "code": "no_new_chain_source",
+        "kind": "retrieval_stalled",
+        "retryable": false,
+        "next_action": "refine_source_target"
+      },
+      "gaps": [
+        "reference_dispatch_ambiguous:createSecretKeySpec:JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java",
+        "no_new_chain_source"
+      ],
+      "calls": 3,
+      "reserved_tokens": 33419,
+      "unknown": [
+        "object_ownership"
+      ],
+      "last": {
+        "round": 2,
+        "missing": [
+          "reference_dispatch_ambiguous:createSecretKeySpec:JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+        ],
+        "complete": false,
+        "requests": [
+          {
+            "kind": "callers",
+            "line": 49,
+            "symbol": "createSecretKeySpec",
+            "end_line": 51,
+            "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+          }
+        ],
+        "current_source": [
+          {
+            "line": 113,
+            "symbol": "de.dominikschadow.javasecurity.KeystoreTest#givenValidKeyAndAlgorithmWhenCreatingSecretKeySpecThenReturnSecretKeySpec()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java:113",
+            "end_line": 127,
+            "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java",
+            "source_fingerprint": "903e1f7586116aced9d1e258614c682c308948d4a26f8be8b479b803efa29d45"
+          },
+          {
+            "line": 18,
+            "symbol": "de.dominikschadow.javasecurity.symmetric.AESTest#setup()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java:18",
+            "end_line": 29,
+            "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java",
+            "source_fingerprint": "542f06c310cb82adc2c97462509038fd1ba8d8c992625a601dd104a9f34becd7"
+          },
+          {
+            "line": 49,
+            "symbol": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java:49:createSecretKeySpec",
+            "end_line": 51,
+            "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java",
+            "source_fingerprint": "ff7ad75e47080e1371091229e5527e6ba168b27813fc47d1adb178ff0ff0f827"
+          },
+          {
+            "line": 53,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 73,
+            "file_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "bcf17150428474a23c5ce9566d8d1d0d53b9844e92ce2d0d6c879e20b0e1b2d4"
+          },
+          {
+            "line": 31,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 38,
+            "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "ff8a146c032c34546dfe3dbd7e35f9245ae645927a7cd4f85bd360037bab546b"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSP2Filter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+            "source_fingerprint": "7eea5f82eab98b3be97427f97cbdc660f568e00cc86ab65dac4adf3410609b43"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+            "source_fingerprint": "27ee55f40cbc2b7e7ba6ba2942f47b7e8ff3f08793d9e8fe4bd9a93f95279119"
+          },
+          {
+            "line": 35,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPReportingFilter#doFilter",
+            "end_line": 42,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPReportingFilter.java",
+            "source_fingerprint": "76262a32a6ee3a326b2137d0e26f72788517a041c3463ce0c0529e484837d139"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CacheControlFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CacheControlFilter.java",
+            "source_fingerprint": "6457311abd0f70690067ccbe1a814fe7ddc3c35308e835806842cbd9319914fa"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.HSTSFilter#doFilter",
+            "end_line": 40,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/HSTSFilter.java",
+            "source_fingerprint": "e922148bae352b9e1c2c261748e05f720feaa8afed472c4ad217df6826894191"
+          },
+          {
+            "line": 36,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XContentTypeOptionsFilter#doFilter",
+            "end_line": 44,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XContentTypeOptionsFilter.java",
+            "source_fingerprint": "1d7b3ea24c3b18f03b74082b88ddbe75a65bee16d21efea2590b1f3e5460ae72"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XFrameOptionsFilter#doFilter",
+            "end_line": 43,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XFrameOptionsFilter.java",
+            "source_fingerprint": "ca47b97029bc2952d4dbf2a7eca8a5a1623bfb240f6679d3a23b8c2d0edb4c58"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XXSSProtectionFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XXSSProtectionFilter.java",
+            "source_fingerprint": "17d1b7292f2dacab3afb564fc8068b1ceec9c72310bc9456c7b5240e7e6aa087"
+          },
+          {
+            "line": 48,
+            "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig",
+            "end_line": 69,
+            "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+            "source_fingerprint": "76e538f28581e8ff8c128f60b5af3e9e18ad2979b38b0b2fbafc10c3490db118"
+          }
+        ],
+        "request_statuses": [
+          {
+            "status": "ambiguous",
+            "missing": [
+              "reference_dispatch_ambiguous:createSecretKeySpec:JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+            ],
+            "request": {
+              "kind": "callers",
+              "line": 49,
+              "symbol": "createSecretKeySpec",
+              "end_line": 51,
+              "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": true,
+              "requested_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java",
+              "uploaded_state": "present",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "ambiguous"
+            },
+            "actual_targets": [
+              {
+                "kind": "source",
+                "line": 113,
+                "symbol": "de.dominikschadow.javasecurity.KeystoreTest#givenValidKeyAndAlgorithmWhenCreatingSecretKeySpecThenReturnSecretKeySpec()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java:113",
+                "end_line": 127,
+                "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java"
+              },
+              {
+                "kind": "source",
+                "line": 18,
+                "symbol": "de.dominikschadow.javasecurity.symmetric.AESTest#setup()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java:18",
+                "end_line": 29,
+                "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java"
+              }
+            ],
+            "alternative_targets": [
+              {
+                "kind": "source",
+                "line": 14,
+                "symbol": "de.dominikschadow.javasecurity.Keystore#loadKeystore(char[])@JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java:14",
+                "end_line": 21,
+                "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+              },
+              {
+                "kind": "source",
+                "line": 23,
+                "symbol": "de.dominikschadow.javasecurity.Keystore#loadPrivateKey(KeyStore,String,char[])@JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java:23",
+                "end_line": 30,
+                "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+              },
+              {
+                "kind": "source",
+                "line": 32,
+                "symbol": "de.dominikschadow.javasecurity.Keystore#loadPublicKey(KeyStore,String)@JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java:32",
+                "end_line": 38,
+                "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+              },
+              {
+                "kind": "source",
+                "line": 40,
+                "symbol": "de.dominikschadow.javasecurity.Keystore#loadKey(KeyStore,String,char[])@JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java:40",
+                "end_line": 47,
+                "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+              },
+              {
+                "kind": "source",
+                "line": 49,
+                "symbol": "de.dominikschadow.javasecurity.Keystore#createSecretKeySpec(byte[],String)@JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java:49",
+                "end_line": 51,
+                "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+              }
+            ]
+          }
+        ],
+        "already_provided_source": [
+          {
+            "line": 113,
+            "symbol": "de.dominikschadow.javasecurity.KeystoreTest#givenValidKeyAndAlgorithmWhenCreatingSecretKeySpecThenReturnSecretKeySpec()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java:113",
+            "end_line": 127,
+            "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/KeystoreTest.java",
+            "source_fingerprint": "903e1f7586116aced9d1e258614c682c308948d4a26f8be8b479b803efa29d45"
+          },
+          {
+            "line": 18,
+            "symbol": "de.dominikschadow.javasecurity.symmetric.AESTest#setup()@JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java:18",
+            "end_line": 29,
+            "file_path": "JavaSecurity-main/crypto-java/src/test/java/de/dominikschadow/javasecurity/symmetric/AESTest.java",
+            "source_fingerprint": "542f06c310cb82adc2c97462509038fd1ba8d8c992625a601dd104a9f34becd7"
+          }
+        ]
+      },
+      "remaining": [
+        {
+          "kind": "callers",
+          "line": 49,
+          "symbol": "createSecretKeySpec",
+          "end_line": 51,
+          "file_path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java"
+        }
+      ],
+      "validation_errors": [
+        "checks: missing tenant_isolation",
+        "tenant_isolation: non-unknown check requires quoted source, including not_applicable; cite the actual operation that bounds applicability or use unknown"
+      ]
+    },
+    {
+      "job": "b933e9c928e93b0ef455736d0b602b08234e507750930c25ee85afa0083b2831",
+      "status": "incomplete",
+      "failure": {
+        "code": "no_new_chain_source",
+        "kind": "retrieval_stalled",
+        "retryable": false,
+        "next_action": "refine_source_target"
+      },
+      "gaps": [
+        "inventory_not_found",
+        "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+        "no_new_chain_source"
+      ],
+      "calls": 5,
+      "reserved_tokens": 86825,
+      "unknown": [
+        "object_ownership"
+      ],
+      "last": {
+        "round": 5,
+        "missing": [
+          "inventory_not_found",
+          "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+        ],
+        "complete": false,
+        "requests": [
+          {
+            "kind": "global_auth_config",
+            "symbol": "WebSecurityConfig",
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+          },
+          {
+            "kind": "search_files",
+            "symbol": "SecurityConfig",
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+          }
+        ],
+        "current_source": [
+          {
+            "line": 51,
+            "end_line": 78,
+            "file_path": "JavaSecurity-main/sql-injection/pom.xml",
+            "source_fingerprint": "aafb80fb4cba1f526bea4d0944ce259a407b79b8ce12a9b0b60bd8c98a00ffbc"
+          },
+          {
+            "line": 1,
+            "end_line": 34,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java",
+            "source_fingerprint": "d48bf3268b77dc3b0d435ecf8bd80d324f67ef36439976f42ffc5b150c5aa9a7"
+          },
+          {
+            "line": 1,
+            "end_line": 12,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+            "source_fingerprint": "a3613b360d6c316bd6386fc3b39151276e89c1c4d273187ee776f2f674b607cf"
+          },
+          {
+            "line": 1,
+            "end_line": 90,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "b55f828f6a5dea6e6d8372b2a42b88fb0d50eee442581db1f97990291d7610c8"
+          },
+          {
+            "line": 1,
+            "end_line": 60,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "df3a52b8edcf6d8e5ae316ae4c83cb32d89749cc181a41d66e088a368a0f353b"
+          },
+          {
+            "line": 61,
+            "end_line": 66,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "581fda3cd5399068d135da364b93f1b7b1771beb517d868e2006b9e2de3257fe"
+          },
+          {
+            "line": 67,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:67:escapedQuery",
+            "end_line": 72,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "8de5c01e5c95514ab299428960afd8fef9539055e63772b7e4ec353fca7cb820"
+          },
+          {
+            "line": 56,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:56:escapedQuery",
+            "end_line": 64,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "8c1eaa73be1182328135af8396070eba96d83cc0c5736ac83a914c8fad7c4898"
+          },
+          {
+            "line": 74,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:74:mapRows",
+            "end_line": 88,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "566d9d5adf6298e4569bc110fffb7673926cd6bbe25ccc81e201981779d5d4f4"
+          },
+          {
+            "line": 32,
+            "symbol": "de.dominikschadow.javasecurity.customers.CustomerController",
+            "end_line": 34,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "ca7df71f873fcf28175f920c5b8ed5202da15fbebd5448a8d31fe4fa8ff952c7"
+          },
+          {
+            "line": 67,
+            "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#escapedQuery",
+            "end_line": 68,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "5e9cc38c0c9cdb260718a1a3fd0102b51f821be9fc5f7751c76884f7e2cce6e9"
+          },
+          {
+            "line": 53,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 73,
+            "file_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "bcf17150428474a23c5ce9566d8d1d0d53b9844e92ce2d0d6c879e20b0e1b2d4"
+          },
+          {
+            "line": 31,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 38,
+            "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "ff8a146c032c34546dfe3dbd7e35f9245ae645927a7cd4f85bd360037bab546b"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSP2Filter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+            "source_fingerprint": "7eea5f82eab98b3be97427f97cbdc660f568e00cc86ab65dac4adf3410609b43"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+            "source_fingerprint": "27ee55f40cbc2b7e7ba6ba2942f47b7e8ff3f08793d9e8fe4bd9a93f95279119"
+          },
+          {
+            "line": 35,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPReportingFilter#doFilter",
+            "end_line": 42,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPReportingFilter.java",
+            "source_fingerprint": "76262a32a6ee3a326b2137d0e26f72788517a041c3463ce0c0529e484837d139"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CacheControlFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CacheControlFilter.java",
+            "source_fingerprint": "6457311abd0f70690067ccbe1a814fe7ddc3c35308e835806842cbd9319914fa"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.HSTSFilter#doFilter",
+            "end_line": 40,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/HSTSFilter.java",
+            "source_fingerprint": "e922148bae352b9e1c2c261748e05f720feaa8afed472c4ad217df6826894191"
+          },
+          {
+            "line": 36,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XContentTypeOptionsFilter#doFilter",
+            "end_line": 44,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XContentTypeOptionsFilter.java",
+            "source_fingerprint": "1d7b3ea24c3b18f03b74082b88ddbe75a65bee16d21efea2590b1f3e5460ae72"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XFrameOptionsFilter#doFilter",
+            "end_line": 43,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XFrameOptionsFilter.java",
+            "source_fingerprint": "ca47b97029bc2952d4dbf2a7eca8a5a1623bfb240f6679d3a23b8c2d0edb4c58"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XXSSProtectionFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XXSSProtectionFilter.java",
+            "source_fingerprint": "17d1b7292f2dacab3afb564fc8068b1ceec9c72310bc9456c7b5240e7e6aa087"
+          },
+          {
+            "line": 48,
+            "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig",
+            "end_line": 69,
+            "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+            "source_fingerprint": "76e538f28581e8ff8c128f60b5af3e9e18ad2979b38b0b2fbafc10c3490db118"
+          }
+        ],
+        "request_statuses": [
+          {
+            "status": "not_found",
+            "missing": [
+              "outside_scan_selection:JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+            ],
+            "request": {
+              "kind": "global_auth_config",
+              "symbol": "WebSecurityConfig",
+              "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": false,
+              "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+              "uploaded_state": "unknown",
+              "exclusion_reason": "presence_not_verified",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "not_found"
+            },
+            "actual_targets": [
+              {
+                "kind": "source",
+                "line": 51,
+                "end_line": 78,
+                "file_path": "JavaSecurity-main/sql-injection/pom.xml"
+              },
+              {
+                "kind": "source",
+                "line": 1,
+                "end_line": 34,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java"
+              },
+              {
+                "kind": "source",
+                "line": 1,
+                "end_line": 12,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml"
+              }
+            ],
+            "alternative_targets": [
+              {
+                "kind": "source",
+                "line": 37,
+                "end_line": 38,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 53,
+                "end_line": 54,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 67,
+                "end_line": 68,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 81,
+                "end_line": 82,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              }
+            ]
+          },
+          {
+            "status": "not_found",
+            "missing": [
+              "inventory_not_found"
+            ],
+            "request": {
+              "kind": "search_files",
+              "symbol": "SecurityConfig",
+              "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": false,
+              "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+              "uploaded_state": "unknown",
+              "exclusion_reason": "presence_not_verified",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "not_found"
+            },
+            "alternative_targets": [
+              {
+                "kind": "source",
+                "line": 37,
+                "end_line": 38,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 53,
+                "end_line": 54,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 67,
+                "end_line": 68,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 81,
+                "end_line": 82,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              }
+            ]
+          }
+        ],
+        "already_provided_source": [
+          {
+            "line": 51,
+            "end_line": 78,
+            "file_path": "JavaSecurity-main/sql-injection/pom.xml",
+            "source_fingerprint": "aafb80fb4cba1f526bea4d0944ce259a407b79b8ce12a9b0b60bd8c98a00ffbc"
+          },
+          {
+            "line": 1,
+            "end_line": 34,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java",
+            "source_fingerprint": "d48bf3268b77dc3b0d435ecf8bd80d324f67ef36439976f42ffc5b150c5aa9a7"
+          },
+          {
+            "line": 1,
+            "end_line": 12,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+            "source_fingerprint": "a3613b360d6c316bd6386fc3b39151276e89c1c4d273187ee776f2f674b607cf"
+          }
+        ]
+      },
+      "remaining": [
+        {
+          "kind": "global_auth_config",
+          "symbol": "WebSecurityConfig",
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+        },
+        {
+          "kind": "search_files",
+          "symbol": "SecurityConfig",
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+        }
+      ],
+      "validation_errors": null
+    },
+    {
+      "job": "003fb283b67e8efe8d3681bcf7e9bae866225f4a9b2b962caf3b269d98737734",
+      "status": "incomplete",
+      "failure": {
+        "code": "no_new_chain_source",
+        "kind": "retrieval_stalled",
+        "retryable": false,
+        "next_action": "refine_source_target"
+      },
+      "gaps": [
+        "inventory_not_found",
+        "no_new_chain_source"
+      ],
+      "calls": 7,
+      "reserved_tokens": 115132,
+      "unknown": [
+        "object_ownership"
+      ],
+      "last": {
+        "round": 4,
+        "missing": [
+          "inventory_not_found"
+        ],
+        "complete": false,
+        "requests": [
+          {
+            "kind": "search_files",
+            "symbol": "WebSecurityConfig",
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+          }
+        ],
+        "current_source": [
+          {
+            "line": 1,
+            "end_line": 60,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "df3a52b8edcf6d8e5ae316ae4c83cb32d89749cc181a41d66e088a368a0f353b"
+          },
+          {
+            "line": 61,
+            "end_line": 80,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "7dd3b25558fc7a2f14a79e5466b73d2be870507b0b34d35480f96be96e65b0a6"
+          },
+          {
+            "line": 1,
+            "end_line": 47,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "fdaf27323000f2c7ad1dc07761235aa1b839bce010881fb48147623a0ec85a8d"
+          },
+          {
+            "line": 51,
+            "end_line": 78,
+            "file_path": "JavaSecurity-main/sql-injection/pom.xml",
+            "source_fingerprint": "aafb80fb4cba1f526bea4d0944ce259a407b79b8ce12a9b0b60bd8c98a00ffbc"
+          },
+          {
+            "line": 1,
+            "end_line": 34,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/Application.java",
+            "source_fingerprint": "d48bf3268b77dc3b0d435ecf8bd80d324f67ef36439976f42ffc5b150c5aa9a7"
+          },
+          {
+            "line": 1,
+            "end_line": 12,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/resources/application.yml",
+            "source_fingerprint": "a3613b360d6c316bd6386fc3b39151276e89c1c4d273187ee776f2f674b607cf"
+          },
+          {
+            "line": 1,
+            "end_line": 40,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "8d13f1a9b6e385ccf0998279b54451c4cd0fd84f29d7f5ab46140da7e52a69c8"
+          },
+          {
+            "line": 81,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java:81:preparedStatementQuery",
+            "end_line": 86,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "39e488706c1f07d2d7cede60ae202b8e96cf1285796a092cc12deb76ebe38796"
+          },
+          {
+            "line": 48,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:48:preparedStatementQuery",
+            "end_line": 54,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "d4dd901700a6ad8008f9fabd9bea5a5567e552e33b015d214ced41f67a27702a"
+          },
+          {
+            "line": 74,
+            "symbol": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java:74:mapRows",
+            "end_line": 88,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerService.java",
+            "source_fingerprint": "566d9d5adf6298e4569bc110fffb7673926cd6bbe25ccc81e201981779d5d4f4"
+          },
+          {
+            "line": 32,
+            "symbol": "de.dominikschadow.javasecurity.customers.CustomerController",
+            "end_line": 34,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "ca7df71f873fcf28175f920c5b8ed5202da15fbebd5448a8d31fe4fa8ff952c7"
+          },
+          {
+            "line": 81,
+            "symbol": "de.dominikschadow.javasecurity.customers.CustomerController#preparedStatementQuery",
+            "end_line": 82,
+            "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java",
+            "source_fingerprint": "3a905484d48ed9ea5904738c307e6c8042bebe9b8662d818477058c3c3fa78f7"
+          },
+          {
+            "line": 53,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 73,
+            "file_path": "JavaSecurity-main/access-control-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "bcf17150428474a23c5ce9566d8d1d0d53b9844e92ce2d0d6c879e20b0e1b2d4"
+          },
+          {
+            "line": 31,
+            "symbol": "de.dominikschadow.javasecurity.WebSecurityConfig",
+            "end_line": 38,
+            "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/WebSecurityConfig.java",
+            "source_fingerprint": "ff8a146c032c34546dfe3dbd7e35f9245ae645927a7cd4f85bd360037bab546b"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSP2Filter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+            "source_fingerprint": "7eea5f82eab98b3be97427f97cbdc660f568e00cc86ab65dac4adf3410609b43"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPFilter.java",
+            "source_fingerprint": "27ee55f40cbc2b7e7ba6ba2942f47b7e8ff3f08793d9e8fe4bd9a93f95279119"
+          },
+          {
+            "line": 35,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CSPReportingFilter#doFilter",
+            "end_line": 42,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSPReportingFilter.java",
+            "source_fingerprint": "76262a32a6ee3a326b2137d0e26f72788517a041c3463ce0c0529e484837d139"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.CacheControlFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CacheControlFilter.java",
+            "source_fingerprint": "6457311abd0f70690067ccbe1a814fe7ddc3c35308e835806842cbd9319914fa"
+          },
+          {
+            "line": 33,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.HSTSFilter#doFilter",
+            "end_line": 40,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/HSTSFilter.java",
+            "source_fingerprint": "e922148bae352b9e1c2c261748e05f720feaa8afed472c4ad217df6826894191"
+          },
+          {
+            "line": 36,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XContentTypeOptionsFilter#doFilter",
+            "end_line": 44,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XContentTypeOptionsFilter.java",
+            "source_fingerprint": "1d7b3ea24c3b18f03b74082b88ddbe75a65bee16d21efea2590b1f3e5460ae72"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XFrameOptionsFilter#doFilter",
+            "end_line": 43,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XFrameOptionsFilter.java",
+            "source_fingerprint": "ca47b97029bc2952d4dbf2a7eca8a5a1623bfb240f6679d3a23b8c2d0edb4c58"
+          },
+          {
+            "line": 34,
+            "symbol": "de.dominikschadow.javasecurity.header.filter.XXSSProtectionFilter#doFilter",
+            "end_line": 41,
+            "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/XXSSProtectionFilter.java",
+            "source_fingerprint": "17d1b7292f2dacab3afb564fc8068b1ceec9c72310bc9456c7b5240e7e6aa087"
+          },
+          {
+            "line": 48,
+            "symbol": "de.dominikschadow.javasecurity.sessionhandling.WebSecurityConfig",
+            "end_line": 69,
+            "file_path": "JavaSecurity-main/session-handling-spring-security/src/main/java/de/dominikschadow/javasecurity/sessionhandling/WebSecurityConfig.java",
+            "source_fingerprint": "76e538f28581e8ff8c128f60b5af3e9e18ad2979b38b0b2fbafc10c3490db118"
+          }
+        ],
+        "request_statuses": [
+          {
+            "status": "not_found",
+            "missing": [
+              "inventory_not_found"
+            ],
+            "request": {
+              "kind": "search_files",
+              "symbol": "WebSecurityConfig",
+              "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+            },
+            "next_action": "select_actual_declaration",
+            "source_scope": {
+              "selected": false,
+              "requested_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+              "uploaded_state": "unknown",
+              "exclusion_reason": "presence_not_verified",
+              "read_limit_bytes": 33554432,
+              "requested_read_state": "not_found"
+            },
+            "alternative_targets": [
+              {
+                "kind": "source",
+                "line": 37,
+                "end_line": 38,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 53,
+                "end_line": 54,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 67,
+                "end_line": 68,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              },
+              {
+                "kind": "source",
+                "line": 81,
+                "end_line": 82,
+                "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity/customers/CustomerController.java"
+              }
+            ]
+          }
+        ]
+      },
+      "remaining": [
+        {
+          "kind": "search_files",
+          "symbol": "WebSecurityConfig",
+          "file_path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity"
+        }
+      ],
+      "validation_errors": [
+        "checks: missing tenant_isolation",
+        "tenant_isolation: non-unknown check requires quoted source, including not_applicable; cite the actual operation that bounds applicability or use unknown"
+      ]
+    }
+  ],
+  "candidate_blocked": [],
+  "top_failed_requests": [
+    {
+      "kind": "search_files",
+      "symbol": "SecurityConfig",
+      "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+      "status": "not_found",
+      "count": 2
+    },
+    {
+      "kind": "search_files",
+      "symbol": "WebSecurityConfigurerAdapter",
+      "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+      "status": "not_found",
+      "count": 1
+    },
+    {
+      "kind": "service_callee",
+      "symbol": "com.google.crypto.tink.KeysetManager",
+      "path": null,
+      "status": "not_found",
+      "count": 1
+    },
+    {
+      "kind": "callers",
+      "symbol": "createSecretKeySpec",
+      "path": "JavaSecurity-main/crypto-java/src/main/java/de/dominikschadow/javasecurity/Keystore.java",
+      "status": "ambiguous",
+      "count": 1
+    },
+    {
+      "kind": "global_auth_config",
+      "symbol": "WebSecurityConfig",
+      "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+      "status": "not_found",
+      "count": 1
+    },
+    {
+      "kind": "search_files",
+      "symbol": "WebSecurityConfig",
+      "path": "JavaSecurity-main/sql-injection/src/main/java/de/dominikschadow/javasecurity",
+      "status": "not_found",
+      "count": 1
+    }
+  ]
+}

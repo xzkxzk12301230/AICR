@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v11-49k-opt-in-output"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -39,6 +39,8 @@ func completionRecoveryAdapterIdentity(ctx context.Context, adapter LLMAdapter) 
 	identity := ""
 	for depth := 0; adapter != nil && depth < 16; depth++ {
 		switch a := adapter.(type) {
+		case *businessChainBudgetAdapter:
+			adapter = a.LLMAdapter
 		case *budgetedAdapter:
 			adapter = a.base
 		case *concurrencyLimitedAdapter:
@@ -196,6 +198,8 @@ func completionRequestTimeout(adapter LLMAdapter) time.Duration {
 			}
 		}
 		switch a := adapter.(type) {
+		case *businessChainBudgetAdapter:
+			adapter = a.LLMAdapter
 		case *budgetedAdapter:
 			adapter = a.base
 		case *concurrencyLimitedAdapter:
@@ -276,7 +280,7 @@ func completionOutputCeiling(adapter LLMAdapter, route string) int {
 // one last attempt asks the route to answer without thinking. Each retry
 // traverses the normal fair limiter and token meter. No reasoning text
 // becomes findings.
-func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter, messages []Message, call func(context.Context, LLMAdapter, []Message) (string, error)) (string, error, bool) {
+func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter, messages []Message, call func(context.Context, LLMAdapter, []Message) (string, error)) (finalResponse string, finalErr error, finalTruncated bool) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -284,6 +288,8 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		return "", err, false
 	}
 	budget := AdapterPromptBudget(adapter)
+	diagnostic := newCompletionRecoveryDiagnostic(ctx, budget.MaxOutput)
+	defer func() { diagnostic.finish(finalResponse, finalErr, finalTruncated) }()
 	output := requestCompletionTokens(ctx, budget.MaxOutput)
 	initialOutput := output
 	scope := completionRecoveryScope(ctx, adapter, budget)
@@ -294,6 +300,10 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	}
 	ceiling := min(completionOutputCeiling(adapter, route), budget.ContextWindow-budget.SafetyMargin-EstimateMessageTokens(messages))
 	standard := min(completionStandardCeiling, ceiling)
+	if start := verificationInitialOutput(ctx, adapter, messages, output, ceiling); start > output {
+		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=initial_budget_experiment output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, start)
+		output = start
+	}
 	if learned := learnedStageStartBudget(stageScope, output, standard); learned > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=stage_budget_learned output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, learned)
 		output = learned
@@ -315,9 +325,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if output > budget.MaxOutput {
 			requestCtx = context.WithValue(ctx, completionTokensContextKey{}, output)
 		}
+		requestCtx = context.WithValue(requestCtx, completionDiagnosticKey{}, completionDiagnosticContext{ID: diagnostic.ID, Output: output})
 		observedCtx, observation := observeCompletion(requestCtx)
 		response, err := call(observedCtx, adapter, messages)
 		truncated := observation.truncated || errors.Is(err, errEmptyCompletionTruncated)
+		diagnostic.Attempts = append(diagnostic.Attempts, completionAttemptDiagnostic{Output: output, Outcome: completionResponseOutcome(response, err, truncated)})
 		if errors.Is(err, errEmptyCompletionTruncated) {
 			err = nil
 		}
@@ -373,6 +385,18 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			}
 			return prior, nil, true
 		}
+		// A single-candidate verifier cannot split its input. Do not spend an
+		// evidence round or return needs_review merely to trigger the remembered
+		// runaway on a later call. Perform its one resample here, with identical
+		// source, the same timeout ceiling, limiter and physical request meter.
+		metadata := llmRequestMetadata(ctx)
+		if _, overridden := requestTemperatureOverride(ctx); runaway && strings.TrimSpace(response) == "" && !overridden && !runawayResampleRequested(ctx) && scope != "" && (metadata.InputCount == 1 || metadata.Stage == "business_chain_audit") && (metadata.Stage == "analyzer" || metadata.Stage == "confirmer" || metadata.Stage == "business_chain_audit") {
+			ctx = withRunawayResample(ctx)
+			prior = response
+			output = max(output, ceiling)
+			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=single_verification_resample output_tokens=%d", llmTaskID(ctx), metadata.Stage, metadata.UnitID, output)
+			continue
+		}
 		if runaway && runawayResampleRequested(ctx) && scope != "" && !routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route) {
 			ctx = withThinkingDisabled(ctx)
 			prior = response
@@ -396,12 +420,30 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	}
 }
 
+// Opt-in single-variable experiment, not a new universal default. Keep the
+// model, source and temperature unchanged and honor context/timeout ceilings.
+func verificationInitialOutput(ctx context.Context, adapter LLMAdapter, messages []Message, output, ceiling int) int {
+	stage := llmRequestMetadata(ctx).Stage
+	if adapter == nil || adapter.Name() != SECLLMProvider || (stage != string(AgentAnalyzer) && stage != string(AgentConfirmer)) || EstimateMessageTokens(messages) < 20000 {
+		return output
+	}
+	n := verificationInitialOutputSetting()
+	if n == 0 {
+		return output
+	}
+	return max(output, min(n, ceiling))
+}
+
 // The thinking-disabled attempt never makes a unit worse: a refused request
 // returns the earlier truncated reply, and a route that refuses or ignores the
 // switch (it still returned thinking text) is not asked again.
 func finishThinkingDisabledFallback(ctx context.Context, scope, route, prior, response string, err error, truncated bool, reasoningChars int) (string, error, bool) {
 	outcome := "answered"
 	switch {
+	case errors.Is(err, errBusinessChainTokenBudget), errors.Is(err, errBusinessChainProviderBudget), err != nil && strings.Contains(err.Error(), "checkpoint_write_failed:"):
+		// Host persistence/budget failures are not a rejected provider option.
+		// Preserve their identity instead of disguising them as truncation.
+		outcome = "aborted"
 	case err != nil && ctx.Err() == nil && !IsFatalLLMProviderError(err):
 		if match := llmHTTPStatusPattern.FindStringSubmatch(strings.ToLower(err.Error())); len(match) > 1 && (match[1] == "400" || match[1] == "422") {
 			markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route) // the parameter itself was refused
@@ -433,6 +475,10 @@ func completionLimitRejected(err error) bool {
 }
 
 func recoveryRequestFailureKind(err error) string {
+	var finish *completionFinishError
+	if errors.As(err, &finish) {
+		return "provider_finish_" + finish.reason
+	}
 	var queueErr *llmQueueTimeoutError
 	if errors.As(err, &queueErr) {
 		return "queue_stalled"

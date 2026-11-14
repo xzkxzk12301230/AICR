@@ -3,12 +3,27 @@ package scan
 import (
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/aicr/platform/internal/database"
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
 	"gorm.io/gorm"
 )
+
+func multiRepoCheckpointScope(totalSources, sourceIdx int, source scanSource) string {
+	if totalSources <= 1 {
+		return ""
+	}
+	return fmt.Sprintf("repo-%d:%s", sourceIdx, agentSourceCheckpointID(source))
+}
+
+func agentSinkNodeID(taskID string, sourceIdx int, sourceScope string, sinkIdx int) string {
+	if strings.TrimSpace(sourceScope) == "" {
+		return fmt.Sprintf("sink_%s_%d", taskID, sinkIdx)
+	}
+	return fmt.Sprintf("sink_%s_%d_%d", taskID, sourceIdx, sinkIdx)
+}
 
 func runFullScan(db *gorm.DB, task *models.ScanTask, project *models.Project) error {
 	recordScanPhase(db, task, "indexing", "正在收集项目文件")
@@ -44,38 +59,67 @@ func runFullScan(db *gorm.DB, task *models.ScanTask, project *models.Project) er
 
 	// 4. 执行规则扫描
 	var findings []models.Finding
-	for _, source := range sources {
-		sourceFindings := scanFiles(db, task, source.Root, source.Files, rules)
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
+	completedSources := loadCompletedAgentSources(db, task.ID)
+	scannedBaseline := 0
+	for sourceIdx, source := range sources {
+		sourceCheckpointID := agentSourceCheckpointID(source)
+		sourceScope := multiRepoCheckpointScope(len(sources), sourceIdx, source)
+		if checkpointFindingIDs, ok := completedSources[sourceCheckpointID]; ok {
+			restored := loadCheckpointFindings(db, task.ID, checkpointFindingIDs)
+			findings = append(findings, restored...)
+			scannedBaseline += len(source.Files)
+			resetScanScannedFiles(db, task, scannedBaseline)
+			recordScanPhase(db, task, "verification", fmt.Sprintf("已从检查点恢复完成的代码库 %s", source.Name))
+			continue
 		}
+		// A resumed repository restarts its own rule scan from zero, so the
+		// stale partial counter of the interrupted run must not inflate the
+		// resumed progress past the total.
+		resetScanScannedFiles(db, task, scannedBaseline)
+		seedScope := deterministicSeedScope(task, source, project.Language, rules)
+		sourceFindings, prestageRestored := restoreDeterministicSeedCheckpoint(db, task, source, seedScope)
+		if prestageRestored {
+			scannedBaseline += len(source.Files)
+			resetScanScannedFiles(db, task, scannedBaseline)
+			recordDeterministicSeedRestored(db, task, source, len(sourceFindings))
+		} else {
+			sourceFindings = scanFiles(db, task, source.Root, source.Files, rules)
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
+			}
 
-		// 5. 沙箱工具扫描（如果 Docker 可用）
-		recordScanPhase(db, task, "sandbox", fmt.Sprintf("正在对 %s 运行沙箱工具", source.Name))
-		sandboxFindings := runSandboxToolsScanSelected(db, task, source.Root, project.Language, source.Files)
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
+			// 5. 沙箱工具扫描（如果 Docker 可用）
+			recordScanPhase(db, task, "sandbox", fmt.Sprintf("正在对 %s 运行沙箱工具", source.Name))
+			sandboxFindings := runSandboxToolsScanSelected(db, task, source.Root, project.Language, source.Files, sourceScope)
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
+			}
+			recordScanPhase(db, task, "verification", fmt.Sprintf("正在校验 %s 的扫描发现", source.Name))
+			sourceFindings = append(sourceFindings, sandboxFindings...)
+			sourceFindings = append(sourceFindings, discoverSinkCandidates(db, task, source.Root, source.Files)...)
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
+			}
+			normalizeProgress, finishNormalize := startPreparationProgress(db, task, "candidate_normalization", "候选标准化", len(sourceFindings))
+			normalizedSeeds, normalizeErr := normalizeCandidateFindingsResumable(db, task, sourceFindings, normalizeProgress)
+			finishNormalize()
+			if normalizeErr != nil {
+				return normalizeErr
+			}
+			_, finishMerge := startPreparationProgress(db, task, "candidate_merge", "候选整理与去重", -1)
+			seedFindings := mergeScanFindingsObserved(normalizedSeeds, db, task)
+			finishMerge()
+			sourceFindings = seedFindings
+			// Every deterministic pre-stage of this repository is complete: the
+			// merged seeds are reusable as long as the tree, config and rules are
+			// unchanged, so a paused scan does not repeat them on resume.
+			saveDeterministicSeedCheckpoint(db, task, source, seedScope, seedFindings)
+			scannedBaseline = task.ScannedFiles
 		}
-		recordScanPhase(db, task, "verification", fmt.Sprintf("正在校验 %s 的扫描发现", source.Name))
-		sourceFindings = append(sourceFindings, sandboxFindings...)
-		sourceFindings = append(sourceFindings, discoverSinkCandidates(db, task, source.Root, source.Files)...)
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
-		}
-		normalizeProgress, finishNormalize := startPreparationProgress(db, task, "candidate_normalization", "候选标准化", len(sourceFindings))
-		normalizedSeeds, normalizeErr := normalizeCandidateFindingsResumable(db, task, sourceFindings, normalizeProgress)
-		finishNormalize()
-		if normalizeErr != nil {
-			return normalizeErr
-		}
-		_, finishMerge := startPreparationProgress(db, task, "candidate_merge", "候选整理与去重", -1)
-		seedFindings := mergeScanFindingsObserved(normalizedSeeds, db, task)
-		finishMerge()
-		sourceFindings = seedFindings
-		agentFindings, aiErr := runAIAgentScan(db, task, source.Root, source.Files, seedFindings)
+		agentFindings, aiErr := runAIAgentScan(db, task, source.Root, source.Files, sourceFindings, sourceScope)
 		if err := checkScanCancelled(db, task.ID); err != nil {
 			updateScanStats(db, task, findings)
 			return err
@@ -90,6 +134,11 @@ func runFullScan(db *gorm.DB, task *models.ScanTask, project *models.Project) er
 			return fmt.Errorf("finalize findings for %s: %w", source.Name, err)
 		}
 		findings = append(findings, sourceFindings...)
+		recordAgentCheckpoint(db, task.ID, sourceCheckpointID, "Repository Verification", "verification_complete", 1, map[string]interface{}{
+			"source_name": source.Name,
+			"prefix":      source.Prefix,
+			"finding_ids": findingIDs(sourceFindings),
+		})
 	}
 	recordScanPhase(db, task, "reporting", "正在汇总扫描发现")
 
@@ -188,97 +237,118 @@ func runAgentScan(db *gorm.DB, task *models.ScanTask, project *models.Project) e
 
 	var findings []models.Finding
 	completedSources := loadCompletedAgentSources(db, task.ID)
-	for _, source := range sources {
+	scannedBaseline := 0
+	for sourceIdx, source := range sources {
 		sourceCheckpointID := agentSourceCheckpointID(source)
+		sourceScope := multiRepoCheckpointScope(len(sources), sourceIdx, source)
 		if checkpointFindingIDs, ok := completedSources[sourceCheckpointID]; ok {
 			restored := loadCheckpointFindings(db, task.ID, checkpointFindingIDs)
 			findings = append(findings, restored...)
+			scannedBaseline += len(source.Files)
+			resetScanScannedFiles(db, task, scannedBaseline)
 			recordAgentPhase(db, task, "verification", "resumed", fmt.Sprintf("已从检查点恢复完成的代码库 %s", source.Name), map[string]interface{}{"findings": len(restored)})
 			continue
 		}
-		// 1. 计划阶段：使用真实项目清单。实际 LLM 多 Agent 编排在
-		// runAIAgentScan 中统一执行实际项目分析。
-		recordAgentPhase(db, task, "planning", "started", "正在构建基于项目特征的审计计划", nil)
-		recordAgentPhase(db, task, "planning", "completed", "基于项目特征的审计计划已完成", map[string]interface{}{
-			"language": project.Language,
-			"files":    len(source.Files),
-			"rules":    len(rules),
-		})
+		// A resumed repository restarts its own rule scan from zero, so the
+		// stale partial counter of the interrupted run must not inflate the
+		// resumed progress past the total.
+		resetScanScannedFiles(db, task, scannedBaseline)
+		seedScope := deterministicSeedScope(task, source, project.Language, rules)
+		sourceFindings, prestageRestored := restoreDeterministicSeedCheckpoint(db, task, source, seedScope)
+		if prestageRestored {
+			scannedBaseline += len(source.Files)
+			resetScanScannedFiles(db, task, scannedBaseline)
+			recordDeterministicSeedRestored(db, task, source, len(sourceFindings))
+		} else {
+			// 1. 计划阶段：使用真实项目清单。实际 LLM 多 Agent 编排在
+			// runAIAgentScan 中统一执行实际项目分析。
+			recordAgentPhase(db, task, "planning", "started", "正在构建基于项目特征的审计计划", nil)
+			recordAgentPhase(db, task, "planning", "completed", "基于项目特征的审计计划已完成", map[string]interface{}{
+				"language": project.Language,
+				"files":    len(source.Files),
+				"rules":    len(rules),
+			})
 
-		// 2. 规则与 Sink 发现阶段
-		recordAgentToolEvent(db, task, "sandbox", "security_tools", "started", 0, fmt.Sprintf("%s 的沙箱工具已进入独立队列，与源码规则扫描并行", source.Name))
-		joinSandbox := startSandboxScan(db, task, source.Root, project.Language, source.Files)
-		defer joinSandbox() // also join on cancellation before cleanup()
-		recordAgentToolEvent(db, task, "analysis", "rule_scan", "started", 0, fmt.Sprintf("正在对 %s 运行确定性规则扫描", source.Name))
-		sourceFindings := scanFiles(db, task, source.Root, source.Files, rules)
-		recordAgentToolEvent(db, task, "analysis", "rule_scan", "completed", len(sourceFindings), fmt.Sprintf("%s 的确定性规则扫描已完成", source.Name))
+			// 2. 规则与 Sink 发现阶段
+			recordAgentToolEvent(db, task, "sandbox", "security_tools", "started", 0, fmt.Sprintf("%s 的沙箱工具已进入独立队列，与源码规则扫描并行", source.Name))
+			joinSandbox := startSandboxScan(db, taskWithCheckpointSourceScope(task, sourceScope), source.Root, project.Language, source.Files)
+			defer joinSandbox() // also join on cancellation before cleanup()
+			recordAgentToolEvent(db, task, "analysis", "rule_scan", "started", 0, fmt.Sprintf("正在对 %s 运行确定性规则扫描", source.Name))
+			sourceFindings = scanFiles(db, task, source.Root, source.Files, rules)
+			recordAgentToolEvent(db, task, "analysis", "rule_scan", "completed", len(sourceFindings), fmt.Sprintf("%s 的确定性规则扫描已完成", source.Name))
 
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
-		}
-
-		recordAgentToolEvent(db, task, "analysis", "sink_discovery", "started", 0, fmt.Sprintf("正在发现 %s 的候选危险调用点", source.Name))
-		sinkFindings := discoverSinkCandidates(db, task, source.Root, source.Files)
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
-		}
-
-		// 写入由真实源码命中产生的 Sink 到 Neo4j
-		neo4jWriteFailures := 0
-		sinkCtx := activeScanContext(task.ID)
-		for i, sf := range sinkFindings {
-			if sinkCtx.Err() != nil {
-				break
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
 			}
-			if err := database.SaveSinkNode(sinkCtx, database.SinkNode{
-				TaskID:       task.ID,
-				NodeID:       fmt.Sprintf("sink_%s_%d", task.ID, i),
-				FilePath:     sf.FilePath,
-				LineNum:      sf.LineNumber,
-				CodeSnippet:  sf.CodeSnippet,
-				RiskCategory: sf.Category,
-			}); err != nil {
-				neo4jWriteFailures++
+
+			recordAgentToolEvent(db, task, "analysis", "sink_discovery", "started", 0, fmt.Sprintf("正在发现 %s 的候选危险调用点", source.Name))
+			sinkFindings := discoverSinkCandidates(db, task, source.Root, source.Files)
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
 			}
-		}
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
-		}
-		if neo4jWriteFailures > 0 {
-			recordScanWarning(db, task, fmt.Sprintf("Neo4j 危险点图谱持久化失败：%d/%d 个候选项未写入", neo4jWriteFailures, len(sinkFindings)))
-		}
 
-		sourceFindings = append(sourceFindings, sinkFindings...)
-		recordAgentToolEvent(db, task, "analysis", "sink_discovery", "completed", len(sinkFindings), fmt.Sprintf("%s 的危险调用点发现已完成", source.Name))
+			// 写入由真实源码命中产生的 Sink 到 Neo4j
+			neo4jWriteFailures := 0
+			sinkCtx := activeScanContext(task.ID)
+			for i, sf := range sinkFindings {
+				if sinkCtx.Err() != nil {
+					break
+				}
+				if err := database.SaveSinkNode(sinkCtx, database.SinkNode{
+					TaskID:       task.ID,
+					NodeID:       agentSinkNodeID(task.ID, sourceIdx, sourceScope, i),
+					FilePath:     sf.FilePath,
+					LineNum:      sf.LineNumber,
+					CodeSnippet:  sf.CodeSnippet,
+					RiskCategory: sf.Category,
+				}); err != nil {
+					neo4jWriteFailures++
+				}
+			}
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
+			}
+			if neo4jWriteFailures > 0 {
+				recordScanWarning(db, task, fmt.Sprintf("Neo4j 危险点图谱持久化失败：%d/%d 个候选项未写入", neo4jWriteFailures, len(sinkFindings)))
+			}
 
-		// Join only at the evidence boundary, not before local source analysis.
-		_, finishTools := startPreparationProgress(db, task, "tool_evidence_join", "等待剩余工具证据（源码扫描已完成）", -1)
-		sandboxFindings := joinSandbox()
-		finishTools()
-		if err := checkScanCancelled(db, task.ID); err != nil {
-			updateScanStats(db, task, findings)
-			return err
-		}
-		sourceFindings = append(sourceFindings, sandboxFindings...)
-		recordAgentToolEvent(db, task, "sandbox", "security_tools", "completed", len(sandboxFindings), fmt.Sprintf("%s 的沙箱安全工具已完成", source.Name))
+			sourceFindings = append(sourceFindings, sinkFindings...)
+			recordAgentToolEvent(db, task, "analysis", "sink_discovery", "completed", len(sinkFindings), fmt.Sprintf("%s 的危险调用点发现已完成", source.Name))
 
-		// 3. AI 调用链分析阶段
-		normalizeProgress, finishNormalize := startPreparationProgress(db, task, "candidate_normalization", "候选标准化", len(sourceFindings))
-		normalizedSeeds, normalizeErr := normalizeCandidateFindingsResumable(db, task, sourceFindings, normalizeProgress)
-		finishNormalize()
-		if normalizeErr != nil {
-			return normalizeErr
+			// Join only at the evidence boundary, not before local source analysis.
+			_, finishTools := startPreparationProgress(db, task, "tool_evidence_join", "等待剩余工具证据（源码扫描已完成）", -1)
+			sandboxFindings := joinSandbox()
+			finishTools()
+			if err := checkScanCancelled(db, task.ID); err != nil {
+				updateScanStats(db, task, findings)
+				return err
+			}
+			sourceFindings = append(sourceFindings, sandboxFindings...)
+			recordAgentToolEvent(db, task, "sandbox", "security_tools", "completed", len(sandboxFindings), fmt.Sprintf("%s 的沙箱安全工具已完成", source.Name))
+
+			// 3. AI 调用链分析阶段
+			normalizeProgress, finishNormalize := startPreparationProgress(db, task, "candidate_normalization", "候选标准化", len(sourceFindings))
+			normalizedSeeds, normalizeErr := normalizeCandidateFindingsResumable(db, task, sourceFindings, normalizeProgress)
+			finishNormalize()
+			if normalizeErr != nil {
+				return normalizeErr
+			}
+			_, finishMerge := startPreparationProgress(db, task, "candidate_merge", "候选整理与去重", -1)
+			seedFindings := mergeScanFindingsObserved(normalizedSeeds, db, task)
+			finishMerge()
+			sourceFindings = seedFindings
+			// Every deterministic pre-stage of this repository is complete: the
+			// merged seeds are reusable as long as the tree, config and rules are
+			// unchanged, so a paused scan does not repeat them on resume.
+			saveDeterministicSeedCheckpoint(db, task, source, seedScope, seedFindings)
+			scannedBaseline = task.ScannedFiles
 		}
-		_, finishMerge := startPreparationProgress(db, task, "candidate_merge", "候选整理与去重", -1)
-		seedFindings := mergeScanFindingsObserved(normalizedSeeds, db, task)
-		finishMerge()
-		sourceFindings = seedFindings
-		recordAgentFindingSetCheckpoint(db, task, "analysis", "seed_findings", seedFindings)
-		recordAgentToolEvent(db, task, "analysis", "ai_agent", "started", len(seedFindings), fmt.Sprintf("正在对 %s 运行 AI 验证编排", source.Name))
-		agentFindings, aiErr := runAIAgentScan(db, task, source.Root, source.Files, seedFindings)
+		recordAgentFindingSetCheckpoint(db, task, "analysis", "seed_findings", sourceFindings)
+		recordAgentToolEvent(db, task, "analysis", "ai_agent", "started", len(sourceFindings), fmt.Sprintf("正在对 %s 运行 AI 验证编排", source.Name))
+		agentFindings, aiErr := runAIAgentScan(db, task, source.Root, source.Files, sourceFindings, sourceScope)
 		if err := checkScanCancelled(db, task.ID); err != nil {
 			updateScanStats(db, task, findings)
 			return err
@@ -434,7 +504,8 @@ func runIncrementalMultiScan(db *gorm.DB, task *models.ScanTask, project *models
 	db.Model(task).Update("total_files", task.TotalFiles)
 
 	selectedTotal := 0
-	for _, source := range sources {
+	for sourceIdx, source := range sources {
+		sourceScope := multiRepoCheckpointScope(len(sources), sourceIdx, source)
 		files, detected, detectErr := collectIncrementalFilesForSource(task, source, source.Files)
 		if detectErr != nil {
 			return fmt.Errorf("incremental change detection failed for %s: %w", source.Name, detectErr)
@@ -457,7 +528,7 @@ func runIncrementalMultiScan(db *gorm.DB, task *models.ScanTask, project *models
 		}
 		sourceFindings := scanFiles(db, task, source.Root, files, rules)
 		recordScanPhase(db, task, "sandbox", fmt.Sprintf("正在对 %s 运行沙箱工具", source.Name))
-		sourceFindings = append(sourceFindings, runSandboxToolsScanForFiles(db, task, source.Root, project.Language, files)...)
+		sourceFindings = append(sourceFindings, runSandboxToolsScanForFiles(db, task, source.Root, project.Language, files, sourceScope)...)
 		if err := checkScanCancelled(db, task.ID); err != nil {
 			updateScanStats(db, task, findings)
 			return err
@@ -470,7 +541,7 @@ func runIncrementalMultiScan(db *gorm.DB, task *models.ScanTask, project *models
 		}
 		seedFindings := prepareSeedFindings(task, sourceFindings)
 		sourceFindings = seedFindings
-		agentFindings, aiErr := runAIAgentScan(db, task, source.Root, files, seedFindings)
+		agentFindings, aiErr := runAIAgentScan(db, task, source.Root, files, seedFindings, sourceScope)
 		if err := checkScanCancelled(db, task.ID); err != nil {
 			updateScanStats(db, task, findings)
 			return err

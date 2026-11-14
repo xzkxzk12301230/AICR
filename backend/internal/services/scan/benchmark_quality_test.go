@@ -19,7 +19,7 @@ import (
 func qualityTask(id string) *models.ScanTask {
 	start := time.Date(2026, 10, 6, 1, 0, 0, 0, time.UTC)
 	end := start.Add(time.Hour)
-	return &models.ScanTask{Base: models.Base{ID: id}, ProjectID: "project", Status: "completed", ScanType: "agent", StartedAt: &start, CompletedAt: &end, SnapshotJSON: `{"source":{"fingerprint":"` + strings.Repeat("a", 64) + `"},"llm":{"model":"fixture-model"},"task_config":{},"limits":{}}`, LLMUsage: &models.LLMUsageSummary{InputTokens: 1000000, OutputTokens: 250000, EstimatedOutputTokens: 50000, Requests: 7}}
+	return &models.ScanTask{Base: models.Base{ID: id}, ProjectID: "project", Status: "completed", ScanType: "agent", StartedAt: &start, CompletedAt: &end, SnapshotJSON: `{"source":{"fingerprint":"` + strings.Repeat("a", 64) + `"},"llm":{"model":"fixture-model"},"task_config":{},"limits":{},"prompt_version":"fixture-prompts","custom_prompts":"","app_version":"fixture-build"}`, LLMUsage: &models.LLMUsageSummary{InputTokens: 1000000, OutputTokens: 250000, EstimatedOutputTokens: 50000, Requests: 7}}
 }
 func qualityCases() []models.BenchmarkCase {
 	return []models.BenchmarkCase{

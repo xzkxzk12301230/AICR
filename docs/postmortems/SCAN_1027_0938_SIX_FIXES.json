@@ -1,0 +1,147 @@
+{
+  "batch": "scan-tasks-since-1027-0938",
+  "completed_on": "2026-10-29",
+  "implementation_status": "local_code_and_regressions_complete",
+  "deployed": false,
+  "production_database_migrated": false,
+  "paid_model_rescan_run": false,
+  "fixes": [
+    {
+      "id": 1,
+      "problem": "cross_page_evidence_id",
+      "change": "Per-file current citation index and exact alternate page/line hints; unprovided lines produce precise source requests. Wrong IDs remain invalid; no host-generated proof or verdict.",
+      "files": [
+        "backend/internal/services/ai/evidence_ids.go",
+        "backend/internal/services/ai/business_chain_contract.go"
+      ]
+    },
+    {
+      "id": 2,
+      "problem": "retrieval_scope_and_pagination",
+      "change": "Anchor bare Mapper caller requests to the actual XML namespace and statement containing the candidate. Omitted pages become exact intervals; bounded host-only continuation reads happen before another model round. Stop on no progress and retain unresolved intervals.",
+      "files": [
+        "backend/internal/services/scan/repository_lookup_navigation.go",
+        "backend/internal/services/scan/repository_evidence_pages.go",
+        "backend/internal/services/ai/evidence_page_drain.go"
+      ]
+    },
+    {
+      "id": 3,
+      "problem": "abnormal_sse_finish",
+      "change": "Record sanitized finish reason before returning a typed error; stream and JSON paths share classification. Unexpected protocol endings use existing bounded/durably charged retries; content_filter is not retried. Distinct failure codes remain visible in diagnostics.",
+      "files": [
+        "backend/internal/services/ai/completion_finish_error.go",
+        "backend/internal/services/ai/completion_stream.go",
+        "backend/internal/services/ai/completion_body.go",
+        "backend/internal/services/ai/completion_recovery.go"
+      ]
+    },
+    {
+      "id": 4,
+      "problem": "remaining_chain_budget",
+      "change": "Build normal, repair and planning prompts against remaining durable budget, preserving completion capacity. Compact repeated instruction and navigation metadata before rejecting; retain source, missing facts, checks and citation identity. 512000-token and 14-call hard limits remain enforced.",
+      "files": [
+        "backend/internal/services/ai/business_chain_state.go",
+        "backend/internal/services/ai/business_chain_contract.go",
+        "backend/internal/services/ai/business_chain_audit.go"
+      ]
+    },
+    {
+      "id": 5,
+      "problem": "unresolved_declarations_and_framework_navigation",
+      "change": "Report searched scope, real declarations/registrations, matching imports and scoped manifest observations. Negative results are navigation only. Remove prompt inference that an absent guessed file means its module does not exist. Required implementation/runtime gaps stay unknown.",
+      "files": [
+        "backend/internal/services/scan/repository_lookup_navigation.go",
+        "backend/internal/services/scan/repository_lookup_status.go",
+        "backend/internal/services/ai/business_chain_audit.go"
+      ]
+    },
+    {
+      "id": 6,
+      "problem": "findings_and_track_database_pressure",
+      "change": "Project out recovery history while retaining normalization guard needed by formal-secret verdicts; avoid duplicate reload when nothing relinked. Preload tracks/latest/earliest observations in three queries per 200-track batch. Reconcile observed terminal scans within a fixed cutoff and advance idle watermark. Add concurrent partial indexes for updated cursor and track/scan lookup.",
+      "files": [
+        "backend/internal/services/findingtrack/observation_batch.go",
+        "backend/internal/services/findingtrack/tracker.go",
+        "backend/internal/services/findingtrack/worker.go",
+        "backend/internal/database/database.go"
+      ]
+    }
+  ],
+  "validation": {
+    "new_regression_tests": 14,
+    "full_packages_passed": [
+      "internal/services/ai",
+      "internal/services/scan",
+      "internal/services/findingtrack",
+      "internal/database",
+      "internal/handlers"
+    ],
+    "logs": [
+      "backend/.go-cache/scan1027-full-final.log",
+      "backend/.go-cache/scan1027-final-targeted.log",
+      "backend/.go-cache/scan1027-db-handlers.log",
+      "backend/.go-cache/scan1027-final-navigation.log"
+    ],
+    "postgres_integration": "Not run: AICR_TEST_DATABASE_URL absent. SQL shape, query count, visibility and truncation-guard behavior covered with sqlmock; live EXPLAIN and production latency remain to be measured.",
+    "diff_check": "passed"
+  },
+  "other_analysis_review": {
+    "physical_failed_requests": 583,
+    "physical_failure_types": {
+      "empty_truncated": 570,
+      "gateway_500": 5,
+      "http_500": 2,
+      "abnormal_finish": 6
+    },
+    "empty_truncated_by_project": {
+      "jshERP": 376,
+      "monica": 147,
+      "idurar": 37,
+      "java": 10
+    },
+    "business_chain_physical_failures": {
+      "empty_truncated": 51,
+      "gateway": 5,
+      "abnormal_finish": 6
+    },
+    "length_finishes_by_effective_output_tokens": {
+      "8192": 112,
+      "16384": 79,
+      "32768": 438,
+      "49152": 6
+    },
+    "actual_snapshot_models": {
+      "scanner_and_business_chain": "fast",
+      "analyzer": "agent",
+      "confirmer": "agent",
+      "initial_output_tokens": 8192
+    },
+    "primary_budget_jobs": {
+      "total": 67,
+      "token_budget": 46,
+      "logical_call_budget": 21
+    },
+    "accepted": [
+      "Check actual upload/selection/exclusion/read coverage",
+      "Sample same-fingerprint verdict drift",
+      "Run controlled same-source/same-engine single-variable model or output-budget experiments before configuration rollout"
+    ],
+    "not_supported": [
+      "570 physical failed attempts are not 570 unresolved units",
+      "62 chain failures are not 62 empty truncated outputs",
+      "Six terminal execution failures cannot be attributed to empty output: they are abnormal finish events whose original reason was lost by old logging",
+      "A 16384 initial output limit cannot be claimed to eliminate 60 percent of failures; most length events already occurred at 32768 or above",
+      "Missing guessed symbol or framework implementation does not justify a safe or not_applicable verdict",
+      "Template edits do not automatically reach dedicated business-chain prompts; source_absence is not an allowed audit-check status",
+      "Budget improvement does not require raising constants; compaction/local paging/progress and actual successful usage settlement matter",
+      "Candidate recovery has four base rounds and up to six progress rounds, not an unconditional four-round cap"
+    ],
+    "scope_note": "Detailed gap event counts can overlap and cannot be added to mutually exclusive per-job primary reasons."
+  },
+  "limitations": [
+    "Existing exported logs and findings are unchanged.",
+    "No production model configuration changed.",
+    "Warning reduction must be verified by rescanning the same inputs; genuinely missing evidence remains unresolved."
+  ]
+}

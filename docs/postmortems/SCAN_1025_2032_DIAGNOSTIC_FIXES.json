@@ -1,0 +1,185 @@
+{
+  "scope": "补充推理预算诊断、同指纹结论迁移抽检、固定条件实验校验；没有部署或发起付费模型重扫。",
+  "changes": [
+    {
+      "area": "推理预算与恢复统计",
+      "files": [
+        "backend/internal/services/ai/completion_diagnostics.go",
+        "backend/internal/services/ai/completion_recovery.go",
+        "backend/internal/services/ai/completion_stream.go",
+        "backend/internal/services/ai/completion_body.go",
+        "scripts/analyze_completion_usage.py"
+      ],
+      "behavior": "同一次 completion recovery 的 SSE/JSON 响应和最终 outcome 共享 recovery_id，记录实际输出额度及最终正文状态；物理请求、恢复调用、最终审计结论分别统计。仅记录元数据，不记录正文、源码、思维内容或密钥。",
+      "policy": "completion-budget-outcome-v1",
+      "historical_validation": "重放最新日志得到 504 次截断空正文、26 次其他空正文；8K/16K/32K/48K 分布为 37/100/365/2。旧日志缺最终 outcome 时标 unavailable，不推断全部已恢复。"
+    },
+    {
+      "area": "结论迁移抽检",
+      "files": [
+        "scripts/compare_scan_verdicts.py"
+      ],
+      "behavior": "仅配对同项目同源码下唯一的候选指纹，并检查路径、CWE、规则一致性。新增、消失、重复指纹、缺失指纹分开；按风险和迁移类型抽样，不把消失视为修复，不改变结论。标出最终结论与 review 合同并存的记录。",
+      "source_spotcheck": "SCAN_1025_2032_VERDICT_SPOTCHECK.json"
+    },
+    {
+      "area": "固定条件对照",
+      "files": [
+        "backend/internal/services/scan/benchmark_conditions.go",
+        "backend/internal/services/scan/benchmark_quality.go",
+        "backend/internal/services/scan/benchmark_comparison.go",
+        "scripts/scan_experiment_conditions.py"
+      ],
+      "behavior": "修复基准条件指纹遗漏内置提示词、自定义模板和版本的问题；旧版或缺失条件元数据不再认证为受控。生成旧/新引擎 × fast/agent 四组计划，按模型或引擎轴列出混杂变化；check 命令对实际任务快照不符返回退出码 2。",
+      "conditions_policy": "scan-conditions-v2-prompts-and-build",
+      "runtime_limits": "快照一致仍不能证明供应商内部版本、缓存、历史复核知识及随机性相同；要求重复运行并记录这些条件。"
+    }
+  ],
+  "actual_export_validation": {
+    "totals": {
+      "matched_pairs": 851,
+      "changed_pairs": 99,
+      "review_samples": 54,
+      "ambiguous_groups": 166
+    },
+    "projects": [
+      {
+        "project": "JSHERP",
+        "matched_pairs": 326,
+        "changed_pairs": 75,
+        "review_samples": 30,
+        "ambiguous_groups": 82,
+        "transitions": {
+          "rejected->rejected": 216,
+          "confirmed->rejected": 17,
+          "needs_review->rejected": 33,
+          "needs_review->needs_review": 16,
+          "rejected->needs_review": 14,
+          "confirmed->confirmed": 14,
+          "confirmed->needs_review": 4,
+          "not_required->not_required": 5,
+          "needs_review->confirmed": 2,
+          "rejected->confirmed": 5
+        },
+        "controlled": false,
+        "confounders": [
+          "limits.business_chain_audit_policy",
+          "limits.dependency_navigation_policy",
+          "limits.evidence_followup_policy",
+          "limits.evidence_lookup_policy",
+          "limits.evidence_recovery_policy",
+          "limits.llm_verification_repair_policy",
+          "limits.source_selection_policy",
+          "prompt_version"
+        ],
+        "plan": "prepared_not_executed",
+        "report": "SCAN_1025_2032_VERDICT_JSHERP.json"
+      },
+      {
+        "project": "MONICA",
+        "matched_pairs": 344,
+        "changed_pairs": 9,
+        "review_samples": 9,
+        "ambiguous_groups": 28,
+        "transitions": {
+          "rejected->rejected": 214,
+          "not_required->not_required": 118,
+          "rejected->needs_review": 5,
+          "needs_review->rejected": 4,
+          "needs_review->needs_review": 3
+        },
+        "controlled": false,
+        "confounders": [
+          "limits.business_chain_audit_policy",
+          "limits.dependency_navigation_policy",
+          "limits.evidence_followup_policy",
+          "limits.evidence_lookup_policy",
+          "limits.evidence_recovery_policy",
+          "limits.source_selection_policy",
+          "prompt_version"
+        ],
+        "plan": "prepared_not_executed",
+        "report": "SCAN_1025_2032_VERDICT_MONICA.json"
+      },
+      {
+        "project": "IDURAR",
+        "matched_pairs": 86,
+        "changed_pairs": 7,
+        "review_samples": 7,
+        "ambiguous_groups": 52,
+        "transitions": {
+          "rejected->rejected": 51,
+          "not_required->not_required": 27,
+          "rejected->confirmed": 1,
+          "confirmed->needs_review": 1,
+          "needs_review->rejected": 3,
+          "confirmed->confirmed": 1,
+          "confirmed->rejected": 1,
+          "needs_review->confirmed": 1
+        },
+        "controlled": false,
+        "confounders": [
+          "limits.business_chain_audit_policy",
+          "limits.dependency_navigation_policy",
+          "limits.evidence_followup_policy",
+          "limits.evidence_lookup_policy",
+          "limits.evidence_recovery_policy",
+          "limits.source_selection_policy",
+          "prompt_version"
+        ],
+        "plan": "prepared_not_executed",
+        "report": "SCAN_1025_2032_VERDICT_IDURAR.json"
+      },
+      {
+        "project": "JAVA",
+        "matched_pairs": 95,
+        "changed_pairs": 8,
+        "review_samples": 8,
+        "ambiguous_groups": 4,
+        "transitions": {
+          "rejected->rejected": 48,
+          "not_required->not_required": 17,
+          "confirmed->confirmed": 22,
+          "confirmed->rejected": 1,
+          "needs_review->rejected": 3,
+          "needs_review->confirmed": 1,
+          "rejected->confirmed": 3
+        },
+        "controlled": false,
+        "confounders": [
+          "limits.business_chain_audit_policy",
+          "limits.dependency_navigation_policy",
+          "limits.evidence_followup_policy",
+          "limits.evidence_lookup_policy",
+          "limits.evidence_recovery_policy",
+          "limits.source_selection_policy",
+          "prompt_version"
+        ],
+        "plan": "prepared_not_executed",
+        "report": "SCAN_1025_2032_VERDICT_JAVA.json"
+      }
+    ],
+    "source_spotcheck_cases": 5,
+    "human_labels_modified": 0
+  },
+  "tests": {
+    "go": "go test ./internal/services/ai ./internal/services/scan -count=1",
+    "go_result": "passed; ai 9.187s, scan 36.417s",
+    "windows_environment": "GOCACHE=backend/.go-cache; TMP/TEMP/TMPDIR=backend/.go-cache/test-tmp。默认系统临时目录下 EvalSymlinks/源码读取失败；在可写工作区临时目录复验通过，未放宽源码访问限制。",
+    "python": "python -W error::ResourceWarning -m unittest discover -s scripts -p test_scan_experiments.py -v",
+    "python_result": "9 tests passed",
+    "diff_check": "passed for modified tracked implementation files"
+  },
+  "commands": [
+    "python scripts/analyze_completion_usage.py scan-tasks-since-1025-2032/backend_logs_full.txt --output docs/postmortems/SCAN_1025_2032_COMPLETION_USAGE.json",
+    "python scripts/compare_scan_verdicts.py scan-tasks-since-1024-1345/jshERP-master-1024-13h45 scan-tasks-since-1025-2032/jshERP-master-1025-20h33 --output docs/postmortems/SCAN_1025_2032_VERDICT_JSHERP.json",
+    "python scripts/scan_experiment_conditions.py plan OLD_TASK_EXPORT NEW_TASK_EXPORT --output experiment.json",
+    "python scripts/scan_experiment_conditions.py check experiment.json current_engine_baseline_models NEW_CONTROL_TASK_EXPORT"
+  ],
+  "remaining": [
+    "新 completion outcome 日志需要部署后才会产生；历史日志不能补造该字段。",
+    "四组对照计划已准备，但未发起新扫描；历史两批同时改变模型和引擎，全部被正确判为非受控比较。",
+    "五例源码核对不构成全量准确率评估。idurar 和 monica 样本的上游授权/业务边界及最终覆盖步骤仍需复核。",
+    "本次没有提高预算常量、切换默认模型或将 unknown 改成 not_applicable，也未改业务漏洞结论。"
+  ]
+}

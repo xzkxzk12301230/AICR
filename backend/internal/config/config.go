@@ -19,10 +19,13 @@ import (
 var Config *AppConfig
 
 const (
-	DefaultAIAgentMaxFileInputs = 2000
-	DefaultAIAgentMaxFindings   = 300
-	MinAIAgentDeepReviewLimit   = 1
-	MaxAIAgentDeepReviewLimit   = 5000
+	DefaultAIAgentMaxFileInputs     = 2000
+	DefaultAIAgentMaxFindings       = 300
+	MinAIAgentDeepReviewLimit       = 1
+	MaxAIAgentDeepReviewLimit       = 5000
+	DefaultAIAgentGlobalConcurrency = 8
+	MinAIAgentGlobalConcurrency     = 1
+	MaxAIAgentGlobalConcurrency     = 50
 )
 
 // AppConfig 应用配置结构

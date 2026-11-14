@@ -46,7 +46,7 @@ func (h *Handler) CreateFindingSuppression(c *gin.Context) {
 		return
 	}
 	project, ok := h.findingAccessProject(&finding)
-	if !ok || !h.canAccessProject(c, project) {
+	if !ok || !h.canWriteProject(c, project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -101,7 +101,7 @@ func (h *Handler) DisableFindingSuppression(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "project_not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}

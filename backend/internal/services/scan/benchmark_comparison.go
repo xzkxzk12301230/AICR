@@ -34,7 +34,8 @@ func CompareBenchmarkRuns(current, baseline models.BenchmarkRun) map[string]inte
 		return result
 	}
 	result["comparable"] = true
-	result["controlled_conditions"] = a["conditions_fingerprint"] != nil && a["conditions_fingerprint"] != "" && a["conditions_fingerprint"] == b["conditions_fingerprint"]
+	result["controlled_conditions"] = a["conditions_policy"] == benchmarkConditionsPolicy && b["conditions_policy"] == benchmarkConditionsPolicy && a["conditions_fingerprint"] != nil && a["conditions_fingerprint"] != "" && a["conditions_fingerprint"] == b["conditions_fingerprint"]
+	result["causal_attribution"] = "not_established; compare matched verdicts and isolate model/engine changes before attributing differences"
 	result["reason"] = "同源码、同样本对比；准确率仅覆盖已标注样本，未标注发现不能当作误报"
 	delta := map[string]interface{}{}
 	for _, key := range []string{"candidate_recall", "confirmed_recall", "labeled_precision", "confirmed_negative_regressions", "unlabeled_confirmed_findings", "annotation_conflicts", "elapsed_seconds"} {

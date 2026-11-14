@@ -40,6 +40,38 @@ type CreateProjectRequest struct {
 	Language     string  `json:"language"`
 }
 
+func (h *Handler) userDepartmentID(userID string) string {
+	if h.DB == nil || strings.TrimSpace(userID) == "" {
+		return ""
+	}
+	var user models.User
+	if err := h.DB.First(&user, "id = ?", userID).Error; err != nil || user.DepartmentID == nil {
+		return ""
+	}
+	return strings.TrimSpace(*user.DepartmentID)
+}
+
+func (h *Handler) validateProjectDepartmentAssignment(c *gin.Context, reqDeptID *string) (*string, bool) {
+	if reqDeptID == nil {
+		return nil, true
+	}
+	trimmed := strings.TrimSpace(*reqDeptID)
+	if trimmed == "" {
+		return nil, true
+	}
+	if middleware.GetUserRole(c) != models.RoleSuperAdmin {
+		callerDeptID := h.userDepartmentID(middleware.GetUserID(c))
+		if callerDeptID == "" || callerDeptID != trimmed {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "无权将项目分配到其他部门"})
+			return nil, false
+		}
+	}
+	if !h.validateDepartmentID(c, &trimmed) {
+		return nil, false
+	}
+	return &trimmed, true
+}
+
 // ListProjects 获取项目列表
 func (h *Handler) ListProjects(c *gin.Context) {
 	userID := middleware.GetUserID(c)
@@ -54,12 +86,10 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		query = query.Unscoped()
 	}
 
-	// 普通成员和审计员只能看到自己部门的项目
-	if role == models.RoleMember || role == models.RoleAuditor {
-		var user models.User
-		h.DB.First(&user, "id = ?", userID)
-		if user.DepartmentID != nil {
-			query = query.Where("department_id = ? OR owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", *user.DepartmentID, userID, userID)
+	// 非超级管理员只能看到自己部门、自己创建或作为项目成员加入的项目
+	if role != models.RoleSuperAdmin {
+		if deptID := h.userDepartmentID(userID); deptID != "" {
+			query = query.Where("department_id = ? OR owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", deptID, userID, userID)
 		} else {
 			query = query.Where("owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
 		}
@@ -103,6 +133,10 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "invalid_ssh_credential"})
 		return
 	}
+	deptID, ok := h.validateProjectDepartmentAssignment(c, req.DepartmentID)
+	if !ok {
+		return
+	}
 
 	project := models.Project{
 		Name:         req.Name,
@@ -112,7 +146,7 @@ func (h *Handler) CreateProject(c *gin.Context) {
 		RepoBranch:   req.RepoBranch,
 		SSHCredID:    req.SSHCredID,
 		OwnerID:      userID,
-		DepartmentID: req.DepartmentID,
+		DepartmentID: deptID,
 		Language:     req.Language,
 		Status:       "active",
 	}
@@ -161,7 +195,7 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -173,16 +207,26 @@ func (h *Handler) UpdateProject(c *gin.Context) {
 	if !validateRepositoryInput(c, req.RepoType, req.RepoURL) {
 		return
 	}
-	h.DB.Model(&project).Updates(map[string]interface{}{
-		"name":          req.Name,
-		"description":   req.Description,
-		"repo_type":     req.RepoType,
-		"repo_url":      req.RepoURL,
-		"repo_branch":   req.RepoBranch,
-		"ssh_cred_id":   req.SSHCredID,
-		"department_id": req.DepartmentID,
-		"language":      req.Language,
-	})
+	deptID, ok := h.validateProjectDepartmentAssignment(c, req.DepartmentID)
+	if !ok {
+		return
+	}
+	updates := map[string]interface{}{
+		"name":        req.Name,
+		"description": req.Description,
+		"repo_type":   req.RepoType,
+		"repo_url":    req.RepoURL,
+		"repo_branch": req.RepoBranch,
+		"ssh_cred_id": req.SSHCredID,
+		"language":    req.Language,
+	}
+	if deptID != nil {
+		updates["department_id"] = *deptID
+	}
+	if err := h.DB.Model(&project).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "update_error"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "已更新"})
 }
@@ -196,7 +240,7 @@ func (h *Handler) DeleteProject(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -211,7 +255,13 @@ func (h *Handler) ListDeletedProjects(c *gin.Context) {
 	role := middleware.GetUserRole(c)
 	var projects []models.Project
 	query := h.DB.Unscoped().Where("deleted_at IS NOT NULL")
-	if role != models.RoleSuperAdmin {
+	if role == models.RoleDeptAdmin {
+		if deptID := h.userDepartmentID(userID); deptID != "" {
+			query = query.Where("department_id = ? OR owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", deptID, userID, userID)
+		} else {
+			query = query.Where("owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
+		}
+	} else if role != models.RoleSuperAdmin {
 		query = query.Where("owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
 	}
 	query.Order("deleted_at DESC").Find(&projects)
@@ -225,7 +275,7 @@ func (h *Handler) RestoreProject(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
@@ -245,14 +295,17 @@ func (h *Handler) PermanentDeleteProject(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
 	if project.RepoType == "upload" {
 		_ = os.RemoveAll(filepath.Join("./uploads", project.ID))
 	}
-	h.DB.Unscoped().Delete(&models.Project{}, "id = ?", id)
+	if err := h.DB.Unscoped().Delete(&models.Project{}, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "delete_error"})
+		return
+	}
 	h.syncProjectFindingTracks(id)
 	h.recordAuditLog(middleware.GetUserID(c), "permanent_delete_project", "project", id, c)
 	c.JSON(http.StatusOK, gin.H{"message": "project permanently deleted"})
@@ -635,6 +688,59 @@ func (h *Handler) ListAuditRules(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"items": rules})
 }
 
+type auditRuleUpdateRequest struct {
+	RuleSetID   *string `json:"rule_set_id"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Category    *string `json:"category"`
+	Severity    *string `json:"severity"`
+	Language    *string `json:"language"`
+	Pattern     *string `json:"pattern"`
+	RuleType    *string `json:"rule_type"`
+	IsActive    *bool   `json:"is_active"`
+	CWE         *string `json:"cwe"`
+}
+
+func auditRuleUpdateFields(req auditRuleUpdateRequest) map[string]interface{} {
+	updates := map[string]interface{}{}
+	if req.RuleSetID != nil {
+		trimmed := strings.TrimSpace(*req.RuleSetID)
+		if trimmed == "" {
+			updates["rule_set_id"] = nil
+		} else {
+			updates["rule_set_id"] = trimmed
+		}
+	}
+	if req.Name != nil {
+		updates["name"] = *req.Name
+	}
+	if req.Description != nil {
+		updates["description"] = *req.Description
+	}
+	if req.Category != nil {
+		updates["category"] = *req.Category
+	}
+	if req.Severity != nil {
+		updates["severity"] = *req.Severity
+	}
+	if req.Language != nil {
+		updates["language"] = *req.Language
+	}
+	if req.Pattern != nil {
+		updates["pattern"] = *req.Pattern
+	}
+	if req.RuleType != nil {
+		updates["rule_type"] = *req.RuleType
+	}
+	if req.IsActive != nil {
+		updates["is_active"] = *req.IsActive
+	}
+	if req.CWE != nil {
+		updates["cwe"] = *req.CWE
+	}
+	return updates
+}
+
 // CreateAuditRule 创建审计规则
 func (h *Handler) CreateAuditRule(c *gin.Context) {
 	var rule models.AuditRule
@@ -642,20 +748,49 @@ func (h *Handler) CreateAuditRule(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
+	rule.Base = models.Base{}
 	rule.IsBuiltin = false
-	h.DB.Create(&rule)
+	if err := h.DB.Create(&rule).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "create_error"})
+		return
+	}
 	c.JSON(http.StatusCreated, rule)
 }
 
 // UpdateAuditRule 更新审计规则
 func (h *Handler) UpdateAuditRule(c *gin.Context) {
+	role := middleware.GetUserRole(c)
+	if role != models.RoleSuperAdmin && role != models.RoleDeptAdmin {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+
 	id := c.Param("id")
-	var rule models.AuditRule
-	if err := c.ShouldBindJSON(&rule); err != nil {
+	var req auditRuleUpdateRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
-	h.DB.Model(&models.AuditRule{}).Where("id = ?", id).Updates(rule)
+
+	var existing models.AuditRule
+	if err := h.DB.First(&existing, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if existing.IsBuiltin && role != models.RoleSuperAdmin {
+		c.JSON(http.StatusForbidden, gin.H{"error": "builtin", "message": "仅超级管理员可修改内置规则"})
+		return
+	}
+
+	updates := auditRuleUpdateFields(req)
+	if len(updates) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "no_editable_fields"})
+		return
+	}
+	if err := h.DB.Model(&existing).Updates(updates).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "update_error"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "已更新"})
 }
 

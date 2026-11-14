@@ -68,9 +68,13 @@ func TestRepairExcludedOrMissingSourceNeverCallsModel(t *testing.T) {
 
 func TestRepairRejectsAmbiguousResponsesAndInvalidConfiguration(t *testing.T) {
 	source := repairSourceFixture()
-	llm := &sequenceLLM{responses: []string{`{"status":"ready","fix_code":"first"}{"status":"ready","fix_code":"second"}`, `{"status":"ready","fix_code":"first"}{"status":"ready","fix_code":"second"}`}}
+	llm := &sequenceLLM{responses: []string{
+		`{"status":"ready","fix_code":"first"}{"status":"ready","fix_code":"second"}`,
+		`{"status":"ready","fix_code":"first"}{"status":"ready","fix_code":"second"}`,
+		`{"status":"ready","fix_code":"first"}{"status":"ready","fix_code":"second"}`,
+	}}
 	result, err := GenerateFindingRemediation(context.Background(), llm, FindingInput{FilePath: source.FilePath, VerificationStatus: "confirmed"}, source)
-	if err != nil || result.Status != "unavailable" || result.FixCode != "" || llm.calls != 2 {
+	if err != nil || result.Status != "unavailable" || result.FixCode != "" || llm.calls != 3 {
 		t.Fatalf("competing repairs accepted: %#v %v", result, err)
 	}
 	for _, fixture := range []struct{ path, before, after string }{

@@ -3,7 +3,9 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -57,21 +59,43 @@ func CronNext(expression string, after time.Time) (time.Time, error) {
 }
 func ValidateCron(expression string) error { _, err := CronNext(expression, time.Now()); return err }
 
+var errScheduleAlreadyClaimed = errors.New("scheduled scan already claimed")
+
 func triggerDueSchedules(db *gorm.DB) {
+	triggerDueSchedulesWithDeps(db, time.Now(), BeginScanSubmission, func(db *gorm.DB, task *models.ScanTask, ctx context.Context) error {
+		return EnqueueScan(db, task, ctx)
+	})
+}
+
+func triggerDueSchedulesWithDeps(
+	db *gorm.DB,
+	now time.Time,
+	beginSubmission func(context.Context) (context.Context, func(), error),
+	enqueue func(*gorm.DB, *models.ScanTask, context.Context) error,
+) {
 	if db == nil {
 		return
 	}
-	now := time.Now()
+	if beginSubmission == nil {
+		beginSubmission = BeginScanSubmission
+	}
+	if enqueue == nil {
+		enqueue = func(db *gorm.DB, task *models.ScanTask, ctx context.Context) error {
+			return EnqueueScan(db, task, ctx)
+		}
+	}
 	var schedules []models.ScanSchedule
 	if db.Where("enabled = ? AND next_run_at <= ?", true, now).Order("next_run_at").Limit(100).Find(&schedules).Error != nil {
 		return
 	}
 	for _, schedule := range schedules {
-		ctx, release, admissionErr := BeginScanSubmission(context.Background())
+		ctx, release, admissionErr := beginSubmission(context.Background())
 		if admissionErr != nil {
 			return
 		}
 		var queuedTask *models.ScanTask
+		var claimedScheduleID string
+		var claimedPrevNextRunAt time.Time
 		err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 			var locked models.ScanSchedule
 			if err := tx.First(&locked, "id = ?", schedule.ID).Error; err != nil {
@@ -93,15 +117,38 @@ func triggerDueSchedules(db *gorm.DB) {
 			if err := tx.Create(task).Error; err != nil {
 				return err
 			}
+			prevNextRunAt := locked.NextRunAt
 			runAt := now
-			if err := tx.Model(&locked).Where("next_run_at = ?", locked.NextRunAt).Updates(map[string]interface{}{"last_run_at": &runAt, "last_task_id": task.ID, "next_run_at": next}).Error; err != nil {
-				return err
+			res := tx.Model(&locked).Where("next_run_at = ?", prevNextRunAt).Updates(map[string]interface{}{"last_run_at": &runAt, "last_task_id": task.ID, "next_run_at": next})
+			if res.Error != nil {
+				return res.Error
 			}
+			if res.RowsAffected == 0 {
+				return errScheduleAlreadyClaimed
+			}
+			claimedScheduleID = locked.ID
+			claimedPrevNextRunAt = prevNextRunAt
 			queuedTask = task
 			return nil
 		})
 		if err == nil && queuedTask != nil {
-			_ = EnqueueScan(db, queuedTask, ctx)
+			if enqueueErr := enqueue(db, queuedTask, ctx); enqueueErr != nil {
+				log.Printf("[Scheduler] failed to enqueue scheduled scan schedule=%s task=%s: %v", claimedScheduleID, queuedTask.ID, enqueueErr)
+				failedAt := time.Now()
+				_ = db.Model(&models.ScanTask{}).
+					Where("id = ? AND status = ?", queuedTask.ID, "pending").
+					Updates(map[string]interface{}{
+						"status":       "failed",
+						"phase":        "enqueue_failed",
+						"error_msg":    enqueueErr.Error(),
+						"completed_at": &failedAt,
+					}).Error
+				if !errors.Is(enqueueErr, gorm.ErrRecordNotFound) {
+					_ = db.Model(&models.ScanSchedule{}).
+						Where("id = ? AND last_task_id = ?", claimedScheduleID, queuedTask.ID).
+						Update("next_run_at", claimedPrevNextRunAt).Error
+				}
+			}
 		}
 		release()
 	}

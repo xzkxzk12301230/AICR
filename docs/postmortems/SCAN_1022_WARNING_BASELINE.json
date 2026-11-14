@@ -1,0 +1,190 @@
+{
+  "source_archive": "scan-tasks-since-1022-0936.tar.gz",
+  "scope": "Six exported tasks. PHP CRMEB read separately from the archive because Windows extraction collides with lowercase crmeb. Historical counts only; no online rerun.",
+  "projects": [
+    {
+      "task_id": "01edd2f0-01b4-44a4-b25c-ee006bb115b4",
+      "source": "archive:jshERP-master-1022-09h36",
+      "formal_findings": 161,
+      "business_chain_incomplete": 225,
+      "business_chain_reasons": {
+        "补证推进轮次达到上限": 5,
+        "业务链模型调用预算达到上限": 19,
+        "补证计划或外部事实尚未闭合": 52,
+        "本地检索没有新增源码": 134,
+        "输出或源码契约未通过校验": 15,
+        "未知检查": 503
+      },
+      "candidate_incomplete": 145
+    },
+    {
+      "task_id": "129aff83-463e-4d94-9bfe-8c0286b62e4f",
+      "source": "archive:monica-main-1022-09h36",
+      "formal_findings": 162,
+      "business_chain_incomplete": 264,
+      "business_chain_reasons": {
+        "补证推进轮次达到上限": 10,
+        "业务链模型调用预算达到上限": 28,
+        "补证计划或外部事实尚未闭合": 80,
+        "本地检索没有新增源码": 118,
+        "输出或源码契约未通过校验": 26,
+        "模型请求执行失败": 2,
+        "未知检查": 406
+      },
+      "candidate_incomplete": 25
+    },
+    {
+      "task_id": "3bb6bc14-c4e0-480d-9f3d-199898f9455c",
+      "source": "archive:idurar-erp-crm-master-1022-09h36",
+      "formal_findings": 128,
+      "business_chain_incomplete": 38,
+      "business_chain_reasons": {
+        "补证推进轮次达到上限": 1,
+        "业务链模型调用预算达到上限": 5,
+        "补证计划或外部事实尚未闭合": 5,
+        "本地检索没有新增源码": 21,
+        "输出或源码契约未通过校验": 6,
+        "未知检查": 104
+      },
+      "candidate_incomplete": 11
+    },
+    {
+      "task_id": "542a8a8a-a36d-45a6-a72f-bb38e09fd6b9",
+      "source": "archive:crmeb-1022-09h36",
+      "formal_findings": 355,
+      "business_chain_incomplete": 277,
+      "business_chain_reasons": {
+        "补证推进轮次达到上限": 2,
+        "业务链模型调用预算达到上限": 43,
+        "补证计划或外部事实尚未闭合": 67,
+        "本地检索没有新增源码": 149,
+        "输出或源码契约未通过校验": 15,
+        "模型请求执行失败": 1,
+        "未知检查": 449
+      },
+      "candidate_incomplete": 101
+    },
+    {
+      "task_id": "87d859bc-08b6-405b-8f9d-3e9e7b979901",
+      "source": "archive:CRMEB-1022-09h36",
+      "formal_findings": 406,
+      "business_chain_incomplete": 534,
+      "business_chain_reasons": {
+        "补证推进轮次达到上限": 4,
+        "业务链模型调用预算达到上限": 97,
+        "补证计划或外部事实尚未闭合": 30,
+        "本地检索没有新增源码": 348,
+        "输出或源码契约未通过校验": 54,
+        "模型请求执行失败": 1,
+        "未知检查": 1260
+      },
+      "candidate_incomplete": 318
+    },
+    {
+      "task_id": "d7c62a5a-fbb7-49ad-af00-a545b86534fa",
+      "source": "archive:java-1022-09h36",
+      "formal_findings": 52,
+      "business_chain_incomplete": 4,
+      "business_chain_reasons": {
+        "本地检索没有新增源码": 4,
+        "未知检查": 4
+      },
+      "candidate_incomplete": 8
+    }
+  ],
+  "totals": {
+    "business_chain_incomplete": 1342,
+    "candidate_incomplete": 608
+  },
+  "sse_errors": {
+    "count": 16,
+    "attempts_observed": [
+      1
+    ],
+    "stages": {
+      "analyzer": 7,
+      "business_chain_audit": 5,
+      "confirmer": 4
+    }
+  },
+  "online_closure_rate_after_fix": null,
+  "verification": {
+    "environment": "Windows, go1.27.0",
+    "full_backend": {
+      "command": "go test ./... -count=1",
+      "exit_code": 0,
+      "output": [
+        "ok  \tgithub.com/aicr/platform/cmd/aicr\t11.326s",
+        "ok  \tgithub.com/aicr/platform/cmd/evalgate\t21.463s",
+        "ok  \tgithub.com/aicr/platform/cmd/scancheck\t21.628s",
+        "ok  \tgithub.com/aicr/platform/cmd/server\t16.919s",
+        "ok  \tgithub.com/aicr/platform/internal/config\t0.206s",
+        "ok  \tgithub.com/aicr/platform/internal/database\t0.494s",
+        "ok  \tgithub.com/aicr/platform/internal/handlers\t15.957s",
+        "?   \tgithub.com/aicr/platform/internal/middleware\t[no test files]",
+        "ok  \tgithub.com/aicr/platform/internal/models\t0.212s",
+        "ok  \tgithub.com/aicr/platform/internal/services/ai\t37.190s",
+        "ok  \tgithub.com/aicr/platform/internal/services/auth\t29.997s",
+        "?   \tgithub.com/aicr/platform/internal/services/events\t[no test files]",
+        "ok  \tgithub.com/aicr/platform/internal/services/findingtrack\t18.640s",
+        "ok  \tgithub.com/aicr/platform/internal/services/license\t0.208s",
+        "ok  \tgithub.com/aicr/platform/internal/services/reponet\t28.711s",
+        "ok  \tgithub.com/aicr/platform/internal/services/sandbox\t32.864s",
+        "ok  \tgithub.com/aicr/platform/internal/services/scan\t62.584s",
+        "ok  \tgithub.com/aicr/platform/pkg/crypto\t14.167s"
+      ]
+    },
+    "final_changed_packages": {
+      "command": "go test ./internal/services/ai ./internal/services/scan -count=1",
+      "exit_code": 0,
+      "output": [
+        "ok  \tgithub.com/aicr/platform/internal/services/ai\t9.824s",
+        "ok  \tgithub.com/aicr/platform/internal/services/scan\t38.662s"
+      ]
+    },
+    "real_provider_called": false,
+    "deployed": false
+  },
+  "followup_verification_2026_10_24": {
+    "scope": [
+      "a_diagnostic_breakdown",
+      "c_absent_source_terminal",
+      "d_thinkphp_evidence",
+      "e_regression"
+    ],
+    "full_backend": {
+      "command": "go test ./... -count=1",
+      "exit_code": 0,
+      "output": [
+        "ok  \tgithub.com/aicr/platform/cmd/aicr\t4.811s",
+        "ok  \tgithub.com/aicr/platform/cmd/evalgate\t0.750s",
+        "ok  \tgithub.com/aicr/platform/cmd/scancheck\t0.735s",
+        "ok  \tgithub.com/aicr/platform/cmd/server\t0.260s",
+        "ok  \tgithub.com/aicr/platform/internal/config\t0.163s",
+        "ok  \tgithub.com/aicr/platform/internal/database\t0.450s",
+        "ok  \tgithub.com/aicr/platform/internal/handlers\t8.671s",
+        "?   \tgithub.com/aicr/platform/internal/middleware\t[no test files]",
+        "ok  \tgithub.com/aicr/platform/internal/models\t0.253s",
+        "ok  \tgithub.com/aicr/platform/internal/services/ai\t8.969s",
+        "ok  \tgithub.com/aicr/platform/internal/services/auth\t0.459s",
+        "?   \tgithub.com/aicr/platform/internal/services/events\t[no test files]",
+        "ok  \tgithub.com/aicr/platform/internal/services/findingtrack\t0.364s",
+        "ok  \tgithub.com/aicr/platform/internal/services/license\t0.319s",
+        "ok  \tgithub.com/aicr/platform/internal/services/reponet\t1.350s",
+        "ok  \tgithub.com/aicr/platform/internal/services/sandbox\t1.503s",
+        "ok  \tgithub.com/aicr/platform/internal/services/scan\t37.775s",
+        "ok  \tgithub.com/aicr/platform/pkg/crypto\t0.282s"
+      ]
+    },
+    "offline_script_unit_test": {
+      "command": "python -m unittest discover -s scripts -p test_summarize_business_chain_gaps.py",
+      "exit_code": 0
+    },
+    "offline_breakdown": "SCAN_1022_CHAIN_GAP_BREAKDOWN.json",
+    "business_chain_policy": "business-chain-v12-source-gap-diagnostics",
+    "evidence_lookup_policy": "structured-discovery-thinkphp-20261024",
+    "semantic_policy": "java-php-evidence-v3-thinkphp-bindings",
+    "real_provider_called": false,
+    "deployed": false
+  }
+}

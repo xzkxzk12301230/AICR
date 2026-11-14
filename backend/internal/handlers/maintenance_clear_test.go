@@ -40,6 +40,8 @@ func expectAnalysisDeletes(mock sqlmock.Sqlmock) {
 		expectAnalysisHide(mock, table).WillReturnResult(sqlmock.NewResult(0, 3))
 	}
 	mock.ExpectExec(`UPDATE "notifications" SET "deleted_at"=\$1 WHERE source_type = \$2 AND "notifications"."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg(), "scan_task").WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`DELETE FROM "finding_tracks" WHERE 1 = 1`).WillReturnResult(sqlmock.NewResult(0, 3))
+	mock.ExpectExec(`DELETE FROM "system_settings" WHERE key = \$1`).WithArgs("findingtrack.reconcile_watermark").WillReturnResult(sqlmock.NewResult(0, 1))
 }
 
 func TestDatabaseClearAnalysisDrainsBeforeAtomicSoftDeletion(t *testing.T) {

@@ -1,0 +1,179 @@
+package ai
+
+import (
+	"context"
+	"errors"
+	"strings"
+)
+
+// One replaceable checkpoint per job, bound to both source and audit policy.
+// Packet is the exact bounded source window, not an entire repository copy.
+type BusinessChainState struct {
+	Limits            BusinessChainLimits   `json:"limits"`
+	Policy            string                `json:"policy"`
+	SourceFingerprint string                `json:"source_fingerprint"`
+	Result            BusinessChainResult   `json:"result"`
+	Round             int                   `json:"round"`
+	Packet            BusinessChainPacket   `json:"packet"`
+	Working           businessChainDecision `json:"working"`
+	DecisionReady     bool                  `json:"decision_ready"`
+	RoundRepairs      int                   `json:"round_repairs"`
+	Seen              []string              `json:"seen,omitempty"`
+	SourceGaps        []string              `json:"source_gaps,omitempty"`
+	Feedback          []string              `json:"feedback,omitempty"`
+	FeedbackSeen      []string              `json:"feedback_seen,omitempty"`
+	Continuations     []EvidenceRequest     `json:"continuations,omitempty"`
+	FeedbackUsed      bool                  `json:"feedback_used"`
+	ReconcileUsed     bool                  `json:"reconcile_used"`
+	PlanRepairUsed    bool                  `json:"plan_repair_used"`
+}
+
+type AuditFailure struct {
+	Code       string `json:"code,omitempty"`
+	Kind       string `json:"kind"`
+	NextAction string `json:"next_action"`
+	Retryable  bool   `json:"retryable"`
+}
+
+func classifyAuditFailure(gaps []string) *AuditFailure {
+	for _, gap := range gaps {
+		if businessChainGapCode(gap) == "provider_finish_content_filter" {
+			return &AuditFailure{Code: businessChainGapCode(gap), Kind: "content_filter", NextAction: "review_provider_policy", Retryable: false}
+		}
+	}
+	var codes []string
+	for _, gap := range gaps {
+		code, _, _ := strings.Cut(strings.TrimSpace(gap), ":")
+		codes = append(codes, "_"+code+"_")
+	}
+	for _, rule := range []struct {
+		match, kind, action string
+		retry               bool
+	}{
+		{"checkpoint_write_failed", "checkpoint", "repair_checkpoint_storage", true},
+		{"budget", "budget_exhausted", "review_remaining_evidence", false},
+		{"round_limit", "budget_exhausted", "review_remaining_evidence", false},
+		{"input_limit", "input_budget", "repack_source_window", true},
+		{"interrupted", "interrupted", "resume_checkpoint", true},
+		{"cancel", "interrupted", "resume_checkpoint", true},
+		{"truncated", "output_truncated", "split_dimensions", true},
+		{"contract", "contract", "repair_failed_dimensions", true},
+		{"invalid", "contract", "repair_failed_dimensions", true},
+		{"chain_source_not_in_scan", "source_not_in_scan", "provide_missing_source", false},
+		{"chain_external_evidence_required", "external_evidence", "supply_external_evidence", false},
+		{"external", "external_evidence", "needs_review", false},
+		{"runtime", "external_evidence", "needs_review", false},
+		{"no_new", "retrieval_stalled", "refine_source_target", false},
+		{"unclosed", "unclosed_evidence", "needs_review", false},
+		{"request", "request_failed", "retry_with_remaining_budget", true},
+		{"provider", "provider_failed", "retry_with_remaining_budget", true},
+		{"gateway", "transport", "retry_with_remaining_budget", true},
+		{"queue", "queue", "retry_with_remaining_budget", true},
+	} {
+		for _, code := range codes {
+			if strings.Contains(code, "_"+rule.match+"_") || rule.match == "cancel" && (code == "_lookup_cancelled_" || code == "_context_canceled_") {
+				return &AuditFailure{Code: strings.Trim(code, "_"), Kind: rule.kind, NextAction: rule.action, Retryable: rule.retry}
+			}
+		}
+	}
+	if len(gaps) > 0 {
+		return &AuditFailure{Code: strings.Trim(codes[0], "_"), Kind: "source_gap", NextAction: "inspect_missing_source", Retryable: false}
+	}
+	return nil
+}
+
+var errBusinessChainProviderBudget = errors.New("chain_provider_request_budget")
+var errBusinessChainTokenBudget = errors.New("chain_token_budget")
+
+// Count actual adapter attempts too, including transport/completion recovery.
+// Reserve durably before sending so a process crash cannot reset spent budget.
+const businessChainMaxProviderCalls = businessChainMaxCalls * 3
+const businessChainMaxReservedTokens = 512000
+
+type businessChainBudgetAdapter struct {
+	LLMAdapter
+	limits BusinessChainLimits
+	result *BusinessChainResult
+	save   func() error
+}
+
+func (a *businessChainBudgetAdapter) PromptBudget() PromptBudget {
+	return AdapterPromptBudget(a.LLMAdapter)
+}
+
+// Plan against the same hard reservation enforced before each physical call.
+// Keep completion capacity intact; trim navigation overhead before source.
+func (a *businessChainBudgetAdapter) remainingInputBudget() int {
+	b := AdapterPromptBudget(a.LLMAdapter)
+	return max(0, min(b.MaxInput, a.effectiveLimits().MaxReservedTokens-a.result.ReservedTokens-b.MaxOutput))
+}
+func (a *businessChainBudgetAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
+	if a.LLMAdapter == nil {
+		return "", errors.New("LLM adapter is nil")
+	}
+	if a.result.ProviderCalls >= a.effectiveLimits().MaxProviderCalls {
+		return "", errBusinessChainProviderBudget
+	}
+	// Conservative upper bound, not billed usage: reserve prompt estimate plus
+	// effective maximum completion for every physical attempt, including retries.
+	// Completion recovery may raise the request limit above the configured one.
+	inputEstimate := EstimateMessageTokens(messages)
+	tokens := inputEstimate + requestCompletionTokens(ctx, AdapterPromptBudget(a.LLMAdapter).MaxOutput)
+	if tokens > a.effectiveLimits().MaxReservedTokens-a.result.ReservedTokens {
+		return "", errBusinessChainTokenBudget
+	}
+	a.result.ReservedTokens += tokens
+	a.result.ProviderCalls++
+	if err := a.save(); err != nil {
+		return "", err
+	}
+	requestCtx, usage := observeBusinessChainUsage(ctx)
+	response, err := a.LLMAdapter.Chat(requestCtx, messages)
+	if observed, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && observed.truncated && strings.TrimSpace(response) == "" && err == nil {
+		err = errEmptyCompletionTruncated
+	}
+	truncated := false
+	if observed, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok {
+		truncated = observed.truncated
+	}
+	if err == nil && !truncated && strings.TrimSpace(response) != "" {
+		if unused := usage.unusedReservation(tokens); unused > 0 {
+			a.result.ReservedTokens -= unused
+			if saveErr := a.save(); saveErr != nil {
+				// A failed settlement must not create reusable in-memory credit.
+				a.result.ReservedTokens += unused
+				return "", saveErr
+			}
+		}
+	}
+	return response, err
+}
+
+func businessChainRequestFailure(err error) string {
+	if errors.Is(err, errBusinessChainProviderBudget) {
+		return "chain_provider_request_budget"
+	}
+	if errors.Is(err, errBusinessChainTokenBudget) {
+		return "chain_token_budget"
+	}
+	if err != nil && strings.Contains(err.Error(), "checkpoint_write_failed") {
+		return "checkpoint_write_failed"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "stage_interrupted"
+	}
+	return recoveryRequestFailureKind(err)
+}
+
+// Reasoning and JSON share the provider's output budget. Recover observed
+// exhaustion before splitting dimensions; a smaller schema alone cannot fix
+// a reply that spends the entire allowance on reasoning. Every recovery call
+// still passes through the durable physical-attempt/token budget above.
+func chatBusinessChainObserved(ctx context.Context, llm LLMAdapter, messages []Message) (string, error, bool) {
+	return chatWithCompletionRecoveryObserved(ctx, llm, messages, ChatWithTransientRetry)
+}
+
+func (a *businessChainBudgetAdapter) effectiveLimits() BusinessChainLimits {
+	limits, _ := NormalizeBusinessChainLimits(a.limits)
+	return limits
+}

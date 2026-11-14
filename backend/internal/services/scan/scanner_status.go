@@ -14,8 +14,20 @@ import (
 	"gorm.io/gorm"
 )
 
+func normalizeFindingStatsSeverity(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "critical", "high", "medium", "low", "info":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return "info"
+	}
+}
+
 // updateScanStats 更新扫描统计
 func updateScanStats(db *gorm.DB, task *models.ScanTask, findings []models.Finding) {
+	if task == nil {
+		return
+	}
 	stats := map[string]int{
 		"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0,
 	}
@@ -25,7 +37,7 @@ func updateScanStats(db *gorm.DB, task *models.ScanTask, findings []models.Findi
 			continue
 		}
 		reportable++
-		stats[f.Severity]++
+		stats[normalizeFindingStatsSeverity(f.Severity)]++
 	}
 	task.Findings = reportable
 	task.Critical = stats["critical"]
@@ -34,6 +46,9 @@ func updateScanStats(db *gorm.DB, task *models.ScanTask, findings []models.Findi
 	task.Low = stats["low"]
 	task.Info = stats["info"]
 
+	if db == nil {
+		return
+	}
 	db.Model(task).Updates(map[string]interface{}{
 		"findings": reportable,
 		"critical": stats["critical"],

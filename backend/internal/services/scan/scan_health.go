@@ -19,7 +19,7 @@ import (
 // and how verdicts moved since the project's previous scan. On 2026-10-15 a
 // new business_rule category turned 12 rejected IDOR candidates into human
 // review; the verdict drift section reports such a shift on the scan itself.
-const ScanHealthVersion = "scan-health-v1"
+const ScanHealthVersion = "scan-health-v3-grouped-gap-summary"
 
 // ScanHealthInput is one scan as stored: the task row, its findings, and the
 // checkpoints and events the report reads. Export bundles carry the same data.
@@ -71,13 +71,16 @@ type ScanHealthStage struct {
 }
 
 type ScanHealthChains struct {
-	Total              int               `json:"total"`
-	Incomplete         int               `json:"incomplete"`
-	PreviousIncomplete int               `json:"previous_incomplete"`
-	Gaps               []ScanHealthCount `json:"gaps,omitempty"`
-	UnknownDimensions  []ScanHealthCount `json:"unknown_dimensions,omitempty"`
-	Calls              int               `json:"calls"`
-	PreviousCalls      int               `json:"previous_calls"`
+	ExternalUnknownChecks         int               `json:"external_unknown_checks"`
+	PreviousExternalUnknownChecks int               `json:"previous_external_unknown_checks"`
+	Total                         int               `json:"total"`
+	Incomplete                    int               `json:"incomplete"`
+	PreviousIncomplete            int               `json:"previous_incomplete"`
+	Gaps                          []ScanHealthCount `json:"gaps,omitempty"`
+	GapGroups                     []ScanHealthCount `json:"gap_groups,omitempty"`
+	UnknownDimensions             []ScanHealthCount `json:"unknown_dimensions,omitempty"`
+	Calls                         int               `json:"calls"`
+	PreviousCalls                 int               `json:"previous_calls"`
 }
 
 type ScanHealthReport struct {
@@ -87,12 +90,14 @@ type ScanHealthReport struct {
 	PreviousHidden   bool                 `json:"previous_hidden,omitempty"` // cleared from the UI, rows kept
 	Alerts           []ScanHealthAlert    `json:"alerts"`
 	Verdicts         []ScanHealthVerdicts `json:"verdicts"`
+	VerdictFamilies  []ScanHealthVerdicts `json:"verdict_families,omitempty"`
 	Recovery         []ScanHealthCount    `json:"recovery_stops"`
 	Chains           ScanHealthChains     `json:"business_chains"`
 	LookupViolations []ScanHealthCount    `json:"lookup_violations,omitempty"`
 	RepeatedLookups  ScanHealthCount      `json:"repeated_lookups"`
 	OpenGaps         []ScanHealthCount    `json:"open_gap_categories,omitempty"`
 	IntegrityReopen  ScanHealthCount      `json:"integrity_reopened"`
+	IntegrityClosed  ScanHealthCount      `json:"integrity_later_closed"`
 	Changes          []ScanHealthChange   `json:"verdict_changes,omitempty"`
 	ChangeCount      int                  `json:"verdict_change_count"`
 	CWEChanges       []string             `json:"cwe_label_changes,omitempty"`
@@ -107,18 +112,19 @@ const (
 
 // scanHealthFacts is one scan reduced to what the report compares.
 type scanHealthFacts struct {
-	verdicts   map[string]map[string]int  // class -> verdict -> count
-	locations  map[string]string          // location|class -> verdict
-	cwes       map[string]map[string]bool // location -> CWEs reported there
-	recovery   map[string]*ScanHealthCount
-	openGaps   map[string]*ScanHealthCount
-	reopened   ScanHealthCount
-	repeated   ScanHealthCount
-	chains     ScanHealthChains
-	chainGaps  map[string]*ScanHealthCount
-	unknownDim map[string]*ScanHealthCount
-	lookups    map[string]*ScanHealthCount
-	stages     map[string]float64
+	verdicts        map[string]map[string]int  // class -> verdict -> count
+	locations       map[string]string          // location|class -> verdict
+	cwes            map[string]map[string]bool // location -> CWEs reported there
+	recovery        map[string]*ScanHealthCount
+	openGaps        map[string]*ScanHealthCount
+	reopened        ScanHealthCount
+	integrityClosed ScanHealthCount
+	repeated        ScanHealthCount
+	chains          ScanHealthChains
+	chainGaps       map[string]*ScanHealthCount
+	unknownDim      map[string]*ScanHealthCount
+	lookups         map[string]*ScanHealthCount
+	stages          map[string]float64
 }
 
 func healthVerdict(f models.Finding) string {
@@ -207,8 +213,10 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		}
 		if trace := recoveryTraceFromMetadata(f.FindingMetadata); trace != nil && trace.StopReason != "" {
 			key := trace.StopReason
-			if trace.Blocked {
+			if automatedEvidenceUnfinished(f) {
 				key += "（未完成）"
+			} else if trace.Blocked {
+				key += "（后续已关闭）"
 			}
 			example := label
 			if n := len(trace.Steps); n > 0 {
@@ -240,6 +248,9 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				}
 			}
 		}
+		if trace := recoveryTraceFromMetadata(f.FindingMetadata); (trace == nil || trace.StopReason == "") && automatedEvidenceUnfinished(f) {
+			countInto(facts.recovery, "verification_incomplete（未完成）", label)
+		}
 		if verdict == "review" {
 			for _, gap := range parseFindingStringList(f.MissingEvidence) {
 				key := normalizeReviewEvidenceKey(gap)
@@ -252,9 +263,20 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			}
 		}
 		if integrity, ok := parseFindingObject(f.FindingMetadata)["rejection_integrity"].(map[string]interface{}); ok {
-			facts.reopened.Count++
-			if len(facts.reopened.Examples) < healthExamples {
-				facts.reopened.Examples = append(facts.reopened.Examples, label+" "+truncateRunes(fmt.Sprint(integrity["markers"]), 120))
+			entry := &facts.reopened
+			if verdict != "review" {
+				entry = &facts.integrityClosed
+			}
+			entry.Count++
+			if len(entry.Examples) < healthExamples {
+				var details []string
+				for _, key := range []string{"reasons", "markers", "noop_sanitizers", "comment_nodes"} {
+					if value := integrity[key]; value != nil {
+						raw, _ := json.Marshal(value)
+						details = append(details, key+"="+string(raw))
+					}
+				}
+				entry.Examples = append(entry.Examples, label+" "+truncateRunes(strings.Join(details, "; "), 400))
 			}
 		}
 	}
@@ -306,6 +328,7 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		result := latestChain[id]
 		facts.chains.Total++
 		facts.chains.Calls += result.Calls
+		facts.chains.ExternalUnknownChecks += result.ExternalUnknownChecks
 		if result.Status != "completed" {
 			facts.chains.Incomplete++
 			for _, gap := range result.Gaps {
@@ -425,14 +448,19 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	for class := range before.verdicts {
 		classes[class] = true
 	}
-	var drifted []string
+	var drifted, minorDrift []string
 	for class := range classes {
 		v, p := now.verdicts[class], before.verdicts[class]
 		row := ScanHealthVerdicts{Class: class, Confirmed: v["confirmed"], Rejected: v["rejected"], Review: v["review"],
 			PrevConfirmed: p["confirmed"], PrevRejected: p["rejected"], PrevReview: p["review"], PreviousCompared: previous != nil}
 		row.Drifted = previous != nil && verdictDrifted(v, p)
 		if row.Drifted {
-			drifted = append(drifted, fmt.Sprintf("%s：确认 %d→%d、驳回 %d→%d、待复核 %d→%d", class, row.PrevConfirmed, row.Confirmed, row.PrevRejected, row.Rejected, row.PrevReview, row.Review))
+			detail := fmt.Sprintf("%s：确认 %d→%d、驳回 %d→%d、待复核 %d→%d", class, row.PrevConfirmed, row.Confirmed, row.PrevRejected, row.Rejected, row.PrevReview, row.Review)
+			if row.Confirmed == 0 && row.PrevConfirmed == 0 && absHealthDelta(row.Review-row.PrevReview) < 5 {
+				minorDrift = append(minorDrift, detail)
+			} else {
+				drifted = append(drifted, detail)
+			}
 		}
 		report.Verdicts = append(report.Verdicts, row)
 	}
@@ -450,14 +478,18 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	sort.Strings(drifted)
 	report.Recovery = sortedHealthCounts(now.recovery, before.recovery)
 	report.OpenGaps = sortedHealthCounts(now.openGaps, before.openGaps)
-	report.LookupViolations = sortedHealthCounts(now.lookups, nil)
+	report.LookupViolations = sortedHealthCounts(now.lookups, before.lookups)
 	report.RepeatedLookups = now.repeated
 	report.RepeatedLookups.Key, report.RepeatedLookups.Previous = "repeated_lookups", before.repeated.Count
 	report.IntegrityReopen = now.reopened
 	report.IntegrityReopen.Key, report.IntegrityReopen.Previous = "integrity_reopened", before.reopened.Count
+	report.IntegrityClosed = now.integrityClosed
+	report.IntegrityClosed.Key, report.IntegrityClosed.Previous = "integrity_later_closed", before.integrityClosed.Count
 	report.Chains = now.chains
+	report.Chains.PreviousExternalUnknownChecks = before.chains.ExternalUnknownChecks
 	report.Chains.PreviousIncomplete, report.Chains.PreviousCalls = before.chains.Incomplete, before.chains.Calls
 	report.Chains.Gaps = sortedHealthCounts(now.chainGaps, before.chainGaps)
+	report.Chains.GapGroups = groupedHealthGaps(report.Chains.Gaps)
 	report.Chains.UnknownDimensions = sortedHealthCounts(now.unknownDim, before.unknownDim)
 
 	if previous != nil {
@@ -498,6 +530,13 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	}
 
 	// Alerts, most actionable first.
+	if len(minorDrift) > 0 {
+		sort.Strings(minorDrift)
+		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "verdict_drift_small_sample", Title: "小样本待复核分布变化", Detail: "两次均无确认结果，保留波动记录供抽检；不据此推断质量改善或退化。", Examples: minorDrift})
+	}
+	if report.IntegrityClosed.Count > 0 {
+		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "integrity_later_closed", Title: fmt.Sprintf("完整性重开后又关闭 %d 个", report.IntegrityClosed.Count), Detail: "保留历史轨迹，请核对后续关闭依据。", Examples: report.IntegrityClosed.Examples})
+	}
 	for _, entry := range report.LookupViolations {
 		if entry.Count > 0 {
 			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "high", Kind: "lookup_violation", Title: "检索结果没有回答请求：" + lookupViolationLabel(entry.Key),
@@ -535,7 +574,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	}
 	if report.Chains.Incomplete > 0 {
 		var gaps []string
-		for _, gap := range report.Chains.Gaps {
+		for _, gap := range report.Chains.GapGroups[:min(10, len(report.Chains.GapGroups))] {
 			if gap.Count > 0 {
 				gaps = append(gaps, fmt.Sprintf("%s %d", gap.Key, gap.Count))
 			}
@@ -564,8 +603,21 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "cwe_label_change", Title: fmt.Sprintf("同一位置的 CWE 标签与上次不同 %d 处", len(report.CWEChanges)),
 			Detail: "验证合同若随 CWE 选择，标签变化会改变结论。", Examples: firstStrings(report.CWEChanges, healthExamples)})
 	}
+	if report.Chains.ExternalUnknownChecks > 0 {
+		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_external_evidence", Title: fmt.Sprintf("%d 个业务链检查依赖外部或部署证据", report.Chains.ExternalUnknownChecks), Detail: "这些检查仍计入未闭合覆盖；补充指定的外部事实后复核，重复检索相同源码不能解决该缺口。"})
+	}
+	rank := map[string]int{"high": 0, "medium": 1, "info": 2}
+	sort.SliceStable(report.Alerts, func(i, j int) bool { return rank[report.Alerts[i].Level] < rank[report.Alerts[j].Level] })
+	report.VerdictFamilies = healthVerdictFamilies(report.Verdicts)
 	report.Markdown = renderScanHealthMarkdown(report)
 	return report
+}
+
+func absHealthDelta(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func lookupViolationLabel(kind string) string {
@@ -644,7 +696,8 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 	writeCounts("补证结束原因", r.Recovery)
 	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条，未完成 %d 条（上次 %s 条）；调用 %d 次（上次 %s 次）。\n",
 		r.Chains.Total-r.Chains.Incomplete, r.Chains.Total, r.Chains.Incomplete, was(r.Chains.PreviousIncomplete), r.Chains.Calls, was(r.Chains.PreviousCalls))
-	writeCounts("业务链未完成原因", r.Chains.Gaps)
+	writeCounts("业务链未完成原因（按缺口代码分组，前 10 项）", r.Chains.GapGroups[:min(10, len(r.Chains.GapGroups))])
+	b.WriteString("\n分组统计是缺口出现次数，可重叠，不等于独立任务数。完整路径、符号与计数保留在报告 JSON 的 business_chains.gaps 中。\n")
 	writeCounts("业务链未知维度", r.Chains.UnknownDimensions)
 	writeCounts("检索不变式违例", r.LookupViolations)
 	writeCounts("“无法在源码内判定”类别（待复核候选）", r.OpenGaps)
@@ -684,4 +737,67 @@ func setsIntersect(left, right map[string]bool) bool {
 		}
 	}
 	return false
+}
+
+func groupedHealthGaps(gaps []ScanHealthCount) []ScanHealthCount {
+	now, before := map[string]*ScanHealthCount{}, map[string]*ScanHealthCount{}
+	for _, gap := range gaps {
+		code, rest, _ := strings.Cut(gap.Key, ":")
+		kind, _, _ := strings.Cut(rest, ":")
+		switch kind {
+		case "source", "callers", "search_files", "search_declarations", "search_schema", "global_auth_config", "service_callee", "database_constraint", "transaction_locking", "mapper_query", "policy", "tenant_plugin":
+			code += "/" + kind
+		}
+		if fields := strings.Fields(code); len(fields) > 0 {
+			code = fields[0]
+		} else {
+			code = "unspecified_gap"
+		}
+		if now[code] == nil {
+			now[code] = &ScanHealthCount{Key: code}
+			before[code] = &ScanHealthCount{Key: code}
+		}
+		now[code].Count += gap.Count
+		before[code].Count += gap.Previous
+		if len(now[code].Examples) < healthExamples {
+			now[code].Examples = append(now[code].Examples, gap.Key)
+		}
+	}
+	return sortedHealthCounts(now, before)
+}
+
+// Optional presentation/sampling families only. Exact verdict rows, comparison
+// fingerprints and automated verdict cache identities are never merged.
+func healthVerdictFamilies(rows []ScanHealthVerdicts) []ScanHealthVerdicts {
+	groups := map[string]ScanHealthVerdicts{}
+	for _, row := range rows {
+		key := row.Class
+		switch key {
+		case "CWE-284", "CWE-285", "CWE-862", "CWE-863", "CWE-639":
+			key = "访问控制"
+		case "CWE-287", "CWE-306":
+			key = "身份认证"
+		case "CWE-79", "CWE-80":
+			key = "跨站脚本"
+		case "CWE-22", "CWE-23", "CWE-36":
+			key = "路径遍历"
+		}
+		group := groups[key]
+		group.Class = key
+		group.Confirmed += row.Confirmed
+		group.Rejected += row.Rejected
+		group.Review += row.Review
+		group.PrevConfirmed += row.PrevConfirmed
+		group.PrevRejected += row.PrevRejected
+		group.PrevReview += row.PrevReview
+		group.PreviousCompared = group.PreviousCompared || row.PreviousCompared
+		group.Drifted = group.Drifted || row.Drifted
+		groups[key] = group
+	}
+	out := make([]ScanHealthVerdicts, 0, len(groups))
+	for _, group := range groups {
+		out = append(out, group)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Class < out[j].Class })
+	return out
 }

@@ -60,8 +60,8 @@ func DynamicMaxOutputTokens(contextWindow int) int {
 		contextWindow = defaultContextWindow
 	}
 	maxOutput := contextWindow / 4
-	if maxOutput > 8192 {
-		maxOutput = 8192
+	if maxOutput > 16384 {
+		maxOutput = 16384
 	}
 	if maxOutput < 512 {
 		maxOutput = 512

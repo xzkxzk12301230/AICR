@@ -21,14 +21,18 @@ const (
 	maxRAGFileBytes int64 = 512 << 10
 )
 
-func runSandboxToolsScanSelected(db *gorm.DB, task *models.ScanTask, codePath, language string, files []string) []models.Finding {
-	selection := parseScanSelection(task.Config)
-	if task.ScanType != "incremental" && len(selection.TargetFiles) == 0 && len(selection.ExcludePatterns) == 0 {
-		return runSandboxToolsScan(db, task, codePath, language)
+func runSandboxToolsScanSelected(db *gorm.DB, task *models.ScanTask, codePath, language string, files []string, sourceScopes ...string) []models.Finding {
+	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
+	scopedTask := taskWithCheckpointSourceScope(task, srcScope)
+	selection := parseScanSelection(scopedTask.Config)
+	if scopedTask.ScanType != "incremental" && len(selection.TargetFiles) == 0 && len(selection.ExcludePatterns) == 0 {
+		return runSandboxToolsScan(db, scopedTask, codePath, language)
 	}
-	return runSandboxToolsScanForFiles(db, task, codePath, language, files)
+	return runSandboxToolsScanForFiles(db, scopedTask, codePath, language, files, srcScope)
 }
-func runSandboxToolsScanForFiles(db *gorm.DB, task *models.ScanTask, codePath, language string, files []string) []models.Finding {
+func runSandboxToolsScanForFiles(db *gorm.DB, task *models.ScanTask, codePath, language string, files []string, sourceScopes ...string) []models.Finding {
+	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
+	task = taskWithCheckpointSourceScope(task, srcScope)
 	manager := sandbox.DefaultManager()
 	if !manager.IsAvailable() {
 		diagnosis := manager.Diagnosis()
@@ -45,22 +49,27 @@ func runSandboxToolsScanForFiles(db *gorm.DB, task *models.ScanTask, codePath, l
 	tools := sandbox.NewExternalTools(manager)
 	ctx, stop := scanExecutionContext(db, task.ID)
 	defer stop()
+	scope := sandboxToolCheckpointScope(task, language, srcScope)
+	restored := restoreSandboxToolResults(db, task.ID, scope)
 	var jobs []sandbox.ToolJob
-	queue := func(tool string, execute func() sandbox.ToolScanResult) {
-		jobs = append(jobs, sandbox.ToolJob{Tool: tool, Execute: execute})
+	queue := func(tool, target string, execute func() sandbox.ToolScanResult) {
+		if _, done := restored[sandboxToolJobKey(tool, target)]; done {
+			return
+		}
+		jobs = append(jobs, sandbox.ToolJob{Tool: tool, Target: target, Execute: execute})
 	}
 	ecosystemTargets := map[string]bool{}
 
 	for _, target := range targets {
-		queue("semgrep", func() sandbox.ToolScanResult { return tools.RunSemgrep(ctx, codePath, target, "", 0) })
-		queue("gitleaks", func() sandbox.ToolScanResult { return tools.RunGitleaks(ctx, codePath, target, 0) })
-		queue("trufflehog", func() sandbox.ToolScanResult { return tools.RunTruffleHog(ctx, codePath, target, 0) })
+		queue("semgrep", target, func() sandbox.ToolScanResult { return tools.RunSemgrep(ctx, codePath, target, "", 0) })
+		queue("gitleaks", target, func() sandbox.ToolScanResult { return tools.RunGitleaks(ctx, codePath, target, 0) })
+		queue("trufflehog", target, func() sandbox.ToolScanResult { return tools.RunTruffleHog(ctx, codePath, target, 0) })
 
 		if strings.EqualFold(filepath.Ext(target), ".py") {
-			queue("bandit", func() sandbox.ToolScanResult { return tools.RunBandit(ctx, codePath, target, 0) })
+			queue("bandit", target, func() sandbox.ToolScanResult { return tools.RunBandit(ctx, codePath, target, 0) })
 		}
 		if isDependencyManifest(target) {
-			queue("osv-scanner", func() sandbox.ToolScanResult { return tools.RunOSVScanner(ctx, codePath, target, 0) })
+			queue("osv-scanner", target, func() sandbox.ToolScanResult { return tools.RunOSVScanner(ctx, codePath, target, 0) })
 			directory := filepath.ToSlash(filepath.Dir(target))
 			if directory == "" {
 				directory = "."
@@ -71,11 +80,11 @@ func runSandboxToolsScanForFiles(db *gorm.DB, task *models.ScanTask, codePath, l
 				ecosystemTargets[key] = true
 				switch {
 				case base == "package.json" || base == "package-lock.json" || base == "npm-shrinkwrap.json":
-					queue("npm-audit", func() sandbox.ToolScanResult { return tools.RunNpmAuditAt(ctx, codePath, directory, 0) })
+					queue("npm-audit", directory, func() sandbox.ToolScanResult { return tools.RunNpmAuditAt(ctx, codePath, directory, 0) })
 				case strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt"):
-					queue("pip-audit", func() sandbox.ToolScanResult { return tools.RunPipAudit(ctx, codePath, target, 0) })
+					queue("pip-audit", target, func() sandbox.ToolScanResult { return tools.RunPipAudit(ctx, codePath, target, 0) })
 				case base == "go.mod":
-					queue("gosec", func() sandbox.ToolScanResult { return tools.RunGosec(ctx, codePath, directory, 0) })
+					queue("gosec", directory, func() sandbox.ToolScanResult { return tools.RunGosec(ctx, codePath, directory, 0) })
 				}
 			}
 		}
@@ -83,7 +92,7 @@ func runSandboxToolsScanForFiles(db *gorm.DB, task *models.ScanTask, codePath, l
 	// Respect explicit target/exclude selection for cross-language SCA and IaC checks.
 	selection := parseScanSelection(task.Config)
 	if len(selection.TargetFiles) == 0 && len(selection.ExcludePatterns) == 0 {
-		queue("trivy", func() sandbox.ToolScanResult { return tools.RunTrivyFS(ctx, codePath, ".", 0) })
+		queue("trivy", sandboxToolRootTarget, func() sandbox.ToolScanResult { return tools.RunTrivyFS(ctx, codePath, ".", 0) })
 	} else {
 		seenTrivyTargets := map[string]bool{}
 		for _, target := range targets {
@@ -94,16 +103,20 @@ func runSandboxToolsScanForFiles(db *gorm.DB, task *models.ScanTask, codePath, l
 			}
 			if !seenTrivyTargets[target] {
 				seenTrivyTargets[target] = true
-				queue("trivy", func() sandbox.ToolScanResult { return tools.RunTrivyFS(ctx, codePath, target, 0) })
+				queue("trivy", target, func() sandbox.ToolScanResult { return tools.RunTrivyFS(ctx, codePath, target, 0) })
 			}
 		}
 	}
-	allResults := sandbox.RunToolJobs(ctx, jobs, 2, func(event sandbox.ToolRunEvent) { recordSandboxToolRunEvent(db, task, event) })
+	observer := func(event sandbox.ToolRunEvent) {
+		recordSandboxToolRunEvent(db, task, codePath, scope, event)
+	}
+	allResults := sandbox.RunToolJobs(ctx, jobs, 2, observer)
+	allResults = appendRestoredSandboxToolResults(db, task, restored, allResults)
 	return saveSandboxToolFindings(db, task, codePath, allResults)
 }
 
-func runObservedSandboxTool(db *gorm.DB, task *models.ScanTask, tool string, execute func() sandbox.ToolScanResult) sandbox.ToolScanResult {
-	recordSandboxToolRunEvent(db, task, sandbox.ToolRunEvent{Tool: tool, Status: "started", Result: sandbox.ToolScanResult{Tool: tool}})
+func runObservedSandboxTool(db *gorm.DB, task *models.ScanTask, codePath, scope, tool, target string, execute func() sandbox.ToolScanResult) sandbox.ToolScanResult {
+	recordSandboxToolRunEvent(db, task, codePath, scope, sandbox.ToolRunEvent{Tool: tool, Target: target, Status: "started", Result: sandbox.ToolScanResult{Tool: tool}})
 	started := time.Now()
 	result := execute()
 	result.RawOutput = trimCommandOutput(result.RawOutput)
@@ -111,7 +124,7 @@ func runObservedSandboxTool(db *gorm.DB, task *models.ScanTask, tool string, exe
 	if strings.TrimSpace(result.Error) != "" {
 		status = "failed"
 	}
-	recordSandboxToolRunEvent(db, task, sandbox.ToolRunEvent{Tool: tool, Status: status, Result: result, Duration: time.Since(started)})
+	recordSandboxToolRunEvent(db, task, codePath, scope, sandbox.ToolRunEvent{Tool: tool, Target: target, Status: status, Result: result, Duration: time.Since(started)})
 	return result
 }
 
@@ -129,7 +142,7 @@ func saveSandboxToolFindings(db *gorm.DB, task *models.ScanTask, codePath string
 
 		for _, tf := range result.Findings {
 			if (strings.EqualFold(result.Tool, "gitleaks") || strings.EqualFold(result.Tool, "trufflehog")) &&
-				!secretToolFindingHasLocalProof(codePath, tf) {
+				!tf.SecretProof && !secretToolFindingHasLocalProof(codePath, tf) {
 				continue
 			}
 			findings = append(findings, modelFindingFromExternalTool(task, codePath, result, tf))

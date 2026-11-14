@@ -15,7 +15,13 @@ func (h *Handler) canWriteProject(c *gin.Context, project *models.Project) bool 
 	}
 	userID := middleware.GetUserID(c)
 	role := middleware.GetUserRole(c)
-	if role == models.RoleSuperAdmin || project.OwnerID == userID {
+	if role == models.RoleSuperAdmin {
+		return true
+	}
+	if role == models.RoleAuditor || strings.TrimSpace(userID) == "" {
+		return false
+	}
+	if project.OwnerID == userID {
 		return true
 	}
 	var member models.ProjectMember
@@ -32,9 +38,21 @@ func (h *Handler) canWriteProject(c *gin.Context, project *models.Project) bool 
 }
 
 func (h *Handler) requireProjectWrite() gin.HandlerFunc {
+	return h.requireProjectWriteScope(false)
+}
+
+func (h *Handler) requireProjectWriteAllowDeleted() gin.HandlerFunc {
+	return h.requireProjectWriteScope(true)
+}
+
+func (h *Handler) requireProjectWriteScope(allowDeleted bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var project models.Project
-		if h.DB.First(&project, "id = ?", c.Param("id")).Error != nil {
+		query := h.DB
+		if allowDeleted {
+			query = query.Unscoped()
+		}
+		if query.First(&project, "id = ?", c.Param("id")).Error != nil {
 			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{"error": "project_not_found"})
 			return
 		}

@@ -8,7 +8,10 @@ import (
 )
 
 type ToolJob struct {
-	Tool    string
+	Tool string
+	// Target identifies the scan target this job was queued for. Together with
+	// Tool it forms the resume key of a persisted tool result.
+	Target  string
 	Execute func() ToolScanResult
 }
 
@@ -43,7 +46,7 @@ func RunToolJobs(ctx context.Context, jobs []ToolJob, workers int, observer Tool
 					results[i] = ToolScanResult{Tool: job.Tool, Error: ctx.Err().Error()}
 					continue
 				}
-				emit(ToolRunEvent{Tool: job.Tool, Status: "started", Result: ToolScanResult{Tool: job.Tool}})
+				emit(ToolRunEvent{Tool: job.Tool, Target: job.Target, Status: "started", Result: ToolScanResult{Tool: job.Tool}})
 				started := time.Now()
 				r := job.Execute()
 				if !r.Success && strings.TrimSpace(r.Error) == "" {
@@ -55,7 +58,7 @@ func RunToolJobs(ctx context.Context, jobs []ToolJob, workers int, observer Tool
 				if !r.Success || strings.TrimSpace(r.Error) != "" {
 					status = "failed"
 				}
-				emit(ToolRunEvent{Tool: job.Tool, Status: status, Result: r, Duration: time.Since(started)})
+				emit(ToolRunEvent{Tool: job.Tool, Target: job.Target, Status: status, Result: r, Duration: time.Since(started)})
 			}
 		}()
 	}

@@ -26,7 +26,6 @@ func collectFiles(rootPath, language string, configJSON ...string) ([]string, er
 	if !info.IsDir() {
 		return nil, fmt.Errorf("source path is not a directory: %s", rootPath)
 	}
-	ignoreDirs := map[string]bool{".git": true, "node_modules": true, "miniprogram_npm": true, "vendor": true, "dist": true, "build": true, "__pycache__": true, ".idea": true, ".vscode": true, "target": true, "bin": true, "obj": true}
 	extMap := getFileExtensions(language)
 	limit := maxAnalyzeFiles()
 	if limit <= 0 {
@@ -42,7 +41,7 @@ func collectFiles(rootPath, language string, configJSON ...string) ([]string, er
 			return nil
 		}
 		if entry.IsDir() {
-			if path != rootPath && ignoreDirs[entry.Name()] {
+			if path != rootPath && sourceDirectoryExcluded(entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil

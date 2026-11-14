@@ -16,7 +16,7 @@ import (
 // function named escapeHtml can return its input unchanged. None of these may
 // close a candidate on its own, so such rejections are reopened for review.
 // Nothing here confirms a finding.
-const rejectionIntegrityPolicy = "rejection-integrity-v1"
+const rejectionIntegrityPolicy = "rejection-integrity-v2-bounded-evidence-scope"
 
 const (
 	rejectionReasonInjection    = "prompt_injection_nearby"
@@ -81,14 +81,22 @@ func checkRejectionIntegrity(checker *chainProofChecker, finding models.Finding,
 	windows := []window{}
 	if finding.LineNumber > 0 {
 		start, end := finding.LineNumber-rejectionInjectionWindow, finding.LineNumber+rejectionInjectionWindow
-		if finding.FunctionStartLine > 0 && finding.FunctionEndLine >= finding.FunctionStartLine && finding.FunctionStartLine <= finding.LineNumber && finding.FunctionEndLine >= finding.LineNumber {
+		if finding.FunctionStartLine > 0 && finding.FunctionEndLine >= finding.FunctionStartLine && finding.FunctionStartLine <= finding.LineNumber && finding.FunctionEndLine >= finding.LineNumber && finding.FunctionEndLine-finding.FunctionStartLine < 300 {
 			start, end = finding.FunctionStartLine, finding.FunctionEndLine
 		}
+		// Large wrappers are not a meaningful security scope. Include the
+		// candidate and every actually cited source/function window below;
+		// never scan an unrelated 14k-line dictionary as one local function.
 		windows = append(windows, window{finding.FilePath, start, end})
 	}
 	for _, node := range nodes {
 		if node.Line > 0 {
 			windows = append(windows, window{firstNonEmpty(node.FilePath, finding.FilePath), node.Line - 3, node.Line + 3})
+		}
+		// FunctionCode records supplied evidence, not permission to inspect
+		// a guessed whole function span. Include its actual bounded lines.
+		if node.FunctionStartLine > 0 && strings.TrimSpace(node.FunctionCode) != "" && strings.Count(node.FunctionCode, "\n") < 300 {
+			windows = append(windows, window{firstNonEmpty(node.FilePath, finding.FilePath), node.FunctionStartLine, node.FunctionStartLine + strings.Count(node.FunctionCode, "\n")})
 		}
 	}
 	seen := map[string]bool{}

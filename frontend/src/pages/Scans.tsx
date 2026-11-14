@@ -5,7 +5,7 @@ import { EyeOutlined, StopOutlined, PauseCircleOutlined, PlayCircleOutlined, Rel
 import PageHeader from '@/components/PageHeader'
 import { LLMUsageCompact, TaskLLMUsage } from '@/components/LLMUsageSummary'
 import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
-import { projectAPI, scanAPI } from '@/lib/api'
+import { consumeSSEStream, projectAPI, refreshAccessTokenSingleFlight, scanAPI } from '@/lib/api'
 import { useAuthStore } from '@/store/auth'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
@@ -71,15 +71,23 @@ function mergeScanStreamEvent(current: any, event: any) {
     created_at: event.created_at || new Date().toISOString(),
   }
   const existing = Array.isArray(current?.agent_events) ? current.agent_events : []
-  const key = `${eventRecord.event_type || ''}|${eventRecord.created_at || ''}|${eventRecord.message || ''}`
-  const seen = new Set(existing.map((item: any) => `${item.event_type || item.event || ''}|${item.created_at || ''}|${item.message || ''}`))
+  const isDuplicate = existing.some((item: any) => {
+    if (!item) return false
+    if (item.id && eventRecord.id && item.id === eventRecord.id) return true
+    const itemSeq = Number(item.sequence || 0)
+    const nextSeq = Number(eventRecord.sequence || 0)
+    if (itemSeq > 0 && nextSeq > 0 && itemSeq === nextSeq) return true
+    const itemKey = `${item.event_type || item.event || item.type || ''}|${item.created_at || ''}|${item.message || ''}`
+    const nextKey = `${eventRecord.event_type || ''}|${eventRecord.created_at || ''}|${eventRecord.message || ''}`
+    return itemKey === nextKey
+  })
   return {
     ...next,
     // Tool completion is not scan completion. Keep the task status from the
     // last task-scoped event/GET response and append the event to the log.
     status: current.status,
     phase: event.phase || current.phase,
-    agent_events: seen.has(key) ? existing : [...existing, eventRecord],
+    agent_events: isDuplicate ? existing : [...existing, eventRecord],
   }
 }
 
@@ -109,28 +117,13 @@ function qualityMetricsText(task: any) {
 }
 
 async function consumeScanStream(id: string, onEvent: (event: any) => void, signal: AbortSignal) {
-  const token = useAuthStore.getState().token
-  if (!token) return
-  const response = await fetch(`/api/v1/scans/${encodeURIComponent(id)}/stream`, {
-    headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+  await consumeSSEStream({
+    url: `/api/v1/scans/${encodeURIComponent(id)}/stream`,
+    onEvent: (event: any) => onEvent(event),
     signal,
+    getToken: () => useAuthStore.getState().token,
+    refreshToken: refreshAccessTokenSingleFlight,
   })
-  if (!response.ok || !response.body) throw new Error(`scan stream failed: ${response.status}`)
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  while (!signal.aborted) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const frames = buffer.split(/\r?\n\r?\n/)
-    buffer = frames.pop() || ''
-    for (const frame of frames) {
-      const data = frame.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trim()).join('\n')
-      if (!data) continue
-      try { onEvent(JSON.parse(data)) } catch { /* ignore malformed heartbeat frames */ }
-    }
-  }
 }
 
 export default function Scans() {
@@ -270,7 +263,11 @@ export default function Scans() {
     const controller = new AbortController()
     consumeScanStream(detailModal.id, (event) => {
       setDetailModal((current: any) => current ? mergeScanStreamEvent(current, event) : current)
-    }, controller.signal).catch(() => undefined)
+    }, controller.signal).catch((error) => {
+      if (!controller.signal.aborted) {
+        console.warn('scan stream failed:', error)
+      }
+    })
     return () => controller.abort()
   }, [detailModal?.id, detailModal?.status])
 

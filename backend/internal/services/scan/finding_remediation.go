@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +14,90 @@ import (
 	"github.com/aicr/platform/internal/services/ai"
 	"gorm.io/gorm"
 )
+
+func IsTemplateOrStaticResource(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jsp", ".jspx", ".sql", ".yarnrc", ".lock", ".md", ".txt", ".html", ".htm", ".ftl", ".twig", ".erb", ".vue":
+		return true
+	}
+	return false
+}
+
+func isAuthorizationWeakness(finding models.Finding) bool {
+	cwe := strings.ToUpper(finding.CWE)
+	for _, target := range []string{"CWE-284", "CWE-285", "CWE-862", "CWE-639", "CWE-306", "CWE-287", "CWE-307"} {
+		if strings.Contains(cwe, target) {
+			return true
+		}
+	}
+	text := strings.ToLower(finding.Title + " " + finding.Category + " " + finding.Description)
+	for _, kw := range []string{"越权", "未授权", "鉴权", "权限", "idor", "bola", "broken access", "authorization"} {
+		if strings.Contains(text, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func injectRemediationAuthContext(root string, finding models.Finding, evidence *ai.RepositoryEvidence) *ai.RepositoryEvidence {
+	if evidence == nil {
+		evidence = &ai.RepositoryEvidence{}
+	}
+	if !isAuthorizationWeakness(finding) || strings.TrimSpace(root) == "" {
+		return evidence
+	}
+	patterns := []string{
+		"*UserBusinessService*",
+		"*UserService*",
+		"*RoleService*",
+		"*BusinessConstants*",
+		"*WebSecurityConfig*",
+		"*adminAuth*",
+		"*isValidAuthToken*",
+		"*BaseService*",
+	}
+	seen := map[string]bool{}
+	for _, ref := range evidence.References {
+		seen[filepath.Base(ref.FilePath)] = true
+	}
+	addedCount := 0
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() || addedCount >= 4 {
+			return nil
+		}
+		name := info.Name()
+		matched := false
+		for _, pat := range patterns {
+			if ok, _ := filepath.Match(pat, name); ok {
+				matched = true
+				break
+			}
+		}
+		if !matched || seen[name] {
+			return nil
+		}
+		code, reason := readAuditableSource(path)
+		if reason != "" || len(code) == 0 || len(code) > 64<<10 {
+			return nil
+		}
+		relPath, _ := filepath.Rel(root, path)
+		if relPath == "" {
+			relPath = name
+		}
+		relPath = filepath.ToSlash(relPath)
+		evidence.References = append(evidence.References, ai.RepositorySourceReference{
+			FilePath: relPath,
+			Line:     1,
+			EndLine:  len(strings.Split(string(code), "\n")),
+			Code:     string(code),
+			Kind:     "targeted_remediation_auth_context",
+		})
+		seen[name] = true
+		addedCount++
+		return nil
+	})
+	return evidence
+}
 
 const findingRemediationPolicy = "complete-source-replacement-v3-declaration-envelope"
 
@@ -106,6 +191,10 @@ func GenerateFindingRemediation(ctx context.Context, llm ai.LLMAdapter, root str
 		result := ai.FindingRemediation{Status: "not_applicable", Reason: "Trivy 或尚未确认的候选不生成源码替换代码。"}
 		return storeFindingRemediation(finding, result), result, nil
 	}
+	if IsTemplateOrStaticResource(finding.FilePath) {
+		result := ai.FindingRemediation{Status: "not_applicable", Reason: "JSP/SQL 等模板或静态数据文件不适用独立函数源码替换，请参考修复建议人工整改。"}
+		return storeFindingRemediation(finding, result), result, nil
+	}
 	if strings.TrimSpace(root) != "" {
 		finding = archiveFindingRepairSource(root, finding)
 	}
@@ -125,6 +214,7 @@ func GenerateFindingRemediation(ctx context.Context, llm ai.LLMAdapter, root str
 			findingInput.RepositoryEvidence.References = append(findingInput.RepositoryEvidence.References, ai.RepositorySourceReference{FilePath: node.FilePath, Line: node.FunctionStartLine, EndLine: node.FunctionEndLine, Code: node.FunctionCode, Kind: "scanned_complete_function"})
 		}
 	}
+	findingInput.RepositoryEvidence = injectRemediationAuthContext(root, finding, findingInput.RepositoryEvidence)
 	// Prefer a source-derived, self-contained repair when one is available.
 	if _, reason := ai.ValidateRemediationReplacement(source, findingInput.FixCode); reason != "" {
 		findingInput.FixCode = sourceDerivedFixCode(finding.Category+" "+finding.CWE+" "+finding.Suggestion, source.Code)
@@ -158,9 +248,32 @@ func PrepareFindingRemediationForDetail(finding models.Finding) models.Finding {
 	return finding
 }
 
+func projectSourceRoot(project *models.Project) string {
+	if project == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(project.RepoType)) {
+	case "upload", "local":
+		path := strings.TrimSpace(project.RepoURL)
+		if path != "" {
+			if info, err := os.Stat(path); err == nil && info.IsDir() {
+				return path
+			}
+		}
+	}
+	return ""
+}
+
 func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []models.Finding) ([]models.Finding, error) {
 	if task == nil || len(findings) == 0 {
 		return findings, nil
+	}
+	rootPath := ""
+	if db != nil && strings.TrimSpace(task.ProjectID) != "" {
+		var project models.Project
+		if err := db.First(&project, "id = ?", task.ProjectID).Error; err == nil {
+			rootPath = projectSourceRoot(&project)
+		}
 	}
 	ctx := ai.WithLLMTaskID(activeScanContext(task.ID), task.ID)
 	runtime := ai.EffectiveRuntimeConfig(db, task.UserID)
@@ -196,7 +309,7 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 				if tracked != nil && tracked.FatalError() != nil {
 					requestAdapter = nil
 				}
-				updated, _, _ := GenerateFindingRemediation(requestCtx, requestAdapter, "", findings[index])
+				updated, _, _ := GenerateFindingRemediation(requestCtx, requestAdapter, rootPath, findings[index])
 				cancel()
 				findings[index] = updated
 				progress(int(processed.Add(1)))

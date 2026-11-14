@@ -65,7 +65,7 @@ func (h *Handler) CreateScanSchedule(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "project_not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
@@ -119,7 +119,7 @@ func (h *Handler) UpdateScanSchedule(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not_found"})
 		return
 	}
-	if item.Project == nil || !h.canAccessProject(c, item.Project) {
+	if item.Project == nil || !h.canWriteProject(c, item.Project) {
 		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
@@ -185,7 +185,7 @@ func (h *Handler) DeleteScanSchedule(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not_found"})
 		return
 	}
-	if item.Project == nil || !h.canAccessProject(c, item.Project) {
+	if item.Project == nil || !h.canWriteProject(c, item.Project) {
 		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
@@ -218,7 +218,7 @@ func (h *Handler) CreateRepositoryWebhook(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "project_not_found"})
 		return
 	}
-	if !h.canAccessProject(c, &project) {
+	if !h.canWriteProject(c, &project) {
 		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
@@ -256,7 +256,7 @@ func (h *Handler) DeleteRepositoryWebhook(c *gin.Context) {
 		c.JSON(404, gin.H{"error": "not_found"})
 		return
 	}
-	if item.Project == nil || !h.canAccessProject(c, item.Project) {
+	if item.Project == nil || !h.canWriteProject(c, item.Project) {
 		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
@@ -281,10 +281,6 @@ func (h *Handler) ReceiveRepositoryWebhook(c *gin.Context) {
 		return
 	}
 	delivery := firstNonEmpty(c.GetHeader("X-GitHub-Delivery"), c.GetHeader("X-Gitlab-Event-UUID"))
-	if delivery != "" && delivery == hook.LastDeliveryID {
-		c.JSON(200, gin.H{"message": "duplicate_ignored"})
-		return
-	}
 	valid := false
 	if hook.Provider == "github" {
 		signature := strings.TrimPrefix(c.GetHeader("X-Hub-Signature-256"), "sha256=")
@@ -297,6 +293,10 @@ func (h *Handler) ReceiveRepositoryWebhook(c *gin.Context) {
 	}
 	if !valid {
 		c.JSON(401, gin.H{"error": "invalid_signature"})
+		return
+	}
+	if delivery != "" && delivery == hook.LastDeliveryID {
+		c.JSON(200, gin.H{"message": "duplicate_ignored"})
 		return
 	}
 	var payload struct {
@@ -352,15 +352,20 @@ func (h *Handler) ReceiveRepositoryWebhook(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "task_create_failed"})
 		return
 	}
-	now := time.Now()
-	h.DB.Model(&hook).Updates(map[string]interface{}{"last_delivery_id": delivery, "last_triggered_at": &now})
 	if err := scan.EnqueueScan(h.DB, &task, submissionCtx); err != nil {
+		_ = h.DB.Unscoped().Delete(&models.ScanTask{}, "id = ?", task.ID)
 		if respondScanSubmissionPaused(c, err) {
 			return
 		}
 		c.JSON(500, gin.H{"error": "queue_failed"})
 		return
 	}
+	now := time.Now()
+	hookUpdates := map[string]interface{}{"last_triggered_at": &now}
+	if delivery != "" {
+		hookUpdates["last_delivery_id"] = delivery
+	}
+	_ = h.DB.Model(&models.RepositoryWebhook{}).Where("id = ?", hook.ID).Updates(hookUpdates)
 	releaseSubmission()
 	c.JSON(202, gin.H{"scan_task_id": task.ID})
 }
@@ -406,6 +411,10 @@ func (h *Handler) UpdateFixProposalStatus(c *gin.Context) {
 		c.JSON(403, gin.H{"error": "forbidden"})
 		return
 	}
+	if proposal.Status == "published" {
+		c.JSON(409, gin.H{"error": "proposal_already_published"})
+		return
+	}
 	var req struct {
 		Status string `json:"status"`
 	}
@@ -413,7 +422,10 @@ func (h *Handler) UpdateFixProposalStatus(c *gin.Context) {
 		c.JSON(400, gin.H{"error": "invalid_status"})
 		return
 	}
-	h.DB.Model(&proposal).Update("status", req.Status)
+	if err := h.DB.Model(&models.FixProposal{}).Where("id = ? AND status <> ?", proposal.ID, "published").Update("status", req.Status).Error; err != nil {
+		c.JSON(500, gin.H{"error": "update_failed"})
+		return
+	}
 	proposal.Status = req.Status
 	c.JSON(200, proposal)
 }

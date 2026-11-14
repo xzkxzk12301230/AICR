@@ -178,10 +178,12 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 		if reasoningUsagePresent {
 			reasoningEstimate = reportedReasoningTokens
 		}
+		noteCompletionReportedUsage(ctx, promptTokens, completionTokens, usagePresent, reportedReasoningTokens, reasoningUsagePresent)
 		if onUsage != nil {
 			onUsage(promptTokens, completionTokens, reasoningEstimate, usagePresent)
 		}
-		log.Printf("[LLM SSE summary] task=%q provider_model=%q stage=%q unit=%q events=%d done=%t finish_reason=%q content_chars=%d reasoning_chars=%d usage_present=%t prompt_tokens=%d completion_tokens=%d reasoning_tokens_present=%t reasoning_tokens=%d delta_shape=%q message_shape=%q", llmTaskID(ctx), identity, llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, events, doneSeen, completionFinishReasonForLog(finish), contentChars, reasoningChars, usagePresent, promptTokens, completionTokens, reasoningUsagePresent, reportedReasoningTokens, deltaShapes.summary(), messageShapes.summary())
+		recoveryID, effectiveOutput := completionDiagnosticFields(ctx)
+		log.Printf("[LLM SSE summary] task=%q provider_model=%q stage=%q unit=%q events=%d done=%t finish_reason=%q content_chars=%d reasoning_chars=%d usage_present=%t prompt_tokens=%d completion_tokens=%d reasoning_tokens_present=%t reasoning_tokens=%d delta_shape=%q message_shape=%q recovery_id=%q effective_output_tokens=%d", llmTaskID(ctx), identity, llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, events, doneSeen, completionFinishReasonForLog(finish), contentChars, reasoningChars, usagePresent, promptTokens, completionTokens, reasoningUsagePresent, reportedReasoningTokens, deltaShapes.summary(), messageShapes.summary(), recoveryID, effectiveOutput)
 	}()
 	var data []string
 	size := 0
@@ -202,9 +204,8 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 			return true, nil
 		}
 		var event struct {
+			completionErrorEnvelope
 			Usage   *completionUsage `json:"usage"`
-			Success *bool            `json:"success"`
-			Error   json.RawMessage  `json:"error"`
 			Choices []struct {
 				Index        int             `json:"index"`
 				Delta        json.RawMessage `json:"delta"`
@@ -229,8 +230,8 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 			}
 			noteCachedInputTokens(ctx, event.Usage.cachedTokens())
 		}
-		if event.Success != nil && !*event.Success || len(event.Error) > 0 && string(event.Error) != "null" {
-			return false, fmt.Errorf("LLM SSE 返回业务错误，请检查网关日志")
+		if err := event.providerError(); err != nil {
+			return false, err
 		}
 		for _, choice := range event.Choices {
 			deltaShapes.observe(choice.Delta)
@@ -242,16 +243,16 @@ func readCompletionStreamObserved(ctx context.Context, body io.Reader, onUsage f
 			if len(choice.Delta) > 0 && json.Unmarshal(choice.Delta, &delta) != nil {
 				return false, fmt.Errorf("LLM SSE delta 正文字段类型不兼容，请检查字段形状诊断")
 			}
-			switch choice.FinishReason {
+			if choice.FinishReason != "" {
+				finish = strings.ToLower(strings.TrimSpace(choice.FinishReason))
+			}
+			switch strings.ToLower(strings.TrimSpace(choice.FinishReason)) {
 			case "length":
 				truncated = true
 				markCompletionTruncated(ctx)
 			case "", "stop":
 			default:
-				return false, fmt.Errorf("LLM SSE 返回非正常完成原因")
-			}
-			if choice.FinishReason != "" {
-				finish = choice.FinishReason
+				return false, abnormalCompletionFinish(finish)
 			}
 			contentChars += utf8.RuneCountInString(delta.Content)
 			reasoningChars += utf8.RuneCountInString(delta.reasoningText())

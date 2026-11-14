@@ -49,7 +49,9 @@ func (r *repositoryEvidenceResolver) canonicalEvidenceRequest(q ai.EvidenceReque
 			for _, m := range r.index.methodsByFile[p] {
 				declared = declared || evidenceSymbolMatches(q.Symbol, m)
 			}
-			if q.Line > 1 || !declared {
+			// Without end_line the line is only a hint when a real symbol is
+			// named. Do not turn buildQuery:59 into the neighbouring method.
+			if !declared && r.qualifiedDeclarationRequest(q) == q {
 				q.Symbol = ""
 				if q.Line == 1 {
 					q.Line = 0 // module/prop labels at line 1 ask for source, not a fictitious method

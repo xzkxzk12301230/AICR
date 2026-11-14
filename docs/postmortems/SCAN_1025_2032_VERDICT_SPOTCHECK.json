@@ -1,0 +1,112 @@
+{
+  "scope": "assistant_source_spotcheck_not_human_ground_truth",
+  "origin": "原始 findings.json 中 finding_metadata.repository_semantics.references 与 function_sources；未调用模型、未改动扫描记录。",
+  "limitations": "仅核对五个样本的关键源码事实，不计算准确率，不把未命中当作无调用，也不把缺证当作安全。",
+  "cases": [
+    {
+      "project": "JAVA",
+      "fingerprint": "32047c4fcc6e785b",
+      "transition": "confirmed->rejected",
+      "assessment": "supports_bounded_correction",
+      "finding_id": "b3a9cee2-8fbd-42a0-aba1-8b048825c1fe",
+      "evidence": [
+        {
+          "path": "JavaSecurity-main/crypto-tink/src/main/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithSavedKey.java",
+          "line": 66,
+          "quote": "KeysetHandle keysetHandle = privateKeysetHandle.getPublicKeysetHandle();"
+        },
+        {
+          "path": "JavaSecurity-main/crypto-tink/src/test/java/de/dominikschadow/javasecurity/tink/hybrid/EciesWithSavedKeyTest.java",
+          "line": 51,
+          "quote": "publicKey = ecies.loadPublicKey(publicKeysetFile);"
+        }
+      ],
+      "conclusion": "该候选定位于公钥读取，旧结论把同文件的私钥操作混入此位置；拒绝这个位置的敏感密钥明文存储指控有源码支持。不代表同文件私钥处理安全。"
+    },
+    {
+      "project": "JSHERP",
+      "fingerprint": "b202c74cd204a02f",
+      "transition": "confirmed->rejected",
+      "assessment": "local_counterevidence_verified",
+      "finding_id": "63ee7a16-8912-48c2-ad86-ccc5d2459940",
+      "evidence": [
+        {
+          "path": "jshERP-master/jshERP-web/src/components/tools/HeaderNotice.vue",
+          "line": 82,
+          "quote": "//this.initWebSocket(); //注释by jishenghua  2021年1月13日"
+        },
+        {
+          "path": "jshERP-master/jshERP-web/src/components/tools/HeaderNotice.vue",
+          "line": 228,
+          "quote": "that.initWebSocket();"
+        }
+      ],
+      "conclusion": "mounted 的初始化调用被注释属实，旧确认仅凭 eval+外部消息不足。仍需结合回调注册和外部调用检索范围核验不可达结论，不能仅以一行注释证明整个仓库安全。"
+    },
+    {
+      "project": "JSHERP",
+      "fingerprint": "3bd2b3f66ac4af8c",
+      "transition": "rejected->confirmed",
+      "assessment": "conditional_mechanism_supported",
+      "finding_id": "ab0e1037-1333-4b00-b07b-57f868c78174",
+      "evidence": [
+        {
+          "path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/DepotItemService.java",
+          "line": 173,
+          "quote": "List<Long> depotList = depotService.parseDepotListByArr(depotIdArrOld);"
+        },
+        {
+          "path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/DepotService.java",
+          "line": 300,
+          "quote": "if(depotIdArr !=null) {"
+        },
+        {
+          "path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/DepotService.java",
+          "line": 302,
+          "quote": "depotList.add(Long.parseLong(depotIdArr[i]));"
+        }
+      ],
+      "conclusion": "显式仓库列表分支只解析 ID、缺省列表才走当前用户仓库过滤的机制有源码支持；仓库授权启用状态 depotFlag 仍是利用前提，不据此推断所有部署均受影响。"
+    },
+    {
+      "project": "IDURAR",
+      "fingerprint": "e54315035d6ec24f",
+      "transition": "confirmed->rejected",
+      "assessment": "requires_business_boundary_and_finalization_review",
+      "finding_id": "fe863f47-8c3d-4a4e-abb3-2d8eea60a5f4",
+      "evidence": [
+        {
+          "path": "idurar-erp-crm-master/backend/src/models/coreModels/Admin.js",
+          "line": 33,
+          "quote": "enum: ['owner'],"
+        },
+        {
+          "path": "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/paginatedList.js",
+          "line": 32,
+          "quote": ".populate('createdBy', 'name')"
+        }
+      ],
+      "conclusion": "单一角色和未按创建者过滤属实，但不足以单独证明所有管理员共享发票就是预期业务边界。最终 rejected 与 evidence_contract.action=review 并存，应核对后续缓存/复核覆盖；本次不认定为已解决误报。"
+    },
+    {
+      "project": "MONICA",
+      "fingerprint": "267824ea051c7538",
+      "transition": "needs_review->rejected",
+      "assessment": "requires_upstream_binding_and_finalization_review",
+      "finding_id": "2a7f04f2-7a47-489e-8062-673b6face255",
+      "evidence": [
+        {
+          "path": "monica-main/app/Domains/Contact/DavClient/Services/Utils/AddressBookSynchronizer.php",
+          "line": 35,
+          "quote": "'addressbook_subscription_id' => $this->subscription->id,"
+        },
+        {
+          "path": "monica-main/app/Domains/Contact/DavClient/Services/UpdateSubscriptionLocalSyncToken.php",
+          "line": 26,
+          "quote": "$subscription = AddressBookSubscription::findOrFail($data['addressbook_subscription_id']);"
+        }
+      ],
+      "conclusion": "调用方使用当前同步对象 ID 属实，但还需要核验该对象在更上游如何绑定与授权。最终 rejected 与 evidence_contract.action=review 并存，尚不能把这次迁移当作准确率提升。"
+    }
+  ]
+}

@@ -1,0 +1,1920 @@
+{
+  "policy": "layered-completion-diagnostics-v2-unit-followups",
+  "log": "scan-tasks-since-1026-1305\\backend_logs_full.txt",
+  "notes": [
+    "Do not add physical requests, response summaries and recovery events together.",
+    "Reported usage includes retries; it is not a billing statement. Missing usage is unknown, not zero.",
+    "Legacy empty_length_completion_tokens records reported token consumption at truncation, not a known configured limit.",
+    "A complete response is not a valid audit verdict; inspect final findings and checkpoints separately."
+  ],
+  "request_events": [
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "completed",
+      "count": 1583
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "failed",
+      "count": 96
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "started",
+      "count": 1679
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "event": "completed",
+      "count": 4986
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "event": "failed",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "event": "started",
+      "count": 4987
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "completed",
+      "count": 333
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "failed",
+      "count": 47
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "started",
+      "count": 380
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "recon",
+      "event": "completed",
+      "count": 6
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "recon",
+      "event": "started",
+      "count": 6
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "remediation",
+      "event": "completed",
+      "count": 11
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "remediation",
+      "event": "failed",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "remediation",
+      "event": "started",
+      "count": 12
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "scanner",
+      "event": "completed",
+      "count": 402
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "scanner",
+      "event": "started",
+      "count": 402
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "unlabeled",
+      "event": "completed",
+      "count": 7
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "unlabeled",
+      "event": "started",
+      "count": 7
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "event": "completed",
+      "count": 58
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "event": "failed",
+      "count": 7
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "event": "started",
+      "count": 65
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "business_chain_audit",
+      "event": "completed",
+      "count": 70
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "business_chain_audit",
+      "event": "started",
+      "count": 70
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "event": "completed",
+      "count": 65
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "event": "failed",
+      "count": 6
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "event": "started",
+      "count": 71
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "recon",
+      "event": "completed",
+      "count": 1
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "recon",
+      "event": "started",
+      "count": 1
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "remediation",
+      "event": "completed",
+      "count": 16
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "remediation",
+      "event": "started",
+      "count": 16
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "scanner",
+      "event": "completed",
+      "count": 79
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "scanner",
+      "event": "started",
+      "count": 79
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "completed",
+      "count": 263
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "failed",
+      "count": 10
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "started",
+      "count": 273
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "business_chain_audit",
+      "event": "completed",
+      "count": 772
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "business_chain_audit",
+      "event": "started",
+      "count": 772
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "event": "completed",
+      "count": 173
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "event": "failed",
+      "count": 18
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "event": "started",
+      "count": 191
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "recon",
+      "event": "completed",
+      "count": 2
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "recon",
+      "event": "started",
+      "count": 2
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "event": "completed",
+      "count": 27
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "event": "failed",
+      "count": 6
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "event": "started",
+      "count": 33
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "scanner",
+      "event": "completed",
+      "count": 51
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "scanner",
+      "event": "started",
+      "count": 51
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "completed",
+      "count": 2684
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "failed",
+      "count": 167
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "started",
+      "count": 2851
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "event": "completed",
+      "count": 2751
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "event": "failed",
+      "count": 1
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "event": "started",
+      "count": 2752
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "completed",
+      "count": 792
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "failed",
+      "count": 117
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "started",
+      "count": 909
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "recon",
+      "event": "completed",
+      "count": 4
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "recon",
+      "event": "started",
+      "count": 4
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "event": "completed",
+      "count": 66
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "event": "failed",
+      "count": 3
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "event": "started",
+      "count": 69
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "scanner",
+      "event": "completed",
+      "count": 461
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "scanner",
+      "event": "failed",
+      "count": 1
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "scanner",
+      "event": "started",
+      "count": 462
+    }
+  ],
+  "request_failures": [
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "category": "empty_truncated",
+      "count": 96
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "category": "other_request_failure",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "category": "empty_truncated",
+      "count": 47
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "remediation",
+      "category": "empty_truncated",
+      "count": 1
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "category": "empty_truncated",
+      "count": 7
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "category": "empty_truncated",
+      "count": 6
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "category": "empty_truncated",
+      "count": 10
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "category": "empty_truncated",
+      "count": 18
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "category": "empty_truncated",
+      "count": 6
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "category": "empty_truncated",
+      "count": 167
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "category": "other_request_failure",
+      "count": 1
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "category": "empty_truncated",
+      "count": 117
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "category": "empty_truncated",
+      "count": 3
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "scanner",
+      "category": "other_request_failure",
+      "count": 1
+    }
+  ],
+  "response_summaries": [
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "",
+      "model": "fast",
+      "summaries": 7,
+      "reported_usage_summaries": 7,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 15206,
+      "completion_tokens": 10144,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 10144,
+      "reasoning_report_summaries": 7,
+      "finishes": {
+        "stop": 7
+      },
+      "effective_output_limits": {},
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "model": "agent",
+      "summaries": 1679,
+      "reported_usage_summaries": 1679,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 52625574,
+      "completion_tokens": 9572037,
+      "reported_reasoning_tokens": 8339472,
+      "completion_tokens_with_reasoning_report": 9572037,
+      "reasoning_report_summaries": 1679,
+      "finishes": {
+        "stop": 1579,
+        "length": 100
+      },
+      "effective_output_limits": {
+        "8192": 10,
+        "16384": 1574,
+        "32768": 78,
+        "49152": 17
+      },
+      "empty_length_completion_tokens": {
+        "8192": 4,
+        "16384": 75,
+        "32768": 17
+      },
+      "empty_length": 96,
+      "nonempty_length": 4,
+      "reasoning_fraction_on_reported_usage": 0.8712327376085153
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "model": "fast",
+      "summaries": 4987,
+      "reported_usage_summaries": 4986,
+      "missing_usage_summaries": 1,
+      "prompt_tokens": 103479643,
+      "completion_tokens": 7888056,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 7888056,
+      "reasoning_report_summaries": 4986,
+      "finishes": {
+        "stop": 4981,
+        "length": 5,
+        "": 1
+      },
+      "effective_output_limits": {
+        "8192": 4983,
+        "16384": 2,
+        "32768": 1,
+        "49152": 1
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 5,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "model": "agent",
+      "summaries": 380,
+      "reported_usage_summaries": 380,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 13408047,
+      "completion_tokens": 3877735,
+      "reported_reasoning_tokens": 3674186,
+      "completion_tokens_with_reasoning_report": 3877735,
+      "reasoning_report_summaries": 380,
+      "finishes": {
+        "length": 48,
+        "stop": 332
+      },
+      "effective_output_limits": {
+        "8192": 16,
+        "16384": 28,
+        "32768": 304,
+        "49152": 32
+      },
+      "empty_length_completion_tokens": {
+        "8192": 6,
+        "16384": 7,
+        "32768": 33,
+        "49152": 1
+      },
+      "empty_length": 47,
+      "nonempty_length": 1,
+      "reasoning_fraction_on_reported_usage": 0.9475082748047507
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "recon",
+      "model": "fast",
+      "summaries": 6,
+      "reported_usage_summaries": 6,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 30399,
+      "completion_tokens": 6507,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 6507,
+      "reasoning_report_summaries": 6,
+      "finishes": {
+        "stop": 6
+      },
+      "effective_output_limits": {},
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "remediation",
+      "model": "agent",
+      "summaries": 12,
+      "reported_usage_summaries": 12,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 280374,
+      "completion_tokens": 39090,
+      "reported_reasoning_tokens": 32619,
+      "completion_tokens_with_reasoning_report": 39090,
+      "reasoning_report_summaries": 12,
+      "finishes": {
+        "stop": 11,
+        "length": 1
+      },
+      "effective_output_limits": {
+        "8192": 11,
+        "16384": 1
+      },
+      "empty_length_completion_tokens": {
+        "8192": 1
+      },
+      "empty_length": 1,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.8344589409056025
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "scanner",
+      "model": "fast",
+      "summaries": 402,
+      "reported_usage_summaries": 402,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 8141066,
+      "completion_tokens": 195314,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 195314,
+      "reasoning_report_summaries": 402,
+      "finishes": {
+        "stop": 400,
+        "length": 2
+      },
+      "effective_output_limits": {
+        "8192": 258,
+        "16384": 142
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 2,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "model": "agent",
+      "summaries": 65,
+      "reported_usage_summaries": 65,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 1383721,
+      "completion_tokens": 331694,
+      "reported_reasoning_tokens": 281127,
+      "completion_tokens_with_reasoning_report": 331694,
+      "reasoning_report_summaries": 65,
+      "finishes": {
+        "stop": 58,
+        "length": 7
+      },
+      "effective_output_limits": {
+        "8192": 13,
+        "16384": 42,
+        "32768": 10
+      },
+      "empty_length_completion_tokens": {
+        "8192": 2,
+        "16384": 5
+      },
+      "empty_length": 7,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.8475492471977184
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "business_chain_audit",
+      "model": "fast",
+      "summaries": 70,
+      "reported_usage_summaries": 70,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 697002,
+      "completion_tokens": 74846,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 74846,
+      "reasoning_report_summaries": 70,
+      "finishes": {
+        "stop": 70
+      },
+      "effective_output_limits": {
+        "8192": 70
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "model": "agent",
+      "summaries": 71,
+      "reported_usage_summaries": 71,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 623456,
+      "completion_tokens": 207226,
+      "reported_reasoning_tokens": 189455,
+      "completion_tokens_with_reasoning_report": 207226,
+      "reasoning_report_summaries": 71,
+      "finishes": {
+        "stop": 65,
+        "length": 6
+      },
+      "effective_output_limits": {
+        "8192": 60,
+        "16384": 11
+      },
+      "empty_length_completion_tokens": {
+        "8192": 6
+      },
+      "empty_length": 6,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.9142433864476466
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "recon",
+      "model": "fast",
+      "summaries": 1,
+      "reported_usage_summaries": 1,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 5103,
+      "completion_tokens": 1522,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 1522,
+      "reasoning_report_summaries": 1,
+      "finishes": {
+        "stop": 1
+      },
+      "effective_output_limits": {},
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "remediation",
+      "model": "agent",
+      "summaries": 16,
+      "reported_usage_summaries": 16,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 91895,
+      "completion_tokens": 34928,
+      "reported_reasoning_tokens": 27602,
+      "completion_tokens_with_reasoning_report": 34928,
+      "reasoning_report_summaries": 16,
+      "finishes": {
+        "stop": 16
+      },
+      "effective_output_limits": {
+        "8192": 16
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.7902542372881356
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "scanner",
+      "model": "fast",
+      "summaries": 79,
+      "reported_usage_summaries": 79,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 537222,
+      "completion_tokens": 46502,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 46502,
+      "reasoning_report_summaries": 79,
+      "finishes": {
+        "stop": 79
+      },
+      "effective_output_limits": {
+        "8192": 79
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "model": "agent",
+      "summaries": 273,
+      "reported_usage_summaries": 273,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 5874360,
+      "completion_tokens": 1700913,
+      "reported_reasoning_tokens": 1466663,
+      "completion_tokens_with_reasoning_report": 1700913,
+      "reasoning_report_summaries": 273,
+      "finishes": {
+        "stop": 260,
+        "length": 13
+      },
+      "effective_output_limits": {
+        "8192": 9,
+        "16384": 253,
+        "32768": 10,
+        "49152": 1
+      },
+      "empty_length_completion_tokens": {
+        "8192": 2,
+        "16384": 7,
+        "32768": 1
+      },
+      "empty_length": 10,
+      "nonempty_length": 3,
+      "reasoning_fraction_on_reported_usage": 0.8622798461767298
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "business_chain_audit",
+      "model": "fast",
+      "summaries": 772,
+      "reported_usage_summaries": 772,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 11043487,
+      "completion_tokens": 1020806,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 1020806,
+      "reasoning_report_summaries": 772,
+      "finishes": {
+        "stop": 772
+      },
+      "effective_output_limits": {
+        "8192": 772
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "model": "agent",
+      "summaries": 191,
+      "reported_usage_summaries": 191,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 3672027,
+      "completion_tokens": 1410352,
+      "reported_reasoning_tokens": 1308476,
+      "completion_tokens_with_reasoning_report": 1410352,
+      "reasoning_report_summaries": 191,
+      "finishes": {
+        "stop": 173,
+        "length": 18
+      },
+      "effective_output_limits": {
+        "8192": 16,
+        "16384": 47,
+        "32768": 122,
+        "49152": 6
+      },
+      "empty_length_completion_tokens": {
+        "8192": 5,
+        "16384": 7,
+        "32768": 6
+      },
+      "empty_length": 18,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.9277655507277616
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "recon",
+      "model": "fast",
+      "summaries": 2,
+      "reported_usage_summaries": 2,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 7926,
+      "completion_tokens": 6596,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 6596,
+      "reasoning_report_summaries": 2,
+      "finishes": {
+        "stop": 2
+      },
+      "effective_output_limits": {},
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "model": "agent",
+      "summaries": 33,
+      "reported_usage_summaries": 33,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 382928,
+      "completion_tokens": 245046,
+      "reported_reasoning_tokens": 218939,
+      "completion_tokens_with_reasoning_report": 245046,
+      "reasoning_report_summaries": 33,
+      "finishes": {
+        "stop": 26,
+        "length": 7
+      },
+      "effective_output_limits": {
+        "8192": 11,
+        "16384": 16,
+        "32768": 6
+      },
+      "empty_length_completion_tokens": {
+        "8192": 4,
+        "16384": 2
+      },
+      "empty_length": 6,
+      "nonempty_length": 1,
+      "reasoning_fraction_on_reported_usage": 0.8934608196012177
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "scanner",
+      "model": "fast",
+      "summaries": 51,
+      "reported_usage_summaries": 51,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 954258,
+      "completion_tokens": 43733,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 43733,
+      "reasoning_report_summaries": 51,
+      "finishes": {
+        "stop": 51
+      },
+      "effective_output_limits": {
+        "8192": 47
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "model": "agent",
+      "summaries": 2851,
+      "reported_usage_summaries": 2851,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 108016969,
+      "completion_tokens": 23092061,
+      "reported_reasoning_tokens": 20848273,
+      "completion_tokens_with_reasoning_report": 23092061,
+      "reasoning_report_summaries": 2851,
+      "finishes": {
+        "stop": 2683,
+        "length": 168
+      },
+      "effective_output_limits": {
+        "8192": 22,
+        "16384": 12,
+        "32768": 2656,
+        "49152": 161
+      },
+      "empty_length_completion_tokens": {
+        "16384": 3,
+        "8192": 2,
+        "32768": 161,
+        "49152": 1
+      },
+      "empty_length": 167,
+      "nonempty_length": 1,
+      "reasoning_fraction_on_reported_usage": 0.902832925999979
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "model": "fast",
+      "summaries": 2752,
+      "reported_usage_summaries": 2751,
+      "missing_usage_summaries": 1,
+      "prompt_tokens": 64426742,
+      "completion_tokens": 4647229,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 4647229,
+      "reasoning_report_summaries": 2751,
+      "finishes": {
+        "stop": 2743,
+        "length": 8,
+        "": 1
+      },
+      "effective_output_limits": {
+        "8192": 2738,
+        "16384": 14
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 8,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "model": "agent",
+      "summaries": 909,
+      "reported_usage_summaries": 909,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 36274524,
+      "completion_tokens": 9686422,
+      "reported_reasoning_tokens": 9178563,
+      "completion_tokens_with_reasoning_report": 9686422,
+      "reasoning_report_summaries": 909,
+      "finishes": {
+        "stop": 788,
+        "length": 121
+      },
+      "effective_output_limits": {
+        "8192": 18,
+        "16384": 24,
+        "32768": 765,
+        "49152": 102
+      },
+      "empty_length_completion_tokens": {
+        "8192": 7,
+        "16384": 4,
+        "32768": 103,
+        "49152": 3
+      },
+      "empty_length": 117,
+      "nonempty_length": 4,
+      "reasoning_fraction_on_reported_usage": 0.9475700108874051
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "recon",
+      "model": "fast",
+      "summaries": 4,
+      "reported_usage_summaries": 4,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 30835,
+      "completion_tokens": 22658,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 22658,
+      "reasoning_report_summaries": 4,
+      "finishes": {
+        "stop": 3,
+        "length": 1
+      },
+      "effective_output_limits": {},
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 1,
+      "reasoning_fraction_on_reported_usage": 0.0
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "model": "agent",
+      "summaries": 69,
+      "reported_usage_summaries": 69,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 2476512,
+      "completion_tokens": 505874,
+      "reported_reasoning_tokens": 343576,
+      "completion_tokens_with_reasoning_report": 505874,
+      "reasoning_report_summaries": 69,
+      "finishes": {
+        "stop": 61,
+        "length": 8
+      },
+      "effective_output_limits": {
+        "8192": 11,
+        "16384": 20,
+        "32768": 37,
+        "49152": 1
+      },
+      "empty_length_completion_tokens": {
+        "8192": 1,
+        "16384": 1,
+        "32768": 1
+      },
+      "empty_length": 3,
+      "nonempty_length": 5,
+      "reasoning_fraction_on_reported_usage": 0.6791730747182104
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "scanner",
+      "model": "fast",
+      "summaries": 461,
+      "reported_usage_summaries": 461,
+      "missing_usage_summaries": 0,
+      "prompt_tokens": 8071110,
+      "completion_tokens": 467593,
+      "reported_reasoning_tokens": 0,
+      "completion_tokens_with_reasoning_report": 467593,
+      "reasoning_report_summaries": 461,
+      "finishes": {
+        "stop": 461
+      },
+      "effective_output_limits": {
+        "8192": 456
+      },
+      "empty_length_completion_tokens": {},
+      "empty_length": 0,
+      "nonempty_length": 0,
+      "reasoning_fraction_on_reported_usage": 0.0
+    }
+  ],
+  "recovery_events": [
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "budget_inherited",
+      "count": 17
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "observed_truncation",
+      "count": 83
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "runaway_resample",
+      "count": 17
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "analyzer",
+      "event": "stage_budget_learned",
+      "count": 1586
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "event": "answer_started",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "business_chain_audit",
+      "event": "observed_truncation",
+      "count": 3
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "budget_inherited",
+      "count": 2
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "observed_truncation",
+      "count": 14
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "runaway_resample",
+      "count": 32
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "stage_budget_learned",
+      "count": 350
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "thinking_disabled_fallback",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "confirmer",
+      "event": "thinking_disabled_result",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "remediation",
+      "event": "observed_truncation",
+      "count": 1
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "scanner",
+      "event": "budget_inherited",
+      "count": 139
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "scanner",
+      "event": "observed_truncation",
+      "count": 2
+    },
+    {
+      "task": "1955f972-442e-4228-adba-d31b37da82a4",
+      "stage": "scanner",
+      "event": "stage_budget_learned",
+      "count": 1
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "event": "observed_truncation",
+      "count": 7
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "analyzer",
+      "event": "stage_budget_learned",
+      "count": 45
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "event": "observed_truncation",
+      "count": 6
+    },
+    {
+      "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+      "stage": "confirmer",
+      "event": "stage_budget_learned",
+      "count": 5
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "budget_inherited",
+      "count": 1
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "observed_truncation",
+      "count": 12
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "runaway_resample",
+      "count": 1
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "analyzer",
+      "event": "stage_budget_learned",
+      "count": 252
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "event": "observed_truncation",
+      "count": 12
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "event": "runaway_resample",
+      "count": 6
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "confirmer",
+      "event": "stage_budget_learned",
+      "count": 163
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "event": "observed_truncation",
+      "count": 7
+    },
+    {
+      "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+      "stage": "remediation",
+      "event": "stage_budget_learned",
+      "count": 15
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "observed_truncation",
+      "count": 6
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "runaway_resample",
+      "count": 161
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "stage_budget_learned",
+      "count": 2823
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "thinking_disabled_fallback",
+      "count": 1
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "analyzer",
+      "event": "thinking_disabled_result",
+      "count": 1
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "event": "budget_inherited",
+      "count": 7
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "business_chain_audit",
+      "event": "observed_truncation",
+      "count": 8
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "observed_truncation",
+      "count": 15
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "runaway_resample",
+      "count": 102
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "stage_budget_learned",
+      "count": 876
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "thinking_disabled_fallback",
+      "count": 3
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "confirmer",
+      "event": "thinking_disabled_result",
+      "count": 3
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "event": "observed_truncation",
+      "count": 7
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "event": "runaway_resample",
+      "count": 1
+    },
+    {
+      "task": "7208581e-f32e-46f7-b172-7061216e4593",
+      "stage": "remediation",
+      "event": "stage_budget_learned",
+      "count": 51
+    }
+  ],
+  "recovery_outcomes": {
+    "available": true,
+    "calls": 16024,
+    "duplicate_records": 0,
+    "outcomes": [
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "analyzer",
+        "outcome": "empty_truncated",
+        "count": 17
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 1579
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "outcome": "request_failed",
+        "count": 57
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 4981
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "outcome": "truncated",
+        "count": 1
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "outcome": "empty_truncated",
+        "count": 33
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 332
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 11
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 398
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 58
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 70
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 65
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 16
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 79
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "analyzer",
+        "outcome": "empty_truncated",
+        "count": 1
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 260
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "business_chain_audit",
+        "outcome": "request_failed",
+        "count": 6
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 772
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "confirmer",
+        "outcome": "empty_truncated",
+        "count": 6
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 173
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 26
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 47
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "analyzer",
+        "outcome": "empty_truncated",
+        "count": 161
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 2683
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "business_chain_audit",
+        "outcome": "request_failed",
+        "count": 40
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 2743
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "outcome": "empty_truncated",
+        "count": 103
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 788
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "remediation",
+        "outcome": "empty_truncated",
+        "count": 1
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 61
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 456
+      }
+    ],
+    "recovered_responses": [
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "analyzer",
+        "count": 64
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "count": 1
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "count": 8
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "remediation",
+        "count": 1
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "scanner",
+        "count": 2
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "analyzer",
+        "count": 7
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "confirmer",
+        "count": 6
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "analyzer",
+        "count": 9
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "confirmer",
+        "count": 10
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "remediation",
+        "count": 6
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "analyzer",
+        "count": 6
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "business_chain_audit",
+        "count": 7
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "count": 14
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "remediation",
+        "count": 6
+      }
+    ],
+    "unresolved_responses": [
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "analyzer",
+        "count": 17
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "count": 58
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "count": 33
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "analyzer",
+        "count": 1
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "business_chain_audit",
+        "count": 6
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "confirmer",
+        "count": 6
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "analyzer",
+        "count": 161
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "business_chain_audit",
+        "count": 40
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "count": 103
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "remediation",
+        "count": 1
+      }
+    ],
+    "unresolved_responses_basis": "recovery invocations, not unique units or final audit failures",
+    "latest_unit_outcomes": [
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 1565
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "outcome": "request_failed",
+        "count": 57
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 854
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "business_chain_audit",
+        "outcome": "truncated",
+        "count": 1
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "outcome": "empty_truncated",
+        "count": 1
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 332
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 10
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 24
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 58
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 37
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 65
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 11
+      },
+      {
+        "task": "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 6
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 255
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "business_chain_audit",
+        "outcome": "request_failed",
+        "count": 6
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 109
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 173
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 14
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 4
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "analyzer",
+        "outcome": "response_complete",
+        "count": 2649
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "business_chain_audit",
+        "outcome": "request_failed",
+        "count": 40
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "business_chain_audit",
+        "outcome": "response_complete",
+        "count": 710
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "outcome": "empty_truncated",
+        "count": 1
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "outcome": "response_complete",
+        "count": 788
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "remediation",
+        "outcome": "response_complete",
+        "count": 31
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "scanner",
+        "outcome": "response_complete",
+        "count": 35
+      }
+    ],
+    "later_recovered_units": [
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "analyzer",
+        "count": 17
+      },
+      {
+        "task": "1955f972-442e-4228-adba-d31b37da82a4",
+        "stage": "confirmer",
+        "count": 32
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "analyzer",
+        "count": 1
+      },
+      {
+        "task": "51ee2191-354d-4bc8-9d83-76cbc1c9bb47",
+        "stage": "confirmer",
+        "count": 6
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "analyzer",
+        "count": 161
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "confirmer",
+        "count": 102
+      },
+      {
+        "task": "7208581e-f32e-46f7-b172-7061216e4593",
+        "stage": "remediation",
+        "count": 1
+      }
+    ],
+    "latest_unit_basis": "last observed invocation per task/stage/unit in log order; response completeness only, not audit validity",
+    "unavailable_reason": null
+  }
+}

@@ -17,10 +17,14 @@ import (
 // read cache for other selected source/configuration files. Model paths cannot
 // expand the user's scan selection or access arbitrary host files.
 type repositoryEvidenceResolver struct {
-	index   *repositorySemanticIndex
-	root    string
-	allowed map[string]string
-	cache   sync.Map
+	selectionConfig     string
+	dependencyOnce      sync.Once
+	dependencyInventory []ai.RepositoryDependencyFact
+	index               *repositorySemanticIndex
+	root                string
+	allowed             map[string]string
+	cache               sync.Map
+	negativeLookups     sync.Map
 }
 type lookupSource struct{ code, reason string }
 
@@ -66,33 +70,100 @@ func evidenceSymbolMatches(symbol string, m *semanticMethod) bool {
 	symbol = strings.TrimSpace(symbol)
 	return symbol == m.id || symbol == m.name || symbol == m.class.name || symbol == m.class.qualified || symbol == m.class.qualified+"#"+m.name || symbol == m.class.name+"#"+m.name || symbol == m.class.name+"."+m.name || symbol == m.class.name+"::"+m.name
 }
-func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingInput, requests []ai.EvidenceRequest) ai.EvidenceLookupResult {
+func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.FindingInput, requests []ai.EvidenceRequest) ai.EvidenceLookupResult {
 	result := ai.EvidenceLookupResult{Complete: true}
-	// "Who calls/mounts X" is answered by a literal reference search, not by
-	// resolving a declaration (see repository_symbol_references.go).
-	var referenceContext []ai.RepositorySourceReference
-	var declarationRequests []ai.EvidenceRequest
-	for _, q := range requests {
+	traces := make([]lookupRequestTrace, len(requests))
+	active := -1
+	addMissing := func(missing string) {
+		result.Missing = appendUniqueString(result.Missing, missing)
+		if active >= 0 {
+			traces[active].missing = appendUniqueString(traces[active].missing, missing)
+		}
+	}
+	// Preserve original request identity even when normalization expands a list
+	// of symbols or correction moves a target to its actual declaration.
+	var referenceContext []indexedLookupReference
+	var declarationRequests, identifierRequests []indexedLookupRequest
+	for i, q := range requests {
+		active = i
+		traces[i].request = q
+		if target := r.rootedRequestPath(q.FilePath); target != "" {
+			result.Feedback = appendUniqueString(result.Feedback, "请求路径缺少上层目录或后缀："+q.FilePath+"，已按唯一匹配的扫描文件补全为 "+target+"。")
+			q.FilePath = target
+		}
+		// Exact source intervals have precedence over semantic labels. Route
+		// them through the source pager before specialized lookups can return
+		// a different binding and bypass the requested bytes. Preserve the
+		// original request in its trace for diagnostics.
+		if q.Line > 0 && q.EndLine >= q.Line && explicitIntervalKind(q.Kind) {
+			if _, selected := r.allowed[normalizeRelativePath(q.FilePath)]; selected {
+				q.Kind, q.Symbol = "source", ""
+			}
+		}
+		if isDiscoveryRequest(q.Kind) {
+			targets, gaps := r.discoverEvidenceTargets(ctx, q)
+			traces[i].inventory = targets
+			for _, gap := range gaps {
+				addMissing(gap)
+			}
+			result.Complete = false // target selection/source review remains outstanding
+			navigation, _ := json.Marshal(map[string]interface{}{"request": q, "actual_targets": targets, "gaps": gaps, "next_action": "select_actual_declaration"})
+			result.Feedback = appendUniqueString(result.Feedback, "Local inventory (navigation only, not security evidence): "+string(navigation))
+			continue
+		}
 		if symbolReferenceRequested(q) {
-			if name := r.referenceIdentifier(q); name != "" {
-				refs, feedback := r.symbolReferenceEvidence(ctx, name, q.FilePath)
-				referenceContext = append(referenceContext, refs...)
+			q = r.anchorMapperCaller(f, q)
+			if ref, fb, ok := r.frameworkExternalContract(q); ok {
+				referenceContext = append(referenceContext, indexedLookupReference{ref, i})
+				result.Feedback = appendUniqueString(result.Feedback, fb)
+				continue
+			}
+			if refs, feedback, issue, handled := r.semanticCallerEvidenceWithFinding(ctx, f, q); handled {
+				if issue != "" {
+					addMissing(issue + ":" + q.Symbol + ":" + q.FilePath)
+					result.Complete = false
+				}
+				for _, ref := range refs {
+					referenceContext = append(referenceContext, indexedLookupReference{ref, i})
+				}
 				result.Feedback = appendUniqueString(result.Feedback, feedback)
 				continue
 			}
+			if name := r.referenceIdentifier(q); name != "" {
+				refs, feedback, issue := r.symbolReferenceEvidence(ctx, name, q.FilePath)
+				if issue != "" {
+					addMissing(issue + ":" + name + ":" + q.FilePath)
+					result.Complete = false
+				}
+				for _, ref := range refs {
+					referenceContext = append(referenceContext, indexedLookupReference{ref, i})
+				}
+				result.Feedback = appendUniqueString(result.Feedback, feedback)
+				continue
+			}
+			if q.Kind == "callers" {
+				// callers is supported even when its target cannot be resolved.
+				// Do not fall through to the declaration-kind allowlist and
+				// misreport a missing declaration as an unsupported protocol.
+				addMissing("local_lookup_unresolved:callers:" + q.Symbol + ":" + q.FilePath)
+				result.Complete = false
+				result.Feedback = appendUniqueString(result.Feedback, "调用方查询未定位到所请求标识符："+q.Symbol+"；请提供扫描内的声明路径和类/方法名，或用文件/目录范围限定调用点。未定位不代表不存在动态调用。")
+				continue
+			}
 		}
-		declarationRequests = append(declarationRequests, q)
+		identifierRequests = append(identifierRequests, indexedLookupRequest{q, i})
+		normalized, missing, feedback := r.normalizeEvidenceRequestSymbols([]ai.EvidenceRequest{q})
+		for _, m := range missing {
+			addMissing(m)
+			result.Complete = false
+		}
+		result.Feedback = append(result.Feedback, feedback...)
+		for _, request := range normalized {
+			declarationRequests = append(declarationRequests, indexedLookupRequest{request, i})
+		}
 	}
-	identifierRequests := append([]ai.EvidenceRequest(nil), declarationRequests...)
-	requests, symbolMissing, symbolFeedback := r.normalizeEvidenceRequestSymbols(declarationRequests)
-	result.Missing, result.Feedback = append(result.Missing, symbolMissing...), append(result.Feedback, symbolFeedback...)
-	if len(symbolMissing) > 0 {
-		result.Complete = false
-	}
-	// Specific evidence must not be starved by a broad request that fills the
-	// shared window with unrelated routes or migrations first.
-	requests = append([]ai.EvidenceRequest(nil), requests...)
-	sort.SliceStable(requests, func(i, j int) bool {
+	// Specific evidence must not be starved by broad inventory requests.
+	sort.SliceStable(declarationRequests, func(i, j int) bool {
 		priority := func(q ai.EvidenceRequest) int {
 			if q.Kind == "quota_usage_point" {
 				return 0
@@ -102,13 +173,26 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			return 2
 		}
-		return priority(requests[i]) < priority(requests[j])
+		return priority(declarationRequests[i].request) < priority(declarationRequests[j].request)
 	})
 	seen := map[string]bool{}
 	delivered := map[string]bool{}
 	if f.EvidenceRecovery != nil {
 		for _, key := range f.EvidenceRecovery.Seen {
 			delivered[key] = true
+		}
+	}
+	deferReference := func(ref ai.RepositorySourceReference) {
+		result.Complete = false
+		addMissing("lookup_reference_window")
+		if ref.Line > 0 && ref.EndLine >= ref.Line {
+			q := ai.EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Line: ref.Line, EndLine: ref.EndLine}
+			for _, existing := range result.Continuations {
+				if existing == q {
+					return
+				}
+			}
+			result.Continuations = append(result.Continuations, q)
 		}
 	}
 	addRaw := func(ref ai.RepositorySourceReference) {
@@ -120,31 +204,42 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 		if delivered[key] {
 			if len(result.RequestedReferences) < 24 {
 				result.RequestedReferences = append(result.RequestedReferences, ref)
+			} else {
+				deferReference(ref)
 			}
 			return
 		}
 		if len(result.References) >= 24 {
-			result.Complete = false
-			result.Missing = appendUniqueString(result.Missing, "lookup_reference_window")
+			deferReference(ref)
 			return
 		}
 		result.References = append(result.References, ref)
 		if ref.Truncated {
 			result.Complete = false
-			result.Missing = appendUniqueString(result.Missing, "lookup_excerpt_partial")
+			addMissing("lookup_excerpt_partial")
 		}
 	}
 	addEvidence := func(ref ai.RepositorySourceReference) {
+		for _, gap := range r.index.thinkPHPReferenceGaps(ref) {
+			result.Complete = false
+			addMissing(gap)
+		}
+		if active >= 0 {
+			traces[active].targets = append(traces[active].targets, ref)
+		}
 		if ref.Truncated || len(ref.Code) > 12000 || ref.EndLine-ref.Line >= 240 {
 			if _, allowed := r.allowed[normalizeRelativePath(ref.FilePath)]; allowed {
-				pages, complete := r.evidencePages(ref, delivered, seen)
+				pendingBefore := len(result.Continuations)
+				pages, complete := r.evidencePages(ref, delivered, seen, deferReference)
 				for _, page := range pages {
 					addRaw(page)
 				}
 				if !complete {
 					result.Complete = false
-					result.Missing = appendUniqueString(result.Missing, "lookup_source_continuation:"+ref.FilePath)
-					result.Continuations = append(result.Continuations, ai.EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Line: ref.Line, EndLine: ref.EndLine})
+					addMissing("lookup_source_continuation:" + ref.FilePath)
+					if len(result.Continuations) == pendingBefore {
+						result.Continuations = append(result.Continuations, ai.EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Line: ref.Line, EndLine: ref.EndLine})
+					}
 				}
 				return
 			}
@@ -154,15 +249,17 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 	// Reserve the shared window for all explicitly requested declarations before
 	// adding their caller context. One high fan-out factory cannot starve a later
 	// exact request in the same evidence batch.
-	var callerContext []ai.RepositorySourceReference
+	var callerContext []indexedLookupReference
 	add := func(ref ai.RepositorySourceReference) {
 		if ref.Kind == "javascript_caller_source" {
-			callerContext = append(callerContext, ref)
+			callerContext = append(callerContext, indexedLookupReference{ref, active})
 			return
 		}
 		addEvidence(ref)
 	}
-	for _, request := range requests {
+	for _, item := range declarationRequests {
+		active = item.origin
+		request := item.request
 		requestedSymbol := strings.TrimSpace(request.Symbol)
 		if corrected, ok := r.correctSelectedComponentRequest(request); ok {
 			result.Feedback = appendUniqueString(result.Feedback, "已定位同一前端源码目录内唯一同名组件："+corrected.FilePath+"；这只定位源码，不证明组件调用或属性来源。")
@@ -197,6 +294,14 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				request.Symbol = ""
 			}
 		}
+		if corrected, ok := r.laravelBootstrapRequest(request); ok {
+			result.Feedback = appendUniqueString(result.Feedback, "所猜 Kernel.php 不在上传源码；当前应用的实际 Laravel 中间件注册入口为 "+corrected.FilePath+"，已按通用配置查询读取该入口。仅定位配置原文，仍须核验具体路由、启用条件及中间件实现；不代表存在同名 Kernel 类或防护有效。")
+			request = corrected
+		}
+		if corrected, ok := r.expressModuleConfigRequest(request); ok {
+			result.Feedback = appendUniqueString(result.Feedback, "请求标签对应实际导出的 Express 路由模块文件，已读取模块注册源码；导出路由不证明鉴权或挂载生效，还需核验应用入口、调用参数和具体中间件。")
+			request = corrected
+		}
 		if corrected := r.qualifiedDeclarationRequest(request); corrected.FilePath != request.FilePath || corrected.Symbol != request.Symbol {
 			result.Feedback = appendUniqueString(result.Feedback, "已按真实声明/继承关系定位："+corrected.FilePath+" "+corrected.Symbol)
 			request = corrected
@@ -213,17 +318,32 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 		request = r.canonicalEvidenceRequest(request)
 		if ctx.Err() != nil {
 			result.Complete = false
-			result.Missing = appendUniqueString(result.Missing, "lookup_cancelled")
+			addMissing("lookup_cancelled")
 			break
 		}
 		switch request.Kind {
-		case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "laravel_route", "quota_usage_point":
+		case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "laravel_route", "thinkphp_route", "quota_usage_point":
 		default:
 			result.Complete = false
-			result.Missing = appendUniqueString(result.Missing, "unsupported_request:"+request.Kind)
+			addMissing("unsupported_request:" + request.Kind)
 			continue
 		}
 		found := false
+		if ref, fb, ok := r.frameworkExternalContract(request); ok {
+			add(ref)
+			result.Feedback = appendUniqueString(result.Feedback, fb)
+			continue
+		}
+		if refs, missing, handled := r.thinkPHPORMEvidence(ctx, f, request); handled {
+			for _, ref := range refs {
+				add(ref)
+			}
+			for _, gap := range missing {
+				result.Complete = false
+				addMissing(gap)
+			}
+			continue
+		}
 		if refs := r.directoryJavaScriptEvidence(ctx, f, request); len(refs) > 0 {
 			symbolResolved := request.Symbol == "" || request.Kind == "model_scope" && (request.Symbol == "Model" || request.Symbol == "model")
 			for _, ref := range refs {
@@ -232,7 +352,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			if !symbolResolved {
 				result.Complete = false
-				result.Missing = appendUniqueString(result.Missing, "local_lookup_unresolved:"+request.Kind+":"+request.Symbol+":"+request.FilePath)
+				addMissing("local_lookup_unresolved:" + request.Kind + ":" + request.Symbol + ":" + request.FilePath)
 				result.Feedback = appendUniqueString(result.Feedback, "所请求符号未在目录源码中定位；已提供实际模块供重新选择目标，注释或示例文本不能作为声明。")
 			}
 			result.Feedback = appendUniqueString(result.Feedback, "已按请求目录检索真实 JavaScript 声明和注册源码；请核对挂载顺序和调用关系，不能据此假定防护生效。")
@@ -244,7 +364,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			if len(refs) == 0 {
 				result.Complete = false
-				result.Missing = appendUniqueString(result.Missing, "local_lookup_unresolved:"+request.Kind+":"+request.Symbol+":"+request.FilePath)
+				addMissing("local_lookup_unresolved:" + request.Kind + ":" + request.Symbol + ":" + request.FilePath)
 			} else {
 				result.Feedback = appendUniqueString(result.Feedback, "已在所请求目录内定位真实声明/配置工厂；请核对调用与启用范围，声明本身不证明防护有效。")
 			}
@@ -346,7 +466,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 						found = true
 						if len(result.References) >= 24 {
 							result.Complete = false
-							result.Missing = appendUniqueString(result.Missing, "lookup_reference_window")
+							addMissing("lookup_reference_window")
 							break
 						}
 						continue
@@ -362,7 +482,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			if !found {
 				result.Complete = false
-				result.Missing = appendUniqueString(result.Missing, "local_lookup_unresolved:"+request.Kind+":"+request.Symbol+":"+path)
+				addMissing("local_lookup_unresolved:" + request.Kind + ":" + request.Symbol + ":" + path)
 			}
 			continue
 		}
@@ -379,10 +499,27 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 					path = resolvedPath
 				}
 			}
+			if isLockFile(path) {
+				if treeJSON, _, ok := r.lockFileDependencyTree(path, request.Symbol); ok {
+					add(ai.RepositorySourceReference{
+						Kind:          "dependency_lock_facts",
+						FilePath:      path,
+						Symbol:        request.Symbol,
+						Line:          1,
+						EndLine:       1,
+						Code:          treeJSON,
+						Applicability: "依赖检索防火墙提取的结构化依赖 JSON 树（用于依赖版本比对与安全性验证；严禁逐页翻页拉取原始锁文件）",
+					})
+					result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("依赖锁文件 %s 已由检索防火墙提取为结构化 JSON 树；已直接提供准确版本信息，严禁逐页拉取原始锁文件。", path))
+					found = true
+					continue
+				}
+			}
 			if _, ok := r.allowed[path]; !ok {
 				result.Complete = false
-				result.Missing = appendUniqueString(result.Missing, "outside_scan_selection:"+path)
-				switch r.uploadedPathState(path) {
+				addMissing("outside_scan_selection:" + path)
+				uploadState := r.uploadedPathState(path)
+				switch uploadState {
 				case "absent":
 					result.Feedback = appendUniqueString(result.Feedback, "上传的源码中不存在该文件（已检查上传目录，并非被扫描范围排除）："+path+"。请改用已提供源码中的真实声明或下面列出的真实文件；若所需模块确实不在仓库中，请据此说明，不要继续请求或猜测该路径。文件缺失本身不证明安全或漏洞。")
 				case "excluded":
@@ -390,13 +527,16 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				default:
 					result.Feedback = appendUniqueString(result.Feedback, "所请求路径未在扫描清单中找到（可能不存在或被排除，不能据此判断安全）："+path+"。请使用真实声明或模块配置补证，不要继续猜测文件名。")
 				}
-				if r.sourceTreeAbsent(path) {
-					// Rerunning cannot retrieve source the upload does not contain.
-					result.Missing = appendUniqueString(result.Missing, "source_not_in_scan:"+path)
-					if ext := strings.ToLower(filepath.Ext(path)); ext != "" {
-						result.Feedback = appendUniqueString(result.Feedback, "所请求文件所在模块在本次扫描源码中没有任何同类型（"+ext+"）源码，上传内容不包含这部分代码："+path+"。请把依赖它的事实保留为未知并说明缺少的源码，不要继续请求或猜测文件名。")
-					} else {
-						result.Feedback = appendUniqueString(result.Feedback, "所请求目录下没有任何扫描源码，上传内容不包含这部分代码："+path+"。请把依赖它的事实保留为未知并说明缺少的源码，不要继续请求或猜测路径。")
+				if uploadState == "excluded" || r.sourceTreeAbsent(path) {
+					// Selection absence is not proof of upload absence. In
+					// particular, uploaded renderable resources may be excluded.
+					addMissing("source_not_in_scan:" + path)
+					if uploadState != "excluded" {
+						detail := "所请求目录下没有任何扫描源码"
+						if ext := strings.ToLower(filepath.Ext(path)); ext != "" {
+							detail = "所请求模块在扫描选择集中没有同类型（" + ext + "）源码"
+						}
+						result.Feedback = appendUniqueString(result.Feedback, detail+"："+path+"。此结论仅针对扫描选择集，不代表整个上传包缺少该类源码；请依据上传清单与排除原因核对输入。依赖它的事实保留为未知，不要重复猜测路径。")
 					}
 				}
 				if nearby := r.nearestSelectedPaths(path, request.Symbol, 8); len(nearby) > 0 {
@@ -441,14 +581,14 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				source := r.source(path)
 				if source.reason != "" {
 					result.Complete = false
-					result.Missing = appendUniqueString(result.Missing, path+":"+source.reason)
+					addMissing(source.reason + ":" + path)
 					continue
 				}
 				lines := strings.Split(source.code, "\n")
 				focus := max(1, request.Line)
 				if focus > len(lines) {
 					result.Complete = false
-					result.Missing = appendUniqueString(result.Missing, "line_out_of_range:"+path)
+					addMissing("line_out_of_range:" + path)
 					result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("%s 的实际行号范围为 1-%d；请求起始行不存在，请按实际源码重新定位，不能据此认定安全。", path, len(lines)))
 					continue
 				}
@@ -456,7 +596,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				if request.EndLine > 0 {
 					if request.Line < 1 || request.EndLine < request.Line {
 						result.Complete = false
-						result.Missing = appendUniqueString(result.Missing, "line_out_of_range:"+path)
+						addMissing("line_out_of_range:" + path)
 						result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("%s 的实际行号范围为 1-%d；请求区间 %d-%d 无效，请使用实际行号或 line=0 请求完整源码。", path, len(lines), request.Line, request.EndLine))
 						continue
 					}
@@ -469,7 +609,53 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 						result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("%s 的实际行号范围为 1-%d；请求区间 %d-%d 已按真实文件结尾收窄为 %d-%d，仅提供存在的原始源码行。", path, len(lines), request.Line, request.EndLine, request.Line, end))
 					}
 				} else if request.Line == 0 {
-					start, end = 0, len(lines) // only an explicit whole-source request
+					anchorLine := 0
+					if len(lines) > 500 {
+						if f.FilePath != "" && callerPathMatches(path, f.FilePath) && f.LineNumber > 0 && f.LineNumber <= len(lines) {
+							anchorLine = f.LineNumber
+						}
+						if anchorLine == 0 && f.ClassName != "" {
+							for i, l := range lines {
+								if strings.Contains(l, f.ClassName) {
+									anchorLine = i + 1
+									break
+								}
+							}
+						}
+						if anchorLine == 0 && requestedSymbol != "" {
+							for i, l := range lines {
+								if strings.Contains(l, requestedSymbol) {
+									anchorLine = i + 1
+									break
+								}
+							}
+						}
+						if anchorLine == 0 && (strings.Contains(path, "routes/") || strings.HasSuffix(path, "routes.php")) {
+							base := filepath.Base(f.FilePath)
+							if strings.HasSuffix(base, "Controller.php") || strings.HasSuffix(base, "Controller.java") {
+								ctrlName := strings.TrimSuffix(strings.TrimSuffix(base, ".php"), ".java")
+								for i, l := range lines {
+									if strings.Contains(l, ctrlName) {
+										anchorLine = i + 1
+										break
+									}
+								}
+							}
+						}
+					}
+					if anchorLine > 0 {
+						if m := r.index.methodAt(path, anchorLine); m != nil {
+							start, end = max(0, m.line-1), min(len(lines), m.endLine)
+							focus = anchorLine
+							result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("%s 为大型源码文件（共 %d 行）；已自动聚焦于目标方法（第 %d-%d 行），避免漫无边际逐页翻页。", path, len(lines), start+1, end))
+						} else {
+							start, end = max(0, anchorLine-60), min(len(lines), anchorLine+100)
+							focus = anchorLine
+							result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("%s 为大型源码文件（共 %d 行）；已自动聚焦于相关调用点区间（第 %d-%d 行）。", path, len(lines), start+1, end))
+						}
+					} else {
+						start, end = 0, len(lines)
+					}
 				}
 				add(ai.RepositorySourceReference{Kind: "requested_source", FilePath: path, Line: start + 1, EndLine: end, FocusLine: focus, Code: strings.Join(lines[start:end], "\n"), Truncated: start > 0 || end < len(lines), Applicability: "source excerpt, not a claim about omitted branches"})
 				found = true
@@ -486,8 +672,10 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			// First reserve room for the exact requested source, then bridge
 			// page props to their real server producer and typed callees.
-			for _, ref := range r.inertiaPageEvidence(ctx, path) {
-				add(ref)
+			if request.EndLine == 0 {
+				for _, ref := range r.inertiaPageEvidence(ctx, path) {
+					add(ref)
+				}
 			}
 			continue // a source interval is not a request to crawl its imports
 		}
@@ -503,6 +691,9 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			for _, b := range r.index.bindings {
 				matches := b.symbol == request.Symbol || strings.HasSuffix(b.symbol, "#"+request.Symbol)
+				if strings.HasPrefix(b.kind, "mybatis_") {
+					matches = matches || mapperEvidenceSymbolMatches(request.Symbol, b.symbol)
+				}
 				boundToRequestedFile := false
 				for _, target := range b.targets {
 					if m := r.index.methods[target]; m != nil && evidenceSymbolMatches(request.Symbol, m) {
@@ -511,9 +702,10 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 					}
 				}
 				mapperBinding := (request.Kind == "mapper_query" || request.Kind == "persistence_mapping") && strings.HasPrefix(b.kind, "mybatis_")
+				routeBinding := request.Kind == "thinkphp_route" && strings.HasPrefix(b.kind, "thinkphp_")
 				// Statement IDs such as selectByPrimaryKey repeat in every mapper.
 				// Cross-file XML lookup requires an exact namespace->Java binding.
-				if (path == "" || b.path == path || mapperBinding && boundToRequestedFile) && matches {
+				if (path == "" || b.path == path || (mapperBinding || routeBinding) && boundToRequestedFile) && matches {
 					add(ai.RepositorySourceReference{Kind: b.kind, Symbol: b.symbol, FilePath: b.path, Line: b.line, EndLine: b.endLine, Code: b.code, Applicability: b.applicability})
 					found = true
 				}
@@ -537,6 +729,11 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			// Framework/config evidence can sit outside the candidate's 3-hop slice.
 			for _, b := range r.index.bindings {
+				// ThinkPHP bindings are app/controller-specific. The candidate
+				// slice above supplies relevant ones; never sweep sibling apps.
+				if strings.HasPrefix(b.kind, "thinkphp_") {
+					continue
+				}
 				// Per-method annotations on OTHER controllers are not global
 				// protection. They used to consume the entire lookup window.
 				if (request.Kind == "global_auth_config" || request.Kind == "tenant_plugin") && (b.kind == "method_authorization" || b.kind == "class_authorization" || b.kind == "controller_middleware_setup") {
@@ -558,6 +755,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				}
 			}
 			if request.Kind == "global_auth_config" {
+				thinkPHPPaths := r.thinkPHPConfigurationPaths(f)
 				paths := make([]string, 0, len(r.allowed))
 				for p := range r.allowed {
 					paths = append(paths, p)
@@ -567,7 +765,7 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 					lower := strings.ToLower(p)
 					relevant := strings.Contains(lower, "migration") || strings.Contains(lower, "schema")
 					if request.Kind == "global_auth_config" {
-						relevant = strings.Contains(lower, "kernel.php") || strings.HasSuffix(lower, "bootstrap/app.php") || strings.Contains(lower, "securityconfig") || strings.HasSuffix(lower, "security.yaml")
+						relevant = thinkPHPPaths[p] || strings.Contains(lower, "kernel.php") || strings.HasSuffix(lower, "bootstrap/app.php") || strings.Contains(lower, "securityconfig") || strings.HasSuffix(lower, "security.yaml")
 					}
 					if !relevant {
 						continue
@@ -575,13 +773,23 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 					source := r.source(p)
 					if source.reason != "" {
 						result.Complete = false
-						result.Missing = appendUniqueString(result.Missing, p+":"+source.reason)
+						addMissing(source.reason + ":" + p)
 						continue
 					}
 					lines := strings.Split(source.code, "\n")
 					end := min(len(lines), 160)
 					add(ai.RepositorySourceReference{Kind: "requested_configuration", FilePath: p, Line: 1, EndLine: end, Code: strings.Join(lines[:end], "\n"), Truncated: end < len(lines), Applicability: "available configuration only; match subject/object and deployment activation"})
 					found = true
+					if thinkPHPPaths[p] {
+						refs, missing := r.thinkPHPConfiguredMiddleware(p)
+						for _, ref := range refs {
+							add(ref)
+						}
+						for _, gap := range missing {
+							result.Complete = false
+							addMissing(gap)
+						}
+					}
 					if len(result.References) >= 24 {
 						result.Complete = false
 						break
@@ -592,6 +800,12 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 		for _, ref := range r.javascriptEvidence(ctx, f, request) {
 			add(ref)
 			found = true
+		}
+		if !found {
+			for _, ref := range r.memberDeclarationEvidence(request) {
+				add(ref)
+				found = true
+			}
 		}
 		if !found {
 			for _, ref := range r.unindexedDeclarationSource(request) {
@@ -612,6 +826,12 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			}
 			if request.Symbol != "" {
 				result.Feedback = appendUniqueString(result.Feedback, "未解析到请求的精确声明/配置项："+request.Symbol+"。请依据实际源码标识符继续检索；名称未命中不能证明防护存在或不存在。")
+				if refs, note := r.unresolvedDeclarationInventory(request); note != "" {
+					for _, ref := range refs {
+						add(ref)
+					}
+					result.Feedback = appendUniqueString(result.Feedback, note)
+				}
 				if path != "" {
 					if _, ok := r.allowed[path]; ok {
 						s := r.source(path)
@@ -636,21 +856,25 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 				}
 			}
 			result.Complete = false
-			result.Missing = appendUniqueString(result.Missing, fmt.Sprintf("local_lookup_unresolved:%s:%s:%s", request.Kind, request.Symbol, path))
+			addMissing(fmt.Sprintf("local_lookup_unresolved:%s:%s:%s", request.Kind, request.Symbol, path))
 		}
 	}
-	for _, ref := range callerContext {
-		addEvidence(ref)
+	for _, item := range callerContext {
+		active = item.origin
+		addEvidence(item.ref)
 	}
-	for _, ref := range referenceContext {
-		addEvidence(ref)
+	for _, item := range referenceContext {
+		active = item.origin
+		addEvidence(item.ref)
 	}
 	if len(result.References) == 0 {
 		// Nothing new: the requested declarations were already delivered. A
 		// model that keeps asking for a declared name is usually looking for
 		// where it is used; say where, or that nothing else uses it.
 		searched := map[string]bool{}
-		for _, q := range identifierRequests {
+		for _, item := range identifierRequests {
+			active = item.origin
+			q := item.request
 			name := strings.TrimSuffix(strings.TrimSpace(q.Symbol), "()")
 			if !evidenceIdentifierSymbol(name) || len(name) < 3 || searched[name] || ctx.Err() != nil {
 				continue
@@ -659,7 +883,14 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			if _, declared := r.symbolDeclaration(name, normalizeRelativePath(q.FilePath)); !declared {
 				continue
 			}
-			refs, feedback := r.symbolReferenceEvidence(ctx, name, q.FilePath)
+			// Re-requesting one supplied update/read handler is not an implicit
+			// request for every unrelated declaration with that name. Preserve
+			// the helpful caller fallback only for a unique declaration.
+			if !r.uniqueReferenceDeclaration(name, normalizeRelativePath(q.FilePath)) {
+				result.Feedback = appendUniqueString(result.Feedback, "同名标识符 "+name+" 在多个文件中声明，不能将其全部视为所请求声明的调用方。如需调用源码，请请求 callers 并核对真实导入或接收者绑定。")
+				continue
+			}
+			refs, feedback, _ := r.symbolReferenceEvidence(ctx, name, q.FilePath)
 			if refs == nil && strings.Contains(feedback, "过于通用") {
 				continue
 			}
@@ -669,7 +900,25 @@ func (r *repositoryEvidenceResolver) resolve(ctx context.Context, f ai.FindingIn
 			result.Feedback = appendUniqueString(result.Feedback, feedback)
 		}
 	}
+	if ctx.Err() != nil {
+		result.Complete = false
+		addMissing("lookup_cancelled")
+	}
+	for i := range traces {
+		if ctx.Err() != nil {
+			traces[i].missing = appendUniqueString(traces[i].missing, "lookup_cancelled")
+		}
+		result.RequestStatuses = append(result.RequestStatuses, traces[i].status(result))
+	}
 	return result
+}
+
+func explicitIntervalKind(kind string) bool {
+	switch kind {
+	case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "quota_usage_point":
+		return true
+	}
+	return false
 }
 
 var evidenceIdentifierPattern = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|#|::|\\)[A-Za-z_$][A-Za-z0-9_$]*)*$`)
@@ -689,9 +938,11 @@ func evidenceKindMatches(kind, refKind string) bool {
 	case "policy":
 		return refKind == "available_policy" || strings.Contains(refKind, "policy_registration") || strings.HasPrefix(refKind, "gate_")
 	case "global_auth_config", "tenant_plugin":
-		return strings.Contains(refKind, "authorization") || strings.Contains(refKind, "middleware") || strings.Contains(refKind, "security_configuration") || refKind == "java_global_control_configuration" || refKind == "laravel_route" || refKind == "laravel_route_group"
+		return strings.Contains(refKind, "authorization") || strings.Contains(refKind, "middleware") || strings.Contains(refKind, "security_configuration") || refKind == "java_global_control_configuration" || refKind == "laravel_route" || refKind == "laravel_route_group" || refKind == "thinkphp_route" || refKind == "thinkphp_route_group"
 	case "laravel_route":
 		return refKind == "laravel_route" || refKind == "laravel_route_group"
+	case "thinkphp_route":
+		return strings.HasPrefix(refKind, "thinkphp_route") || refKind == "thinkphp_middleware"
 	case "model_scope":
 		return refKind == "model_scope"
 	case "binding_allowlist":

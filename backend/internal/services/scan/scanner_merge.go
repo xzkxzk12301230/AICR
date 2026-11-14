@@ -132,12 +132,14 @@ func mergeScanFindingsObserved(findings []models.Finding, db *gorm.DB, task *mod
 		finding.Status = mergedFindingStatus(group.statuses, group.count)
 		finding.Status = statusWithVerification(finding.Status, finding.VerificationStatus)
 		displayCount := findingMergeDisplayCount(group)
+		finding.Title = cleanScanMergeTitle(finding.Title, group.label)
 		if displayCount > 1 {
-			finding.Title = fmt.Sprintf("%s（归并 %d 处）", group.label, displayCount)
+			metadata := findingMetadataObject(finding.FindingMetadata)
+			metadata["merged_count"] = displayCount
+			finding.FindingMetadata = marshalFindingObject(metadata)
 			finding.Description = prependMergeSummary(finding.Description, group)
 			finding.DataFlow = appendTextBlock(finding.DataFlow, mergeEvidenceBlock(group))
 		} else {
-			finding.Title = cleanScanMergeTitle(finding.Title, group.label)
 			finding.Description = cleanSingleScanMergeText(finding.Description)
 			finding.DataFlow = cleanSingleScanMergeText(finding.DataFlow)
 		}
@@ -170,12 +172,31 @@ func mergeScanFindingsObserved(findings []models.Finding, db *gorm.DB, task *mod
 	return merged
 }
 
+func scannerPriorityRank(scanner string) int {
+	switch strings.ToLower(strings.TrimSpace(scanner)) {
+	case "semgrep", "gosec", "bandit", "trivy", "gitleaks", "trufflehog", "joern", "osv-scanner", "npm-audit", "pip-audit", "safety", "govulncheck":
+		return 10
+	case "rule", "regex":
+		return 20
+	case "verified_merged":
+		return 25
+	case "ai_agent", "logic_semantic", "business_chain":
+		return 30
+	case "ai_llm", "candidate":
+		return 40
+	default:
+		return 50
+	}
+}
+
 func stableFindingOrderKey(finding models.Finding) string {
+	taxKey, _ := findingTaxonomy(finding)
 	return strings.Join([]string{
-		strings.ToLower(strings.TrimSpace(finding.Title)),
 		normalizeRelativePath(finding.FilePath),
 		fmt.Sprintf("%010d", max(0, finding.LineNumber)),
 		fmt.Sprintf("%010d", max(0, finding.EndLine)),
+		taxKey,
+		fmt.Sprintf("%02d", scannerPriorityRank(finding.Scanner)),
 		strings.ToLower(strings.TrimSpace(finding.Scanner)),
 		strings.ToLower(strings.TrimSpace(ToolRuleIDFromEvidence(finding.EvidenceJSON))),
 		strings.ToLower(strings.TrimSpace(finding.Category)),
@@ -189,6 +210,7 @@ func stableFindingOrderKey(finding models.Finding) string {
 		strings.ToLower(strings.TrimSpace(finding.VerificationStatus)),
 		strings.ToLower(strings.TrimSpace(finding.VerificationReason)),
 		strings.TrimSpace(finding.ChainNodes),
+		strings.ToLower(strings.TrimSpace(finding.Title)),
 	}, "\x00")
 }
 
@@ -476,6 +498,26 @@ func statusWithVerification(status, verificationStatus string) string {
 }
 
 func findingTaxonomy(finding models.Finding) (string, string) {
+	if findingHasExactCWE(finding, "862", "863", "284") {
+		evidenceText := strings.ToLower(strings.Join([]string{
+			finding.Title,
+			finding.Category,
+			finding.Dimension,
+			finding.VulnerabilityType,
+			finding.Description,
+			finding.DataFlow,
+			finding.EvidenceJSON,
+			finding.CodeSnippet,
+			finding.FunctionCode,
+			finding.POC,
+			finding.Suggestion,
+		}, " "))
+		for _, kw := range []string{"object_ownership", "idor", "bola", "对象级", "水平越权", "越权访问"} {
+			if strings.Contains(evidenceText, kw) {
+				return "class:object_authorization", "对象级授权缺失（IDOR/BOLA）"
+			}
+		}
+	}
 	// A structured CWE is stronger evidence than model-generated prose. The
 	// previous mixed switch evaluated title text first, so CWE-1004 accompanied
 	// by an XSS narrative became class:xss and CWE-798 accompanied by an access
@@ -487,8 +529,11 @@ func findingTaxonomy(finding models.Finding) (string, string) {
 	text := strings.ToLower(strings.Join([]string{
 		finding.Title,
 		finding.Category,
+		finding.Dimension,
+		finding.VulnerabilityType,
 		finding.Description,
 		finding.DataFlow,
+		finding.EvidenceJSON,
 		finding.CWE,
 	}, " "))
 
@@ -525,7 +570,7 @@ func findingTaxonomy(finding models.Finding) (string, string) {
 		return "class:path_traversal", "路径穿越"
 	case findingHasExactCWE(finding, "601") || strings.Contains(text, "open redirect") || strings.Contains(text, "开放重定向"):
 		return "class:open_redirect", "开放重定向"
-	case strings.Contains(text, "idor") || strings.Contains(text, "bola") || strings.Contains(text, "对象级授权"):
+	case strings.Contains(text, "idor") || strings.Contains(text, "bola") || strings.Contains(text, "对象级授权") || strings.Contains(text, "object_ownership") || strings.Contains(text, "对象级") || strings.Contains(text, "水平越权") || strings.Contains(text, "越权访问"):
 		return "class:object_authorization", "对象级授权缺失（IDOR/BOLA）"
 	case strings.Contains(text, "角色或权限字段越权修改") || strings.Contains(text, "role escalation") || strings.Contains(text, "permission modification"):
 		return "class:role_escalation", "角色或权限字段越权修改"

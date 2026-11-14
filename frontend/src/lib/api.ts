@@ -35,6 +35,239 @@ const api = axios.create({
   timeout: 30000,
 })
 
+let refreshAccessTokenPromise: Promise<string | null> | null = null
+
+export async function refreshAccessTokenSingleFlight(): Promise<string | null> {
+  if (refreshAccessTokenPromise) {
+    return refreshAccessTokenPromise
+  }
+
+  const refreshToken = useAuthStore.getState().refreshToken
+  if (!refreshToken) {
+    return null
+  }
+
+  refreshAccessTokenPromise = (async () => {
+    try {
+      const refreshResponse = await axios.post('/api/v1/auth/refresh', { refresh_token: refreshToken })
+      const nextAccessToken = refreshResponse.data?.access_token
+      const nextRefreshToken = refreshResponse.data?.refresh_token
+      const nextUser = refreshResponse.data?.user
+      if (!nextAccessToken) {
+        return null
+      }
+      useAuthStore.getState().updateTokens(nextAccessToken, nextRefreshToken)
+      if (nextUser) useAuthStore.getState().updateUser(nextUser)
+      return nextAccessToken
+    } catch (err: any) {
+      const status = err?.response?.status
+      if (status === 401 || status === 403) {
+        useAuthStore.getState().logout()
+      }
+      return null
+    } finally {
+      refreshAccessTokenPromise = null
+    }
+  })()
+
+  return refreshAccessTokenPromise
+}
+
+export interface ConsumeSSEStreamOptions {
+  url: string | (() => string)
+  onEvent: (event: any, eventName: string) => void
+  signal: AbortSignal
+  getToken?: () => string | null
+  refreshToken?: () => Promise<string | null>
+  maxAuthRetries?: number
+  maxTransientRetries?: number
+  retryDelayMs?: number
+}
+
+function waitForStreamRetry(delayMs: number, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false)
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(!signal.aborted)
+    }, delayMs)
+    const onAbort = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      resolve(false)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export async function consumeSSEStream({
+  url,
+  onEvent,
+  signal,
+  getToken = () => useAuthStore.getState().token,
+  refreshToken = refreshAccessTokenSingleFlight,
+  maxAuthRetries = 1,
+  maxTransientRetries = 5,
+  retryDelayMs = 1500,
+}: ConsumeSSEStreamOptions): Promise<void> {
+  let token = getToken()
+  if (!token) {
+    token = await refreshToken()
+    if (!token || signal.aborted) return
+  }
+
+  let authRetries = 0
+  let transientRetries = 0
+
+  while (!signal.aborted) {
+    const targetUrl = typeof url === 'function' ? url() : url
+    let response: Response
+    try {
+      response = await fetch(targetUrl, {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
+        signal,
+      })
+    } catch (error) {
+      if (signal.aborted) return
+      transientRetries += 1
+      if (transientRetries > maxTransientRetries) throw error
+      const delay = Math.min(10000, retryDelayMs * transientRetries)
+      if (!(await waitForStreamRetry(delay, signal))) return
+      token = getToken() || token
+      continue
+    }
+
+    if (signal.aborted) return
+
+    if (response.status === 401) {
+      if (authRetries >= maxAuthRetries) {
+        throw new Error(`stream failed: ${response.status}`)
+      }
+      authRetries += 1
+      const nextToken = await refreshToken()
+      if (signal.aborted) return
+      if (!nextToken) {
+        throw new Error(`stream failed: ${response.status}`)
+      }
+      token = nextToken
+      continue
+    }
+
+    if (!response.ok || !response.body) {
+      if (response.status >= 500 || response.status === 429 || !response.body) {
+        transientRetries += 1
+        if (transientRetries > maxTransientRetries) {
+          throw new Error(`stream failed: ${response.status}`)
+        }
+        const delay = Math.min(10000, retryDelayMs * transientRetries)
+        if (!(await waitForStreamRetry(delay, signal))) return
+        token = getToken() || token
+        continue
+      }
+      throw new Error(`stream failed: ${response.status}`)
+    }
+
+    authRetries = 0
+    const connectedAt = Date.now()
+    let streamDone = false
+    let serverRotated = false
+
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+
+    const processFrame = (frame: string) => {
+      const lines = frame.split(/\r?\n/)
+      let eventName = ''
+      const dataLines: string[] = []
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim().toLowerCase()
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim())
+        }
+      }
+      if (!dataLines.length) return
+      const rawData = dataLines.join('\n')
+      let parsed: any
+      try {
+        parsed = JSON.parse(rawData)
+      } catch {
+        return
+      }
+      if (eventName === 'heartbeat') return
+      if (eventName === 'timeout' || (eventName === 'error' && parsed?.message === 'timeout')) {
+        serverRotated = true
+        return
+      }
+      if (eventName === 'done') {
+        streamDone = true
+      }
+      onEvent(parsed, eventName)
+    }
+
+    try {
+      while (!signal.aborted) {
+        const { value, done } = await reader.read()
+        if (done) {
+          buffer += decoder.decode()
+          if (buffer.trim()) processFrame(buffer)
+          break
+        }
+        buffer += decoder.decode(value, { stream: true })
+        const frames = buffer.split(/\r?\n\r?\n/)
+        buffer = frames.pop() || ''
+        for (const frame of frames) {
+          processFrame(frame)
+        }
+        if (streamDone || serverRotated) break
+      }
+    } catch (error) {
+      if (signal.aborted) return
+      if (Date.now() - connectedAt >= 15000) {
+        transientRetries = 0
+      }
+      transientRetries += 1
+      if (transientRetries > maxTransientRetries) throw error
+      const delay = Math.min(10000, retryDelayMs * transientRetries)
+      if (!(await waitForStreamRetry(delay, signal))) return
+      token = getToken() || token
+      continue
+    } finally {
+      reader.cancel().catch(() => undefined)
+    }
+
+    if (signal.aborted || streamDone) return
+
+    if (serverRotated || Date.now() - connectedAt >= 15000) {
+      transientRetries = 0
+    } else {
+      transientRetries += 1
+      if (transientRetries > maxTransientRetries) return
+    }
+    const delay = serverRotated ? 200 : Math.min(10000, retryDelayMs * Math.max(1, transientRetries))
+    if (!(await waitForStreamRetry(delay, signal))) return
+    token = getToken() || token
+  }
+}
+
+function getAuthorizationHeader(headers: any): string {
+  if (!headers) return ''
+  const raw = typeof headers.get === 'function'
+    ? headers.get('Authorization')
+    : (headers.Authorization ?? headers.authorization)
+  return typeof raw === 'string' ? raw : ''
+}
+
+function setAuthorizationHeader(config: any, token: string) {
+  if (typeof config.headers?.set === 'function') {
+    config.headers.set('Authorization', `Bearer ${token}`)
+  } else {
+    config.headers = config.headers || {}
+    config.headers.Authorization = `Bearer ${token}`
+  }
+}
+
 // 请求拦截器 - 添加 Token
 api.interceptors.request.use(
   (config) => {
@@ -69,25 +302,20 @@ api.interceptors.response.use(
         return Promise.reject(error)
       }
 
-      const sessionMayBeStale = status === 401 || (status === 403 && data?.error === 'forbidden')
-      if (sessionMayBeStale && originalRequest && !originalRequest._retry && !String(originalRequest.url || '').includes('/auth/refresh')) {
-        const refreshToken = useAuthStore.getState().refreshToken
-        if (refreshToken) {
+      if (status === 401 && originalRequest && !originalRequest._retry && !String(originalRequest.url || '').includes('/auth/refresh')) {
+        const currentToken = useAuthStore.getState().token
+        const sentAuth = getAuthorizationHeader(originalRequest.headers)
+        if (currentToken && sentAuth && sentAuth !== `Bearer ${currentToken}`) {
           originalRequest._retry = true
-          try {
-            const refreshResponse = await axios.post('/api/v1/auth/refresh', { refresh_token: refreshToken })
-            const nextAccessToken = refreshResponse.data?.access_token
-            const nextRefreshToken = refreshResponse.data?.refresh_token
-            const nextUser = refreshResponse.data?.user
-            if (nextAccessToken) {
-              useAuthStore.getState().updateTokens(nextAccessToken, nextRefreshToken)
-              if (nextUser) useAuthStore.getState().updateUser(nextUser)
-              originalRequest.headers = originalRequest.headers || {}
-              originalRequest.headers.Authorization = `Bearer ${nextAccessToken}`
-              return api(originalRequest)
-            }
-          } catch {
-            // Continue to the normal 401 handling below.
+          setAuthorizationHeader(originalRequest, currentToken)
+          return api(originalRequest)
+        }
+        if (useAuthStore.getState().refreshToken) {
+          originalRequest._retry = true
+          const nextAccessToken = await refreshAccessTokenSingleFlight()
+          if (nextAccessToken) {
+            setAuthorizationHeader(originalRequest, nextAccessToken)
+            return api(originalRequest)
           }
         }
       }

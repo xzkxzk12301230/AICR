@@ -1,0 +1,122 @@
+[
+  {
+    "export": "scan-tasks-since-1028-2249/idurar-erp-crm-master-1028-22h50",
+    "jobs": 115,
+    "incomplete": 37,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "chain_request_budget": 7,
+      "chain_token_budget": 2,
+      "invalid_check_contract": 5,
+      "inventory_not_found": 16,
+      "local_lookup_unresolved": 2,
+      "no_new_chain_source": 16,
+      "outside_scan_selection": 5,
+      "reference_not_found": 1,
+      "source_not_in_scan": 2,
+      "unclosed_business_checks": 7
+    },
+    "no_new_gap_job_counts": {
+      "inventory_not_found": 12,
+      "no_new_chain_source": 16,
+      "outside_scan_selection": 3,
+      "reference_not_found": 1,
+      "source_not_in_scan": 2
+    }
+  },
+  {
+    "export": "scan-tasks-since-1028-2249/java-1028-22h50",
+    "jobs": 37,
+    "incomplete": 5,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "inventory_not_found": 3,
+      "local_lookup_unresolved": 1,
+      "no_new_chain_source": 5,
+      "outside_scan_selection": 1,
+      "reference_dispatch_ambiguous": 1
+    },
+    "no_new_gap_job_counts": {
+      "inventory_not_found": 3,
+      "local_lookup_unresolved": 1,
+      "no_new_chain_source": 5,
+      "outside_scan_selection": 1,
+      "reference_dispatch_ambiguous": 1
+    }
+  },
+  {
+    "export": "scan-tasks-since-1028-2249/jshERP-master-1028-22h50",
+    "jobs": 750,
+    "incomplete": 291,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "ambiguous_java_declaration": 3,
+      "chain_navigation_window": 4,
+      "chain_request_budget": 5,
+      "chain_round_limit": 15,
+      "chain_token_budget": 24,
+      "invalid_chain_response": 1,
+      "invalid_check_contract": 13,
+      "inventory_not_found": 57,
+      "inventory_partial": 2,
+      "local_lookup_unresolved": 20,
+      "lookup_reference_window": 9,
+      "lookup_source_continuation": 4,
+      "no_new_chain_source": 195,
+      "outside_scan_selection": 13,
+      "reference_dispatch_ambiguous": 5,
+      "reference_not_found": 114,
+      "reference_search_ambiguous": 9,
+      "repository_evidence_prompt_budget": 2,
+      "source_not_in_scan": 4,
+      "unclosed_business_checks": 38
+    },
+    "no_new_gap_job_counts": {
+      "inventory_not_found": 48,
+      "inventory_partial": 1,
+      "local_lookup_unresolved": 13,
+      "lookup_reference_window": 1,
+      "no_new_chain_source": 195,
+      "outside_scan_selection": 7,
+      "reference_dispatch_ambiguous": 4,
+      "reference_not_found": 108,
+      "reference_search_ambiguous": 6,
+      "source_not_in_scan": 2
+    }
+  },
+  {
+    "export": "scan-tasks-since-1028-2249/monica-main-1028-22h50",
+    "jobs": 912,
+    "incomplete": 330,
+    "counting_basis": "latest job only; each gap code counts once per incomplete job; categories overlap and must not be summed",
+    "gap_job_counts": {
+      "chain_navigation_window": 1,
+      "chain_request_budget": 15,
+      "chain_round_limit": 21,
+      "chain_source_not_in_scan": 6,
+      "chain_token_budget": 22,
+      "invalid_chain_response": 1,
+      "invalid_check_contract": 14,
+      "invalid_discovery_symbol": 1,
+      "inventory_not_found": 74,
+      "inventory_partial": 3,
+      "local_lookup_unresolved": 70,
+      "lookup_reference_window": 1,
+      "lookup_source_continuation": 1,
+      "no_new_chain_source": 164,
+      "outside_scan_selection": 35,
+      "reference_not_found": 12,
+      "source_not_in_scan": 12,
+      "unclosed_business_checks": 87
+    },
+    "no_new_gap_job_counts": {
+      "invalid_discovery_symbol": 1,
+      "inventory_not_found": 54,
+      "local_lookup_unresolved": 52,
+      "no_new_chain_source": 164,
+      "outside_scan_selection": 21,
+      "reference_not_found": 10,
+      "source_not_in_scan": 6
+    }
+  }
+]

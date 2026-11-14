@@ -43,24 +43,34 @@ type Agent interface {
 
 // AgentInput Agent 输入
 type AgentInput struct {
-	ProjectPath               string                                                                      `json:"project_path"`
-	WorkspacePath             string                                                                      `json:"-"`          // local scan root, never sent to the model
-	FilePaths                 []string                                                                    `json:"file_paths"` // 仅包含相对路径，供 Recon 和 Prompt 文件列表使用
-	Files                     []string                                                                    `json:"files"`      // 按 token 预算分块后的代码内容
-	Context                   map[string]string                                                           `json:"context"`    // 上下文信息
-	Findings                  []FindingInput                                                              `json:"findings"`   // 已有发现
-	ScannerCompletedInputs    map[string]bool                                                             `json:"-"`
-	ScannerResumeFindings     []FindingInput                                                              `json:"-"`
-	Progress                  func(AgentProgress)                                                         `json:"-"`
-	PrepareFindingEvidence    func(context.Context, []FindingInput) []FindingInput                        `json:"-"`
-	ResolveFindingEvidence    func(context.Context, FindingInput, []EvidenceRequest) EvidenceLookupResult `json:"-"`
-	EvidenceRecoveryBudget    *EvidenceRecoveryBudget                                                     `json:"-"`
-	EvidenceRecoveryProgress  func(EvidenceRecoveryEvent)                                                 `json:"-"`
-	BusinessChainJobs         []BusinessChainJob                                                          `json:"-"`
-	PrepareBusinessChain      func(context.Context, BusinessChainJob, int) BusinessChainPacket            `json:"-"`
-	BusinessChainProgress     func(BusinessChainProgress)                                                 `json:"-"`
-	CompletedBusinessChains   map[string]BusinessChainResult                                              `json:"-"`
-	confirmationSourceBatches map[string][]string
+	DependencyFacts        []RepositoryDependencyFact `json:"dependency_facts,omitempty"`
+	ProjectPath            string                     `json:"project_path"`
+	WorkspacePath          string                     `json:"-"`          // local scan root, never sent to the model
+	FilePaths              []string                   `json:"file_paths"` // 仅包含相对路径，供 Recon 和 Prompt 文件列表使用
+	Files                  []string                   `json:"files"`      // 按 token 预算分块后的代码内容
+	Context                map[string]string          `json:"context"`    // 上下文信息
+	Findings               []FindingInput             `json:"findings"`   // 已有发现
+	ScannerCompletedInputs map[string]bool            `json:"-"`
+	ScannerResumeFindings  []FindingInput             `json:"-"`
+	// Candidate-level verdict resume: decisive Analyzer/Confirmer verdicts of
+	// a paused scan are restored instead of re-spending model calls.
+	AnalyzerCompletedCandidates  map[string]FindingInput                                                     `json:"-"`
+	SaveAnalyzerVerdict          func(FindingInput)                                                          `json:"-"`
+	ConfirmerCompletedCandidates map[string]FindingInput                                                     `json:"-"`
+	SaveConfirmerVerdict         func(FindingInput)                                                          `json:"-"`
+	Progress                     func(AgentProgress)                                                         `json:"-"`
+	PrepareFindingEvidence       func(context.Context, []FindingInput) []FindingInput                        `json:"-"`
+	ResolveFindingEvidence       func(context.Context, FindingInput, []EvidenceRequest) EvidenceLookupResult `json:"-"`
+	EvidenceRecoveryBudget       *EvidenceRecoveryBudget                                                     `json:"-"`
+	EvidenceRecoveryProgress     func(EvidenceRecoveryEvent)                                                 `json:"-"`
+	BusinessChainLimits          BusinessChainLimits                                                         `json:"-"`
+	BusinessChainJobs            []BusinessChainJob                                                          `json:"-"`
+	PrepareBusinessChain         func(context.Context, BusinessChainJob, int) BusinessChainPacket            `json:"-"`
+	BusinessChainProgress        func(BusinessChainProgress)                                                 `json:"-"`
+	CompletedBusinessChains      map[string]BusinessChainResult                                              `json:"-"`
+	BusinessChainStates          map[string]BusinessChainState                                               `json:"-"`
+	SaveBusinessChainState       func(BusinessChainState) error                                              `json:"-"`
+	confirmationSourceBatches    map[string][]string
 	// WorkerLimit bounds parallel LLM work inside one scan task. Provider-wide
 	// fairness is enforced independently by the shared scheduler.
 	WorkerLimit int `json:"-"`
@@ -89,6 +99,9 @@ type AgentProgress struct {
 
 // FindingInput 发现输入
 type FindingInput struct {
+	EvidenceID              string                 `json:"evidence_id,omitempty"`
+	EvidenceOffset          int                    `json:"evidence_offset,omitempty"`
+	EvidenceLine            int                    `json:"evidence_line,omitempty"`
 	RepositoryEvidence      *RepositoryEvidence    `json:"repository_evidence,omitempty"`
 	EvidenceRecovery        *EvidenceRecoveryTrace `json:"evidence_recovery,omitempty"`
 	CandidateID             string                 `json:"finding_id,omitempty"`
@@ -142,6 +155,9 @@ type FindingInput struct {
 }
 
 type FindingChainNode struct {
+	EvidenceID        string `json:"evidence_id,omitempty"`
+	EvidenceOffset    int    `json:"evidence_offset,omitempty"` // zero-based line within the host snippet
+	EvidenceLine      int    `json:"evidence_line,omitempty"`   // original source line within the identified snippet
 	Role              string `json:"role,omitempty"`
 	Name              string `json:"name,omitempty"`
 	FilePath          string `json:"file_path,omitempty"`
@@ -311,6 +327,16 @@ func (o *Orchestrator) Run(ctx context.Context, input AgentInput, onEvent func(E
 			visits[AgentAnalyzer]++
 			currentAgent = AgentConfirmer
 			iteration += 2
+			if onEvent != nil {
+				onEvent(Event{
+					Type:      "orchestrator_stage_checkpoint",
+					Agent:     string(AgentAnalyzer),
+					NextAgent: AgentConfirmer,
+					Snapshot:  append([]FindingInput(nil), allFindings...),
+					Findings:  len(allFindings),
+					Message:   "Scanner/Analyzer 流水线完成，准备进入独立复核",
+				})
+			}
 			continue
 		}
 
@@ -364,6 +390,16 @@ func (o *Orchestrator) Run(ctx context.Context, input AgentInput, onEvent func(E
 				input.Context["recon_summary"] = summary
 				input.Context["recon_plan"] = summary
 			}
+			if onEvent != nil {
+				onEvent(Event{
+					Type:      "orchestrator_stage_checkpoint",
+					Agent:     string(AgentRecon),
+					NextAgent: AgentScanner,
+					Snapshot:  append([]FindingInput(nil), allFindings...),
+					Findings:  len(allFindings),
+					Message:   "Recon 完成，准备进入 LLM 源码扫描",
+				})
+			}
 		case AgentReporter:
 			// Reporting must not mutate the verified finding set.
 		}
@@ -371,13 +407,15 @@ func (o *Orchestrator) Run(ctx context.Context, input AgentInput, onEvent func(E
 		if onEvent != nil {
 			partial, failed := agentOutputPartial(output)
 			onEvent(Event{
-				Type:     "agent_complete",
-				Agent:    string(currentAgent),
-				Message:  output.Summary,
-				Findings: len(output.Findings),
-				Partial:  partial,
-				Failed:   failed,
-				Metadata: output.Metadata,
+				Type:      "agent_complete",
+				Agent:     string(currentAgent),
+				Message:   output.Summary,
+				Findings:  len(output.Findings),
+				Partial:   partial,
+				Failed:    failed,
+				NextAgent: output.NextAgent,
+				Snapshot:  append([]FindingInput(nil), allFindings...),
+				Metadata:  output.Metadata,
 			})
 		}
 
@@ -392,11 +430,22 @@ func (o *Orchestrator) Run(ctx context.Context, input AgentInput, onEvent func(E
 					onEvent(Event{Type: "orchestrator_plan", Agent: string(currentAgent), Iter: iteration, Message: reason, Findings: len(allFindings), NextAgent: planned, Snapshot: append([]FindingInput(nil), allFindings...)})
 				}
 			} else if planErr != nil && onEvent != nil {
-				onEvent(Event{Type: "orchestrator_fallback", Agent: string(currentAgent), Iter: iteration, Message: planErr.Error(), Findings: len(allFindings)})
+				onEvent(Event{Type: "orchestrator_fallback", Agent: string(currentAgent), Iter: iteration, Message: planErr.Error(), Findings: len(allFindings), NextAgent: nextAgent, Snapshot: append([]FindingInput(nil), allFindings...)})
 			}
 		}
 		if nextAgent == "" || nextAgent == "done" {
 			return allFindings, nil
+		}
+		if onEvent != nil && nextAgent != currentAgent {
+			onEvent(Event{
+				Type:      "orchestrator_stage_checkpoint",
+				Agent:     string(currentAgent),
+				NextAgent: nextAgent,
+				Iter:      iteration,
+				Findings:  len(allFindings),
+				Snapshot:  append([]FindingInput(nil), allFindings...),
+				Message:   fmt.Sprintf("阶段流转：%s -> %s", currentAgent, nextAgent),
+			})
 		}
 		currentAgent = nextAgent
 		iteration++
@@ -678,7 +727,17 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 		summary += "；" + summarizeAgentBatchErrors("analyzer", partialReasons)
 	}
 	if onEvent != nil {
-		onEvent(Event{Type: "agent_complete", Agent: string(AgentAnalyzer), Message: summary, Findings: len(analyzed), Partial: failedBatches > 0, Failed: failedBatches, Metadata: metadata})
+		onEvent(Event{
+			Type:      "agent_complete",
+			Agent:     string(AgentAnalyzer),
+			NextAgent: AgentConfirmer,
+			Snapshot:  append([]FindingInput(nil), analyzed...),
+			Message:   summary,
+			Findings:  len(analyzed),
+			Partial:   failedBatches > 0,
+			Failed:    failedBatches,
+			Metadata:  metadata,
+		})
 	}
 	return analyzed, nil
 }

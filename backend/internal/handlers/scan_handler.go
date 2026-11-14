@@ -2,6 +2,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,14 +74,28 @@ func (h *Handler) ListScans(c *gin.Context) {
 		query = query.Where("projects.name ILIKE ?", "%"+search+"%")
 	}
 
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+
 	var total int64
-	query.Count(&total)
+	if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "list_scans_failed", "message": err.Error()})
+		return
+	}
 
 	var scans []models.ScanTask
-	query.Order("created_at DESC").
+	if err := query.Session(&gorm.Session{}).
+		Order("scan_tasks.created_at DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
-		Find(&scans)
+		Find(&scans).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "list_scans_failed", "message": err.Error()})
+		return
+	}
 	visible := make([]*models.ScanTask, len(scans))
 	for i := range scans {
 		visible[i] = &scans[i]
@@ -151,11 +166,7 @@ func (h *Handler) CreateScan(c *gin.Context) {
 
 	// 异步启动扫描
 	taskCopy := task
-	if err := scan.EnqueueScan(h.DB, &taskCopy, submissionCtx); err != nil {
-		if respondScanSubmissionPaused(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
+	if !h.enqueueScanWithCleanup(c, &taskCopy, submissionCtx, nil) {
 		return
 	}
 	releaseSubmission()
@@ -168,6 +179,40 @@ func (h *Handler) CreateScan(c *gin.Context) {
 		"config":       task.Config,
 	})
 	c.JSON(http.StatusCreated, task)
+}
+
+func (h *Handler) cleanupPendingScanTask(taskID string) {
+	if h == nil || h.DB == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	if err := h.DB.Unscoped().Delete(&models.ScanTask{}, "id = ?", taskID).Error; err != nil {
+		log.Printf("[ScanSubmission] failed to clean up pending scan task %s: %v", taskID, err)
+	}
+}
+
+func (h *Handler) enqueueScanWithCleanup(c *gin.Context, task *models.ScanTask, submissionCtx context.Context, cleanupExtra func()) bool {
+	if err := scan.EnqueueScan(h.DB, task, submissionCtx); err != nil {
+		if cleanupExtra != nil {
+			cleanupExtra()
+		}
+		if task != nil {
+			h.cleanupPendingScanTask(task.ID)
+		}
+		if respondScanSubmissionPaused(c, err) {
+			return false
+		}
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
+		return false
+	}
+	return true
+}
+
+func findingSeverityOrderClause(qualifier string) string {
+	prefix := findingQueryQualifier(qualifier)
+	return fmt.Sprintf(
+		"CASE LOWER(COALESCE(TRIM(%sseverity), '')) WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END ASC, %screated_at DESC",
+		prefix, prefix,
+	)
 }
 
 // GetScan 获取扫描任务详情
@@ -339,8 +384,8 @@ func (h *Handler) CancelScan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, task.Project) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	if !h.canWriteProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "project_write_forbidden"})
 		return
 	}
 	cancelledAt := time.Now()
@@ -384,8 +429,8 @@ func (h *Handler) PauseScan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, task.Project) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	if !h.canWriteProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "project_write_forbidden"})
 		return
 	}
 	respondScanPause(c, h.DB, id)
@@ -399,8 +444,8 @@ func (h *Handler) ResumeScan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if !h.canAccessProject(c, task.Project) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	if !h.canWriteProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "project_write_forbidden"})
 		return
 	}
 	respondScanResume(c, h.DB, id)
@@ -489,7 +534,7 @@ func (h *Handler) ListFindings(c *gin.Context) {
 	if strings.EqualFold(c.Query("grouped"), "true") {
 		var allFindings []models.Finding
 		query.Preload("ScanTask").Preload("ScanTask.Project").
-			Order("severity DESC, created_at DESC").
+			Order(findingSeverityOrderClause("")).
 			Find(&allFindings)
 		respondGroupedFindings(c, allFindings, page, pageSize)
 		return
@@ -501,7 +546,7 @@ func (h *Handler) ListFindings(c *gin.Context) {
 
 	var findings []models.Finding
 	query.Session(&gorm.Session{}).
-		Order("severity DESC, created_at DESC").
+		Order(findingSeverityOrderClause("")).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&findings)
@@ -575,7 +620,7 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 
 	if strings.EqualFold(c.Query("grouped"), "true") {
 		var allFindings []models.Finding
-		query.Order("findings.severity DESC, findings.created_at DESC").Find(&allFindings)
+		query.Order(findingSeverityOrderClause("findings")).Find(&allFindings)
 		respondGroupedFindings(c, allFindings, page, pageSize)
 		return
 	}
@@ -586,7 +631,7 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 
 	var findings []models.Finding
 	query.Session(&gorm.Session{}).
-		Order("findings.severity DESC, findings.created_at DESC").
+		Order(findingSeverityOrderClause("findings")).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		Find(&findings)
@@ -1299,8 +1344,8 @@ func (h *Handler) UpdateFindingStatus(c *gin.Context) {
 		}
 		project = &fallback
 	}
-	if !h.canAccessProject(c, project) {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+	if !h.canWriteProject(c, project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "project_write_forbidden"})
 		return
 	}
 	if err := h.DB.Model(&models.Finding{}).Where("id = ?", id).Updates(findingStatusMutation(req.Status)).Error; err != nil {
@@ -1312,6 +1357,7 @@ func (h *Handler) UpdateFindingStatus(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge_update_failed"})
 		return
 	}
+	h.refreshScanFindingCounts(finding.ScanTaskID)
 	h.syncFindingReview(c, []string{finding.ID}, req.ReviewComment)
 	c.JSON(http.StatusOK, gin.H{"message": "状态已更新"})
 }

@@ -54,7 +54,7 @@ func TestDynamicMaxOutputTokens(t *testing.T) {
 		{contextWindow: 8192, want: 2048},
 		{contextWindow: 16384, want: 4096},
 		{contextWindow: 32768, want: 8192},
-		{contextWindow: 128000, want: 8192},
+		{contextWindow: 128000, want: 16384},
 		{contextWindow: 0, want: 8192},
 		{contextWindow: 1024, want: 8192},
 	}

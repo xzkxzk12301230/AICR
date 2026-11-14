@@ -1,0 +1,269 @@
+{
+  "policy": "frozen-verification-model-probe-v1",
+  "source_tasks": [
+    "45e892ba-a7e8-46cc-b3ef-ad307bf06dcb",
+    "acd938ce-b4ec-42ea-a39d-5d19434e03cf"
+  ],
+  "source_fingerprints": [
+    "cfd315585284c878d32fe1879ea753af5c362c03dadefb5cd13a3ad4ce1bf95b"
+  ],
+  "source_conditions": {
+    "policy": "scan-experiment-conditions-v1",
+    "axis": "model",
+    "matching_source": true,
+    "distinct_tasks": true,
+    "terminal_tasks": true,
+    "changed_conditions": [
+      "limits.business_chain_audit_policy",
+      "limits.business_chain_usage_policy",
+      "limits.evidence_lookup_policy",
+      "limits.evidence_recovery_policy",
+      "limits.llm_completion_recovery_policy"
+    ],
+    "allowed_changes": [],
+    "confounders": [
+      "limits.business_chain_audit_policy",
+      "limits.business_chain_usage_policy",
+      "limits.evidence_lookup_policy",
+      "limits.evidence_recovery_policy",
+      "limits.llm_completion_recovery_policy"
+    ],
+    "missing_before": [],
+    "missing_after": [],
+    "controlled": false,
+    "before_fingerprint": "caeb4a42585c5af5e40088bdf63c649be6a96b9d9629bbf561bba7bab3aeaea5",
+    "after_fingerprint": "6c9e3e708672bcfad6ff864e7b77560eeca491002eca646b096c3ba3f1605dac",
+    "interpretation": "Controlled means exported conditions match the requested axis; it does not establish accuracy or rule out provider/cache/knowledge-state changes."
+  },
+  "cases": [
+    {
+      "id": "c15a3623b985f529:analyzer",
+      "stage": "analyzer",
+      "finding": {
+        "finding_id": "c15a3623b985f529",
+        "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+        "line_number": 14,
+        "cwe": "CWE-79",
+        "severity": "high",
+        "title": "CWE-79",
+        "category": "CWE-79",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "<!DOCTYPE html>\n<html lang=\"en\" xmlns:th=\"http://www.thymeleaf.org\">\n<head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"/>\n    <base href=\"/\"/>\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"/webjars/bootstrap/css/bootstrap.min.css\"/>\n    <title>Content Security Policy - Spring Security</title>\n</head>\n<body>\n<div class=\"container\" id=\"main\">\n    <div class=\"row\" id=\"result\">\n        <div class=\"col-12\">\n            <h1>Hello <span th:uText=\"${greeting.name}\"></span></h1>\n        </div>\n    </div>\n\n\n    <div class=\"row\" id=\"again\">\n        <div class=\"col-12\">\n            <a th:href=\"@{/}\">Try again</a>\n        </div>\n    </div>\n</div>\n</body>\n</html>",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 26,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "/*\n * Copyright (C) 2021 Dominik Schadow, dominikschadow@gmail.com\n *\n * This file is part of the Java Security project.\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *  http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage de.dominikschadow.javasecurity.greetings;\n\nimport org.springframework.stereotype.Controller;\nimport org.springframework.ui.Model;\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.ModelAttribute;\nimport org.springframework.web.bind.annotation.PostMapping;\n\n/**\n * Controller processing the main page and its form.\n *\n * @author Dominik Schadow\n */\n@Controller\npublic class GreetingController {\n    @GetMapping(\"/\")\n    public String home(Model model) {\n        model.addAttribute(\"greeting\", new Greeting(\"\"));\n\n        return \"index\";\n    }\n\n    @PostMapping(\"/greeting\")\n    public String greeting(Model model, @ModelAttribute Greeting greeting) {\n        model.addAttribute(\"result\", greeting);\n\n        return \"result\";\n    }\n}\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 47,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @PostMapping(\"/greeting\")\n    public String greeting(Model model, @ModelAttribute Greeting greeting) {\n        model.addAttribute(\"result\", greeting);\n\n        return \"result\";\n    }",
+              "kind": "prefetch_function_source",
+              "line": 40,
+              "symbol": "PostMapping",
+              "end_line": 45,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+              "focus_line": 42,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "    @GetMapping(\"/\")\n    public String home(Model model) {\n        model.addAttribute(\"greeting\", new Greeting(\"\"));\n\n        return \"index\";\n    }",
+              "kind": "prefetch_function_source",
+              "line": 33,
+              "symbol": "GetMapping",
+              "end_line": 38,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+              "focus_line": 35,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "c15a3623b985f529:confirmer",
+      "stage": "confirmer",
+      "finding": {
+        "finding_id": "c15a3623b985f529",
+        "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+        "line_number": 14,
+        "cwe": "CWE-79",
+        "severity": "high",
+        "title": "CWE-79",
+        "category": "CWE-79",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "<!DOCTYPE html>\n<html lang=\"en\" xmlns:th=\"http://www.thymeleaf.org\">\n<head>\n    <meta http-equiv=\"Content-Type\" content=\"text/html; charset=UTF-8\"/>\n    <base href=\"/\"/>\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"/webjars/bootstrap/css/bootstrap.min.css\"/>\n    <title>Content Security Policy - Spring Security</title>\n</head>\n<body>\n<div class=\"container\" id=\"main\">\n    <div class=\"row\" id=\"result\">\n        <div class=\"col-12\">\n            <h1>Hello <span th:uText=\"${greeting.name}\"></span></h1>\n        </div>\n    </div>\n\n\n    <div class=\"row\" id=\"again\">\n        <div class=\"col-12\">\n            <a th:href=\"@{/}\">Try again</a>\n        </div>\n    </div>\n</div>\n</body>\n</html>",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 26,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/resources/templates/result.html",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "/*\n * Copyright (C) 2021 Dominik Schadow, dominikschadow@gmail.com\n *\n * This file is part of the Java Security project.\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *  http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage de.dominikschadow.javasecurity.greetings;\n\nimport org.springframework.stereotype.Controller;\nimport org.springframework.ui.Model;\nimport org.springframework.web.bind.annotation.GetMapping;\nimport org.springframework.web.bind.annotation.ModelAttribute;\nimport org.springframework.web.bind.annotation.PostMapping;\n\n/**\n * Controller processing the main page and its form.\n *\n * @author Dominik Schadow\n */\n@Controller\npublic class GreetingController {\n    @GetMapping(\"/\")\n    public String home(Model model) {\n        model.addAttribute(\"greeting\", new Greeting(\"\"));\n\n        return \"index\";\n    }\n\n    @PostMapping(\"/greeting\")\n    public String greeting(Model model, @ModelAttribute Greeting greeting) {\n        model.addAttribute(\"result\", greeting);\n\n        return \"result\";\n    }\n}\n",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 47,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @PostMapping(\"/greeting\")\n    public String greeting(Model model, @ModelAttribute Greeting greeting) {\n        model.addAttribute(\"result\", greeting);\n\n        return \"result\";\n    }",
+              "kind": "prefetch_function_source",
+              "line": 40,
+              "symbol": "PostMapping",
+              "end_line": 45,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+              "focus_line": 42,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "    @GetMapping(\"/\")\n    public String home(Model model) {\n        model.addAttribute(\"greeting\", new Greeting(\"\"));\n\n        return \"index\";\n    }",
+              "kind": "prefetch_function_source",
+              "line": 33,
+              "symbol": "GetMapping",
+              "end_line": 38,
+              "file_path": "JavaSecurity-main/csp-spring-security/src/main/java/de/dominikschadow/javasecurity/greetings/GreetingController.java",
+              "focus_line": 35,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "7191a8384dee218d:analyzer",
+      "stage": "analyzer",
+      "finding": {
+        "finding_id": "7191a8384dee218d",
+        "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+        "line_number": 32,
+        "cwe": "CWE-79",
+        "severity": "high",
+        "title": "CWE-79",
+        "category": "CWE-79",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "/*\n * Copyright (C) 2021 Dominik Schadow, dominikschadow@gmail.com\n *\n * This file is part of the Java Security project.\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *  http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage de.dominikschadow.javasecurity.header.filter;\n\nimport javax.servlet.*;\nimport javax.servlet.annotation.WebFilter;\nimport javax.servlet.http.HttpServletResponse;\nimport java.io.IOException;\n\n/**\n * This servlet filter protects the {@code csp2/protected.jsp} page by adding the {@code Content-Security-Policy} Level\n * 2 header to the response. The {@code urlPatterns} should be far more wildcard in a real web application than in this\n * demo project.\n *\n * @author Dominik Schadow\n */\n@WebFilter(filterName = \"CSP2Filter\", urlPatterns = {\"/csp2/protectedForm.jsp\", \"/all/all.jsp\"})\npublic class CSP2Filter implements Filter {\n    @Override\n    public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse,\n                         FilterChain filterChain) throws IOException, ServletException {\n        HttpServletResponse response = (HttpServletResponse) servletResponse;\n        response.setHeader(\"Content-Security-Policy\", \"default-src 'self'; frame-ancestors 'none'; reflected-xss block\");\n\n        filterChain.doFilter(servletRequest, response);\n    }\n\n    @Override\n    public void init(FilterConfig filterConfig) {\n    }\n\n    @Override\n    public void destroy() {\n    }\n}\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 51,
+              "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+              "focus_line": 32
+            },
+            {
+              "code": "<%@ page contentType=\"text/html; charset=UTF-8\" pageEncoding=\"UTF-8\"%>\n<html>\n<head>\n    <title>Content Security Policy: Protected</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../resources/css/styles.css\"/>\n</head>\n<body>\n    <h1>Content Security Policy: Protected</h1>\n\n    <div>Name <%= request.getParameter(\"name\") %></div>\n</body>\n</html>\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 13,
+              "file_path": "JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp",
+              "focus_line": 10
+            },
+            {
+              "code": "@Override\n    public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse,\n                         FilterChain filterChain) throws IOException, ServletException {\n        HttpServletResponse response = (HttpServletResponse) servletResponse;\n        response.setHeader(\"Content-Security-Policy\", \"default-src 'self'; frame-ancestors 'none'; reflected-xss block\");\n\n        filterChain.doFilter(servletRequest, response);\n    }",
+              "kind": "java_global_control_configuration",
+              "line": 34,
+              "symbol": "de.dominikschadow.javasecurity.header.filter.CSP2Filter#doFilter",
+              "end_line": 41,
+              "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+              "applicability": "available Filter/Interceptor/AOP/tenant configuration; verify registration, URL patterns, order, exclusions and authentication versus operation authorization; existence is not proof of protection"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "7191a8384dee218d:confirmer",
+      "stage": "confirmer",
+      "finding": {
+        "finding_id": "7191a8384dee218d",
+        "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+        "line_number": 32,
+        "cwe": "CWE-79",
+        "severity": "high",
+        "title": "CWE-79",
+        "category": "CWE-79",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "/*\n * Copyright (C) 2021 Dominik Schadow, dominikschadow@gmail.com\n *\n * This file is part of the Java Security project.\n *\n * Licensed under the Apache License, Version 2.0 (the \"License\");\n * you may not use this file except in compliance with the License.\n * You may obtain a copy of the License at\n *\n *  http://www.apache.org/licenses/LICENSE-2.0\n *\n * Unless required by applicable law or agreed to in writing, software\n * distributed under the License is distributed on an \"AS IS\" BASIS,\n * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n * See the License for the specific language governing permissions and\n * limitations under the License.\n */\npackage de.dominikschadow.javasecurity.header.filter;\n\nimport javax.servlet.*;\nimport javax.servlet.annotation.WebFilter;\nimport javax.servlet.http.HttpServletResponse;\nimport java.io.IOException;\n\n/**\n * This servlet filter protects the {@code csp2/protected.jsp} page by adding the {@code Content-Security-Policy} Level\n * 2 header to the response. The {@code urlPatterns} should be far more wildcard in a real web application than in this\n * demo project.\n *\n * @author Dominik Schadow\n */\n@WebFilter(filterName = \"CSP2Filter\", urlPatterns = {\"/csp2/protectedForm.jsp\", \"/all/all.jsp\"})\npublic class CSP2Filter implements Filter {\n    @Override\n    public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse,\n                         FilterChain filterChain) throws IOException, ServletException {\n        HttpServletResponse response = (HttpServletResponse) servletResponse;\n        response.setHeader(\"Content-Security-Policy\", \"default-src 'self'; frame-ancestors 'none'; reflected-xss block\");\n\n        filterChain.doFilter(servletRequest, response);\n    }\n\n    @Override\n    public void init(FilterConfig filterConfig) {\n    }\n\n    @Override\n    public void destroy() {\n    }\n}\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 51,
+              "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+              "focus_line": 32
+            },
+            {
+              "code": "<%@ page contentType=\"text/html; charset=UTF-8\" pageEncoding=\"UTF-8\"%>\n<html>\n<head>\n    <title>Content Security Policy: Protected</title>\n    <link rel=\"stylesheet\" type=\"text/css\" href=\"../resources/css/styles.css\"/>\n</head>\n<body>\n    <h1>Content Security Policy: Protected</h1>\n\n    <div>Name <%= request.getParameter(\"name\") %></div>\n</body>\n</html>\n",
+              "kind": "host_source_batch",
+              "line": 1,
+              "symbol": "",
+              "end_line": 13,
+              "file_path": "JavaSecurity-main/security-header/src/main/webapp/csp/protected.jsp",
+              "focus_line": 10
+            },
+            {
+              "code": "@Override\n    public void doFilter(ServletRequest servletRequest, ServletResponse servletResponse,\n                         FilterChain filterChain) throws IOException, ServletException {\n        HttpServletResponse response = (HttpServletResponse) servletResponse;\n        response.setHeader(\"Content-Security-Policy\", \"default-src 'self'; frame-ancestors 'none'; reflected-xss block\");\n\n        filterChain.doFilter(servletRequest, response);\n    }",
+              "kind": "java_global_control_configuration",
+              "line": 34,
+              "symbol": "de.dominikschadow.javasecurity.header.filter.CSP2Filter#doFilter",
+              "end_line": 41,
+              "file_path": "JavaSecurity-main/security-header/src/main/java/de/dominikschadow/javasecurity/header/filter/CSP2Filter.java",
+              "applicability": "available Filter/Interceptor/AOP/tenant configuration; verify registration, URL patterns, order, exclusions and authentication versus operation authorization; existence is not proof of protection"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    }
+  ],
+  "baseline_model": "fast",
+  "treatment_model": "agent",
+  "max_output_tokens": 8192,
+  "context_window": 390000,
+  "repeats": 2,
+  "max_requests": 16,
+  "scope": "Paired first-response verification probe, not an end-to-end scan or reproduction of historical prompts."
+}

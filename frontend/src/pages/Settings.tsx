@@ -180,6 +180,7 @@ function GeneralSettingsTab() {
   const [form] = Form.useForm()
   const [saving, setSaving] = useState(false)
   const [scanConcurrencyLimit, setScanConcurrencyLimit] = useState(3)
+  const [aiGlobalConcurrencyMax, setAiGlobalConcurrencyMax] = useState(50)
   const { language, setLanguage } = useLanguageStore()
 
   useEffect(() => {
@@ -191,11 +192,13 @@ function GeneralSettingsTab() {
       const res: any = await systemAPI.getSettings()
       const settings = res?.settings || res || {}
       setScanConcurrencyLimit(res?.scan_config?.concurrency_limit ?? 3)
+      setAiGlobalConcurrencyMax(res?.scan_config?.ai_agent_global_concurrency_max ?? 50)
       form.setFieldsValue({
         app_name: settings.app_name || 'AICR',
         app_description: settings.app_description || '',
         default_language: settings.default_language || language,
         scan_concurrency: res?.scan_config?.concurrency ?? 3,
+        ai_agent_global_concurrency: res?.scan_config?.ai_agent_global_concurrency ?? 8,
         ai_agent_max_file_inputs: res?.scan_config?.ai_agent_max_file_inputs ?? 2000,
       })
     } catch {
@@ -203,6 +206,7 @@ function GeneralSettingsTab() {
         app_name: 'AICR',
         default_language: language,
         scan_concurrency: 3,
+        ai_agent_global_concurrency: 8,
         ai_agent_max_file_inputs: 2000,
       })
     }
@@ -216,6 +220,7 @@ function GeneralSettingsTab() {
         app_description: values.app_description || '',
         default_language: values.default_language,
         scan_concurrency: String(values.scan_concurrency ?? 3),
+        ai_agent_global_concurrency: String(values.ai_agent_global_concurrency ?? 8),
         ai_agent_max_file_inputs: String(values.ai_agent_max_file_inputs ?? 2000),
       })
       // 立即应用语言切换
@@ -256,6 +261,13 @@ function GeneralSettingsTab() {
         extra={t('settings.scanConcurrencyHint', { max: scanConcurrencyLimit })}
       >
         <InputNumber min={1} max={scanConcurrencyLimit} style={{ width: '100%' }} />
+      </Form.Item>
+      <Form.Item
+        label="Agent 全局最大并发上限"
+        name="ai_agent_global_concurrency"
+        extra={`控制同一模型凭证及单次扫描在 Agent 阶段允许的最高 LLM 并发请求数（范围 1-${aiGlobalConcurrencyMax}）。用户模型配置中的并发数超过此上限时会被自动封顶。`}
+      >
+        <InputNumber min={1} max={aiGlobalConcurrencyMax} precision={0} style={{ width: '100%' }} />
       </Form.Item>
       <Form.Item
         label={t('settings.aiDeepReviewFileInputs')}

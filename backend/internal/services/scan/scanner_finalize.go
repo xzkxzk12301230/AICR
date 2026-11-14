@@ -223,7 +223,7 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 func recordUnfinishedEvidenceWarning(db *gorm.DB, task *models.ScanTask, candidates []models.Finding) {
 	blockedEvidence := 0
 	for _, candidate := range candidates {
-		if normalizeAgentVerificationStatus(candidate.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(candidate) {
+		if automatedEvidenceUnfinished(candidate) {
 			blockedEvidence++
 		}
 	}
@@ -253,6 +253,10 @@ func recordUnfinishedEvidenceWarning(db *gorm.DB, task *models.ScanTask, candida
 		}
 		recordScanNotice(db, task, fmt.Sprintf("%d 个候选依赖本次扫描源码中不存在的文件（%s%s）：所在模块没有该类型源码，重跑无法补齐。请补充上传这部分源码后重新扫描；这些候选保留为待复核，不是已确认漏洞，也不按误报处理。", sourceGaps, strings.Join(shown, "、"), more))
 	}
+}
+
+func automatedEvidenceUnfinished(finding models.Finding) bool {
+	return normalizeAgentVerificationStatus(finding.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(finding)
 }
 
 func filterFindingsBySelectedDimensions(task *models.ScanTask, findings []models.Finding) []models.Finding {

@@ -88,7 +88,10 @@ func secretToolFindingHasLocalProof(codePath string, tf sandbox.ToolFinding) boo
 func modelFindingFromExternalTool(task *models.ScanTask, codePath string, result sandbox.ToolScanResult, tf sandbox.ToolFinding) models.Finding {
 	tool := firstNonEmpty(result.Tool, tf.Tool, "external_tool")
 	tf.Tool = tool
-	secretProof := secretToolFindingHasLocalProof(codePath, tf)
+	// A checkpoint-restored candidate carries the line-bound proof verdict from
+	// its original scan: SecretRaw is never persisted, so the proof cannot be
+	// re-run and the recorded verdict must be reused.
+	secretProof := tf.SecretProof || secretToolFindingHasLocalProof(codePath, tf)
 	tf = sandbox.LocalizeToolFindingChinese(tf)
 	protectedTrivy := strings.EqualFold(tool, "trivy")
 	findingType := strings.ToLower(strings.TrimSpace(tf.FindingType))

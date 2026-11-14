@@ -1,0 +1,180 @@
+package ai
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+)
+
+// IDs bind to immutable, unnumbered source and coordinates, never a model claim.
+// Recompute after packing/truncation; do not trust an ID carried by an input ref.
+func sourceEvidenceID(ref RepositorySourceReference) string {
+	return "src_" + EvidenceReferenceFingerprint(ref)
+}
+
+func sourceReferencesWithIDs(refs []RepositorySourceReference) []RepositorySourceReference {
+	view := append([]RepositorySourceReference(nil), refs...)
+	for i := range view {
+		view[i].EvidenceID = sourceEvidenceID(refs[i])
+	}
+	return view
+}
+
+// A valid ID reconstructs only a source location. Semantic proof, roles and
+// counterexamples still pass through the existing independent validators.
+func resolveEvidenceNode(node *FindingChainNode, refs []RepositorySourceReference) bool {
+	if node.EvidenceID == "" {
+		return node.EvidenceOffset == 0 && node.EvidenceLine == 0
+	}
+	for _, ref := range refs {
+		if sourceEvidenceID(ref) != node.EvidenceID || ref.Truncated || ref.Line < 1 {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+		offset := node.EvidenceOffset
+		if node.EvidenceLine != 0 {
+			if node.EvidenceLine < ref.Line || offset != 0 && offset != node.EvidenceLine-ref.Line {
+				return false
+			}
+			offset = node.EvidenceLine - ref.Line
+		}
+		if offset < 0 || offset >= len(lines) || ref.EndLine > 0 && ref.Line+offset > ref.EndLine {
+			return false
+		}
+		line, quote := ref.Line+offset, lines[offset]
+		if node.FilePath != "" && node.FilePath != ref.FilePath || node.Line != 0 && node.Line != line || node.Evidence != "" && strings.TrimSpace(node.Evidence) != strings.TrimSpace(quote) {
+			return false // never silently overwrite conflicting model coordinates
+		}
+		node.FilePath, node.Line, node.Evidence = ref.FilePath, line, quote
+		node.EvidenceOffset = offset
+		return true
+	}
+	return false
+}
+
+const evidenceIDInstruction = ` Source snippets carry host evidence_id. Prefer evidence nodes {"evidence_id":"src_...","evidence_line":123,"role":"proof or counterexample role"}; copy evidence_line directly from the ORIGINAL_LINE printed beside the chosen nonblank source statement, within that reference's line..end_line. The example 123 is a placeholder, never a default. The host reconstructs exact file, original line and source; omit redundant file_path/line/evidence. Legacy evidence_offset is a zero-based snippet offset, NOT ORIGINAL_LINE; use only one coordinate form. Never cite an empty line as evidence. An ID proves only source identity. Explain the operation, binding and proof/counterexample relationship in the check reason; missing facts remain unknown.`
+
+// ID-only replies previously received no actionable repair hint, because the
+// legacy diagnostic required file_path and line. Describe the bound interval
+// without guessing which statement proves the model's claim.
+func evidenceNodeCoordinateHint(node FindingChainNode, refs []RepositorySourceReference) string {
+	if node.EvidenceID == "" {
+		return ""
+	}
+	for _, ref := range refs {
+		if sourceEvidenceID(ref) != node.EvidenceID || ref.Truncated || ref.Line < 1 {
+			continue
+		}
+		count := len(strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n"))
+		if ref.EndLine > 0 {
+			count = min(count, ref.EndLine-ref.Line+1)
+		}
+		if count < 1 {
+			return ""
+		}
+		hint := fmt.Sprintf("; host_id_interval: evidence_id=%s file=%s evidence_line=%d..%d (ORIGINAL_LINE), legacy evidence_offset=0..%d; received evidence_line=%d evidence_offset=%d. Re-read this snippet and select a nonblank statement; do not reinterpret an invalid offset as an original line automatically", node.EvidenceID, ref.FilePath, ref.Line, ref.Line+count-1, count-1, node.EvidenceLine, node.EvidenceOffset)
+		// Only an explicit original line may select another page. A legacy
+		// offset is relative to this ID, never a guessed absolute coordinate.
+		if node.EvidenceLine > 0 && (node.FilePath == "" || node.FilePath == ref.FilePath) {
+			if coordinates := businessChainCoordinateHints(ref.FilePath, node.EvidenceLine, "", refs); coordinates != "" {
+				return hint + coordinates
+			}
+			if node.EvidenceLine < ref.Line || node.EvidenceLine >= ref.Line+count {
+				raw, _ := json.Marshal(EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Line: node.EvidenceLine, EndLine: node.EvidenceLine})
+				return hint + "; host_missing_source_coordinate: requested line is not a usable nonblank statement in the current packet; keep the check unknown and request " + string(raw) + "; no proof has been reconstructed"
+			}
+		}
+		return hint
+	}
+	firstPositiveLine := node.EvidenceLine
+	if firstPositiveLine <= 0 {
+		firstPositiveLine = node.Line
+	}
+	if coordinates := businessChainCoordinateHints(node.FilePath, firstPositiveLine, node.Evidence, refs); coordinates != "" {
+		return "; evidence_id is absent from the current usable source packet; copy a current host ID, do not reuse an earlier source window's ID" + coordinates
+	}
+	return "; evidence_id is absent from the current usable source packet; copy a current host ID, do not reuse an earlier source window's ID"
+}
+
+type sourceCitationPage struct {
+	ID      string `json:"evidence_id"`
+	Line    int    `json:"line"`
+	EndLine int    `json:"end_line"`
+}
+
+// Built from current immutable source only. Historical/trimmed pages cannot
+// reappear in this navigation index and an index entry is never evidence.
+func sourceCitationIndex(refs []RepositorySourceReference) map[string][]sourceCitationPage {
+	index := map[string][]sourceCitationPage{}
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		id := sourceEvidenceID(ref)
+		if ref.Truncated || ref.Line < 1 || strings.TrimSpace(ref.Code) == "" || seen[id] {
+			continue
+		}
+		end := ref.Line + len(strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")) - 1
+		if ref.EndLine > 0 {
+			end = min(end, ref.EndLine)
+		}
+		if end < ref.Line {
+			continue
+		}
+		seen[id] = true
+		index[ref.FilePath] = append(index[ref.FilePath], sourceCitationPage{id, ref.Line, end})
+	}
+	return index
+}
+
+func resolveVerificationEvidenceIDs(f FindingInput, d findingVerificationDecision) findingVerificationDecision {
+	var refs []RepositorySourceReference
+	if f.RepositoryEvidence != nil {
+		refs = f.RepositoryEvidence.References
+	}
+	d.ChainNodes = append([]FindingChainNode(nil), d.ChainNodes...)
+	for i := range d.ChainNodes {
+		if !resolveEvidenceNode(&d.ChainNodes[i], refs) {
+			d.VerificationStatus = "needs_review"
+			d.MissingEvidence = normalizeMissingEvidence(append(d.MissingEvidence, "invalid_evidence_id"))
+		}
+	}
+	return d
+}
+
+func resolveFindingEvidenceID(f *FindingInput, refs []RepositorySourceReference) bool {
+	n := FindingChainNode{EvidenceID: f.EvidenceID, EvidenceOffset: f.EvidenceOffset, EvidenceLine: f.EvidenceLine, FilePath: f.FilePath, Line: f.LineNumber, Evidence: f.CodeSnippet}
+	if !resolveEvidenceNode(&n, refs) {
+		return false
+	}
+	f.FilePath, f.LineNumber, f.CodeSnippet = n.FilePath, n.Line, n.Evidence
+	f.EvidenceOffset = n.EvidenceOffset
+	return true
+}
+
+func findingEvidencePromptView(view, original FindingInput) FindingInput {
+	if view.RepositoryEvidence == nil || original.RepositoryEvidence == nil {
+		return view
+	}
+	packet := *view.RepositoryEvidence
+	packet.References = append([]RepositorySourceReference(nil), packet.References...)
+	originals := map[string]bool{}
+	for _, ref := range original.RepositoryEvidence.References {
+		if !ref.Truncated {
+			originals[sourceEvidenceID(ref)] = true
+		}
+	}
+	for i := range packet.References {
+		ref := &packet.References[i]
+		ref.EvidenceID = ""
+		if !ref.Truncated && originals[sourceEvidenceID(*ref)] {
+			ref.EvidenceID = sourceEvidenceID(*ref)
+		}
+	}
+	view.RepositoryEvidence = &packet
+	return view
+}
+
+const structuredLookupInstruction = `
+STRUCTURED LOCAL DISCOVERY: before guessing a filename, use evidence_requests kind search_files (symbol is a filename/path fragment), search_declarations (symbol is an exact class/function identifier), search_schema (symbol is a real table name), or callers (symbol is an exact declared identifier). file_path scopes searches to an actual selected file/directory; omit an unknown path. The host returns actual_targets with real paths and original intervals. Select a target using kind source and its file_path,line,end_line. Search results and negative results are navigation only, never proof of safety or a vulnerability. If a search is partial, narrow its real directory or identifier. Do not invent Controller, WebSecurityConfig or migration filenames; repeated absent targets cannot close a check.
+CALLER REQUEST CONTRACT: use the existing fields kind,symbol,file_path,line,end_line; there are no separate class_name/method_name fields. For a real Java/PHP declaration, a valid form is {"kind":"callers","symbol":"com.example.Service#save","file_path":"actual/Service.java"}; only use identities actually present in the host inventory. A unique fully qualified declaration may omit file_path. An unrelated path restricts caller scope and can legitimately produce no matches. declaration_targets locates declarations only, not call sites. diagnostic_code=declared_no_bound_callers means the declaration was found but static call binding was not; inspect real receivers, imports, proxies/registrations or dynamic invocation before concluding anything. If declaration_not_located_or_unindexed, use search_declarations with the actual class/method identifier, then retry callers with the selected identity. Do not count declaration discovery as completed caller evidence or repeated misses as proof of absence.
+For ThinkPHP, kind thinkphp_route retrieves routes/groups and registered middleware bound to the candidate controller. Use global_auth_config for the selected app's middleware and route/app settings; a sibling app's protection is not evidence for this route. For ORM evidence use mapper_query or persistence_mapping targeting the actual DAO/model method. Follow real getModel/setModel declarations and supplied executor/bind source. where/select/raw API names alone prove neither executed SQL nor parameter binding; if framework implementation is absent, retain needs_review with the exact missing source.
+`

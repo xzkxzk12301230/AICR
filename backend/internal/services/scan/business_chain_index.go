@@ -74,6 +74,10 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 		if len(masked) > 0 && chainInputParameterPattern.MatchString(masked[0]) {
 			summary.Facts = append(summary.Facts, ai.FunctionSecurityFact{Kind: "parameters", Line: fn.startLine, Expression: ai.PrefixTextToTokens(masked[0], 96)})
 		}
+		summary.EntryKind = businessChainEntryKind(fn.filePath, fn.endpoint)
+		if method := semantic.methodAt(fn.filePath, fn.startLine); method != nil && method.body < 0 {
+			summary.EntryKind = "declaration_contract"
+		}
 		x.summaries[id] = summary
 		x.functions[id] = fn
 		x.ordered = append(x.ordered, id)
@@ -81,7 +85,7 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 	methodIDs := map[string]string{}
 	boundEntries := map[string]bool{}
 	for _, binding := range semantic.bindings {
-		if binding.kind == "spring_route" || binding.kind == "laravel_route" {
+		if binding.kind == "spring_route" || binding.kind == "laravel_route" || binding.kind == "thinkphp_route" {
 			for _, id := range binding.targets {
 				boundEntries[id] = true
 			}
@@ -103,7 +107,11 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 			continue
 		}
 		fileHashes[p] = fmt.Sprintf("%x", sha256.Sum256(code))
-		if !logicSourceExtension(p) {
+		// Configuration/DDL remains available to the resolver and scanners.
+		// It is not a Java/PHP/JS function container: QMS SQL seed data embeds
+		// entire controller templates, which otherwise became independent
+		// executable entry points in every database/version copy.
+		if !logicSourceExtension(p) || logicConfigurationExtension(p) {
 			continue
 		}
 		lines := strings.Split(strings.ReplaceAll(string(code), "\r\n", "\n"), "\n")
@@ -123,10 +131,28 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 			fn.endpoint = fn.endpoint || boundEntries[m.id]
 			add(fn, strings.Join(lines[m.line-1:m.endLine], "\n"), "declaration_index", m.class.source.parseGaps)
 			methodIDs[m.id] = fmt.Sprintf("%s:%d:%s", p, m.line, m.name)
+			if m.endLine-m.line >= 320 {
+				opIdx := 2
+				for opStart := m.line + 240; opStart <= m.endLine; opStart += 240 {
+					opEnd := min(m.endLine, opStart+239)
+					opFn := logicFunction{filePath: p, name: fmt.Sprintf("%s#op%d", m.name, opIdx), startLine: opStart, endLine: opEnd}
+					for n := opStart; n <= opEnd; n++ {
+						opFn.lines = append(opFn.lines, logicLine{number: n, text: lines[n-1]})
+					}
+					opFn.decorate()
+					if opFn.commit == nil && opFn.guard == nil && opFn.stateCheck == nil && firstLogicLine(opFn.lines, logicObjectOperation, logicMutationPattern, chainEffectPattern) == nil {
+						opIdx++
+						continue
+					}
+					opFn.endpoint = fn.endpoint
+					add(opFn, strings.Join(lines[opStart-1:opEnd], "\n"), "declaration_index", m.class.source.parseGaps)
+					opIdx++
+				}
+			}
 		}
 		// Non-Java/PHP and unparsed regions still receive explicitly heuristic
 		// summaries; an incomplete declaration is never labeled fully parsed.
-		for _, fn := range extractLogicFunctions(logicSourceSnapshot{path: p, content: sourceExecutionRegions(p, string(code))}, "deep") {
+		for _, fn := range extractLogicFunctions(logicSourceSnapshot{path: p, content: string(code)}, "deep") {
 			if covered[fn.startLine] || fn.startLine < 1 || fn.endLine > len(lines) {
 				continue
 			}
@@ -149,12 +175,15 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 	for _, id := range x.ordered {
 		s := x.summaries[id]
 		fn := x.functions[id]
-		if m := semantic.methodAt(s.FilePath, s.Line); m != nil && methodIDs[m.id] == id {
+		if m := semantic.methodAt(s.FilePath, s.Line); m != nil && (methodIDs[m.id] == id || strings.HasPrefix(s.Name, m.name+"#op")) {
 			s.ReturnType = m.returnType
 			for _, parameter := range m.params {
 				s.Parameters = append(s.Parameters, ai.FunctionSecurityParameter{Name: parameter.Name, Type: parameter.Type})
 			}
 			for _, c := range m.calls {
+				if c.line < s.Line || c.line > s.EndLine {
+					continue
+				}
 				link := ai.FunctionSecurityCall{Name: c.name, Line: c.line, Resolution: c.resolution, Receiver: c.receiver, AssignedTo: c.assigned}
 				for _, arg := range c.args {
 					link.Arguments = append(link.Arguments, ai.PrefixTextToTokens(sinkCodeMask(arg), 96))
@@ -165,12 +194,32 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 					}
 				}
 				link.Targets = internBusinessChainTargets(targetSets, link.Targets)
-				if len(link.Targets) == 0 {
+				if len(link.Targets) == 0 && link.Resolution == "" {
 					link.Resolution = "unresolved_or_external"
 				}
 				s.Calls = append(s.Calls, link)
 			}
 		} else {
+			for _, binding := range semantic.bindings {
+				if binding.path != s.FilePath || binding.line < s.Line || binding.line > s.EndLine {
+					continue
+				}
+				var boundTargets []string
+				for _, targetID := range binding.targets {
+					if to := methodIDs[targetID]; to != "" {
+						boundTargets = append(boundTargets, to)
+					}
+				}
+				if len(boundTargets) > 0 {
+					boundTargets = internBusinessChainTargets(targetSets, boundTargets)
+					s.Calls = append(s.Calls, ai.FunctionSecurityCall{
+						Name:       binding.symbol,
+						Line:       binding.line,
+						Resolution: "resolved",
+						Targets:    boundTargets,
+					})
+				}
+			}
 			for _, call := range fn.calls {
 				link := ai.FunctionSecurityCall{Name: call.name, Line: call.line.number, Resolution: "unresolved_or_external"}
 				key := navigationKey{fn.filePath, strings.ToLower(call.name), call.qualifier}
@@ -211,7 +260,11 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 		if covered[id] {
 			continue
 		}
-		for _, fact := range x.summaries[id].Facts {
+		summary := x.summaries[id]
+		if summary.EntryKind == "declaration_contract" {
+			continue
+		}
+		for _, fact := range summary.Facts {
 			if fact.Kind == "sensitive_operation" {
 				job := x.job(id)
 				x.jobs = append(x.jobs, job)
@@ -222,7 +275,47 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 			}
 		}
 	}
+
+	sort.SliceStable(x.jobs, func(i, j int) bool {
+		priority := func(j ai.BusinessChainJob) int {
+			for _, fact := range j.Entry.Facts {
+				if fact.Kind == "sensitive_operation" {
+					return 0
+				}
+			}
+			switch j.Entry.EntryKind {
+			case "http_or_registered_entry", "background_job", "cli_command", "initialization":
+				return 0
+			case "declaration_contract":
+				return 2
+			}
+			return 1
+		}
+		return priority(x.jobs[i]) < priority(x.jobs[j])
+	})
 	return x
+}
+
+// Classification guides applicability, never deletes coverage or asserts a
+// queue/CLI entry is trusted. Migrations and mapper contracts remain audited.
+func businessChainEntryKind(file string, httpEntry bool) string {
+	p := "/" + strings.ToLower(normalizeRelativePath(file))
+	switch {
+	case strings.Contains(p, "/database/migrations/") || strings.Contains(p, "/migrations/"):
+		return "database_migration"
+	case strings.Contains(p, "/database/seeders/") || strings.Contains(p, "/database/factories/") || strings.Contains(p, "/setup/"):
+		return "initialization"
+	case strings.Contains(p, "/console/commands/"):
+		return "cli_command"
+	case strings.Contains(p, "/jobs/"):
+		return "background_job"
+	case strings.HasSuffix(p, ".vue") || strings.Contains(p, "/frontend/") || strings.Contains(p, "/resources/js/"):
+		return "frontend_component"
+	case httpEntry:
+		return "http_or_registered_entry"
+	default:
+		return "internal_or_unresolved_entry"
+	}
 }
 
 // Repeated overload/heuristic target sets are immutable navigation data. Share
@@ -288,6 +381,7 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJob, budget int) ai.BusinessChainPacket {
 	packet := ai.BusinessChainPacket{Gaps: append([]string(nil), job.Gaps...)}
 	if x.resolver != nil {
+		packet.DependencyFacts = x.resolver.dependencyFacts(job.Entry.FilePath)
 		if fact := x.resolver.tenantScopeFact(ctx); fact != "" {
 			packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
 		}
@@ -339,7 +433,11 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 			packet.Gaps = append(packet.Gaps, "source_hash_mismatch:"+s.FilePath)
 			continue
 		}
-		add(ai.RepositorySourceReference{Kind: "business_chain_source", Symbol: id, FilePath: s.FilePath, Line: s.Line, EndLine: s.EndLine, Code: code, Truncated: containsString(s.Gaps, "function_excerpt_window"), Applicability: "navigation target; inspect actual call binding and guards"})
+		applicability := "navigation target; inspect actual call binding and guards"
+		if id == job.Entry.ID || s.Entry {
+			applicability = "entry navigation target; inspect actual call binding and guards"
+		}
+		add(ai.RepositorySourceReference{Kind: "business_chain_source", Symbol: id, FilePath: s.FilePath, Line: s.Line, EndLine: s.EndLine, Code: code, Truncated: containsString(s.Gaps, "function_excerpt_window"), Applicability: applicability})
 		if containsString(s.Gaps, "function_excerpt_window") {
 			packet.Gaps = appendUniqueString(packet.Gaps, "source_excerpt_partial:"+s.FilePath)
 		}
@@ -358,7 +456,28 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 		trial := packet
 		trial.References = append(append([]ai.RepositorySourceReference(nil), packet.References...), ref)
 		if !businessChainJSONFitsBudget(trial, budget) {
-			packet.Gaps = appendUniqueString(packet.Gaps, fmt.Sprintf("source_window:%s|%d|%d", ref.FilePath, ref.Line, ref.EndLine))
+			rawLines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+			packedPrefix := false
+			if ref.Line > 0 && ref.EndLine > ref.Line && len(rawLines) > 40 {
+				for pageCount := min(len(rawLines)-1, 160); pageCount >= 40; pageCount -= 40 {
+					pageEnd := ref.Line + pageCount - 1
+					prefixRef := ref
+					prefixRef.EndLine = pageEnd
+					prefixRef.Code = strings.Join(rawLines[:pageCount], "\n")
+					prefixRef.Truncated = false
+					prefixTrial := packet
+					prefixTrial.References = append(append([]ai.RepositorySourceReference(nil), packet.References...), prefixRef)
+					if businessChainJSONFitsBudget(prefixTrial, budget) {
+						packet.References = append(packet.References, prefixRef)
+						packet.Gaps = appendUniqueString(packet.Gaps, fmt.Sprintf("source_window:%s|%d|%d", ref.FilePath, pageEnd+1, ref.EndLine))
+						packedPrefix = true
+						break
+					}
+				}
+			}
+			if !packedPrefix {
+				packet.Gaps = appendUniqueString(packet.Gaps, fmt.Sprintf("source_window:%s|%d|%d", ref.FilePath, ref.Line, ref.EndLine))
+			}
 			continue
 		}
 		packet.References = append(packet.References, ref)
@@ -380,15 +499,33 @@ func businessChainJSONFitsBudget(value interface{}, budget int) bool {
 	return ai.EstimateTextTokens(probe.String()) <= budget
 }
 
-func persistBusinessChainIndex(db *gorm.DB, task *models.ScanTask, x *businessChainIndex) error {
+func businessSummariesAgentID(sourceScopes ...string) string {
+	srcScope := resolveCheckpointSourceScope(nil, sourceScopes...)
+	if tag := shortCheckpointScopeTag(srcScope); tag != "" {
+		return "business_summaries:" + tag
+	}
+	return "business_summaries"
+}
+
+func persistBusinessChainIndex(db *gorm.DB, task *models.ScanTask, x *businessChainIndex, sourceScopes ...string) error {
 	if db == nil || task == nil {
 		return nil
 	}
-	// Replace only task-owned derived navigation snapshots, atomically. Resume
-	// must not append another full repository index every time it is retried.
+	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
+	agentID := businessSummariesAgentID(srcScope)
+	phases := []string{"business_function_summaries", "business_chain_plan", businessSummaryPartsPhase, businessSummaryManifestPhase}
+	// Replace only task- and repository-owned derived navigation snapshots, atomically.
+	// Resume must not append another full repository index every time it is retried,
+	// and a subsequent repository in a multi-repo task must not delete an earlier repository's index.
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Unscoped().Where("task_id = ? AND phase IN ?", task.ID, []string{"business_function_summaries", "business_chain_plan", businessSummaryPartsPhase, businessSummaryManifestPhase}).Delete(&models.AgentCheckpoint{}).Error; err != nil {
-			return err
+		var delErr error
+		if srcScope == "" {
+			delErr = tx.Unscoped().Where("task_id = ? AND phase IN ?", task.ID, phases).Delete(&models.AgentCheckpoint{}).Error
+		} else {
+			delErr = tx.Unscoped().Where("task_id = ? AND agent_id = ? AND phase IN ?", task.ID, agentID, phases).Delete(&models.AgentCheckpoint{}).Error
+		}
+		if delErr != nil {
+			return delErr
 		}
 		// Serialize only the pending insert window, rather than holding the
 		// JSON for every function alongside the complete in-memory graph.
@@ -412,7 +549,7 @@ func persistBusinessChainIndex(db *gorm.DB, task *models.ScanTask, x *businessCh
 					return err
 				}
 			}
-			rows = append(rows, models.AgentCheckpoint{TaskID: task.ID, AgentID: "business_summaries", AgentName: "Independent Business Chain Audit", Phase: phase, Iteration: iteration, StateJSON: raw})
+			rows = append(rows, models.AgentCheckpoint{TaskID: task.ID, AgentID: agentID, AgentName: "Independent Business Chain Audit", Phase: phase, Iteration: iteration, StateJSON: raw})
 			bytes += len(raw)
 			if len(rows) == 16 || bytes >= 4*1024*1024 {
 				return flush()
@@ -424,11 +561,19 @@ func persistBusinessChainIndex(db *gorm.DB, task *models.ScanTask, x *businessCh
 			for _, id := range x.ordered[start:min(start+64, len(x.ordered))] {
 				batch = append(batch, x.summaries[id])
 			}
-			if err := writeBusinessSummaryCheckpoint(start/64, x.fingerprint, map[string]interface{}{"policy": ai.BusinessChainPolicy, "source_fingerprint": x.fingerprint, "summaries": batch, "navigation_only": true}, appendRawCheckpoint); err != nil {
+			batchPayload := map[string]interface{}{"policy": ai.BusinessChainPolicy, "source_fingerprint": x.fingerprint, "summaries": batch, "navigation_only": true}
+			if srcScope != "" {
+				batchPayload["source_scope"] = srcScope
+			}
+			if err := writeBusinessSummaryCheckpoint(start/64, x.fingerprint, batchPayload, appendRawCheckpoint); err != nil {
 				return err
 			}
 		}
-		plan, err := json.Marshal(map[string]interface{}{"policy": ai.BusinessChainPolicy, "source_fingerprint": x.fingerprint, "functions": len(x.ordered), "jobs": len(x.jobs), "gaps": x.gaps, "policy_excluded": x.excluded, "candidate_independent": true})
+		planPayload := map[string]interface{}{"policy": ai.BusinessChainPolicy, "source_fingerprint": x.fingerprint, "functions": len(x.ordered), "jobs": len(x.jobs), "gaps": x.gaps, "policy_excluded": x.excluded, "candidate_independent": true}
+		if srcScope != "" {
+			planPayload["source_scope"] = srcScope
+		}
+		plan, err := json.Marshal(planPayload)
 		if err != nil {
 			return fmt.Errorf("encode business-chain plan: %w", err)
 		}
@@ -439,35 +584,45 @@ func persistBusinessChainIndex(db *gorm.DB, task *models.ScanTask, x *businessCh
 	})
 }
 
-func restoreBusinessChainResults(db *gorm.DB, taskID string) map[string]ai.BusinessChainResult {
+func restoreBusinessChainResults(db *gorm.DB, taskID string, sourceScopes ...string) map[string]ai.BusinessChainResult {
 	results := map[string]ai.BusinessChainResult{}
 	if db == nil {
 		return results
 	}
+	srcScope := resolveCheckpointSourceScope(nil, sourceScopes...)
 	var checkpoints []models.AgentCheckpoint
 	if db.Where("task_id = ? AND phase = ?", taskID, "business_chain_audit").Order("created_at ASC").Find(&checkpoints).Error != nil {
 		return results
 	}
 	for _, checkpoint := range checkpoints {
 		var state struct {
-			Policy string                 `json:"policy"`
-			Result ai.BusinessChainResult `json:"result"`
+			Policy      string                 `json:"policy"`
+			SourceScope string                 `json:"source_scope"`
+			Result      ai.BusinessChainResult `json:"result"`
 		}
 		if json.Unmarshal([]byte(checkpoint.StateJSON), &state) == nil && state.Policy == ai.BusinessChainPolicy && state.Result.Status == "completed" {
+			if srcScope != "" && state.SourceScope != srcScope {
+				continue
+			}
 			results[state.Result.JobID] = state.Result
 		}
 	}
 	return results
 }
 
-func recordBusinessChainProgress(db *gorm.DB, task *models.ScanTask, p ai.BusinessChainProgress) {
+func recordBusinessChainProgress(db *gorm.DB, task *models.ScanTask, p ai.BusinessChainProgress, sourceScopes ...string) {
 	if task == nil {
 		return
 	}
+	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
 	message := fmt.Sprintf("独立业务链审计：已完成 %d/%d，未完成 %d，运行中 %d；任务=%s", p.Completed, p.Planned, p.Failed, p.Active, p.Result.JobID[:min(12, len(p.Result.JobID))])
 	provider := ai.CurrentLLMTaskConcurrency(task.ID)
 	recordAgentEvent(db, task.ID, "business_chain_audit", "business_chain", "Business Chain Audit", "analysis", "llm_business_chain", p.Result.Status, message, map[string]interface{}{"policy": ai.BusinessChainPolicy, "planned_inputs": p.Planned, "completed_inputs": p.Completed, "failed_inputs": p.Failed, "active_units": p.Active, "findings_total": p.FindingsTotal, "provider_active": provider.Active, "provider_queued": provider.Queued, "provider_limit": provider.Limit, "stage_finished": p.Completed+p.Failed == p.Planned && p.Active == 0, "job_id": p.Result.JobID, "gaps": p.Result.Gaps})
 	if p.Result.Status == "completed" || p.Result.Status == "incomplete" {
-		recordAgentCheckpoint(db, task.ID, "business_chain_audit", "Independent Business Chain Audit", "business_chain_audit", p.Completed+p.Failed, map[string]interface{}{"policy": ai.BusinessChainPolicy, "result": p.Result})
+		checkpointState := map[string]interface{}{"policy": ai.BusinessChainPolicy, "result": p.Result}
+		if srcScope != "" {
+			checkpointState["source_scope"] = srcScope
+		}
+		recordAgentCheckpoint(db, task.ID, "business_chain_audit", "Independent Business Chain Audit", "business_chain_audit", p.Completed+p.Failed, checkpointState)
 	}
 }

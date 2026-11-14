@@ -44,6 +44,14 @@ func remediationSourceFingerprint(source RemediationSource) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+func isRemediationTemplateResource(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".jsp", ".jspx", ".sql", ".yarnrc", ".lock", ".md", ".txt", ".html", ".htm", ".ftl", ".twig", ".erb", ".vue":
+		return true
+	}
+	return false
+}
+
 // GenerateFindingRemediation is separate from verification. Failures never
 // alter a verdict or erase a source-backed finding. No source is compacted to
 // fit a model budget: a partial function cannot become a copyable replacement.
@@ -51,6 +59,10 @@ func GenerateFindingRemediation(ctx context.Context, llm LLMAdapter, finding Fin
 	result := FindingRemediation{Status: "unavailable", FilePath: source.FilePath, Line: source.Line, EndLine: source.EndLine}
 	if strings.EqualFold(strings.TrimSpace(finding.Scanner), "trivy") {
 		result.Status, result.Reason = "not_applicable", "Trivy 发现保留扫描器的升级或配置修复建议。"
+		return result, nil
+	}
+	if isRemediationTemplateResource(source.FilePath) {
+		result.Status, result.Reason = "not_applicable", "JSP/SQL 等模板或静态数据文件不适用独立函数源码替换，请参考修复建议人工整改。"
 		return result, nil
 	}
 	if normalizeVerificationStatus(finding.VerificationStatus) != "confirmed" {
@@ -119,7 +131,7 @@ Preserve the original callable signature, parameter names (including destructuri
 		payload["supporting_scanned_source"] = supporting
 	}
 	validationReason, feedback, previousReplacement := "", "", ""
-	for attempt := 0; attempt < 2; attempt++ {
+	for attempt := 0; attempt < 3; attempt++ {
 		if err := ctx.Err(); err != nil {
 			result.Reason = "修复代码生成已取消或超时，请重试。"
 			return result, err
@@ -382,7 +394,7 @@ func remediationCodeSignature(path, code string) (string, bool) {
 		return remediationPythonSourceSignature(code)
 	}
 	blocks, problem := remediationBraceBlocks(code)
-	if problem != "" || len(blocks) != 1 || !blocks[0].callable {
+	if problem != "" || len(blocks) != 1 || !(blocks[0].callable || blocks[0].classDecl) {
 		return "", false
 	}
 	return blocks[0].header, true

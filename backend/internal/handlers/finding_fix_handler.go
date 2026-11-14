@@ -61,7 +61,14 @@ func (h *Handler) generateFindingFixCode(c *gin.Context, generate findingFixGene
 	if ai.RuntimeConfigAvailable(runtime) {
 		adapter = ai.NewAdapterWithRuntimeConfig(runtime)
 	}
-	updated, result, err := generate(ctx, adapter, "", finding)
+	rootPath := ""
+	if project != nil {
+		switch strings.ToLower(strings.TrimSpace(project.RepoType)) {
+		case "upload", "local":
+			rootPath = strings.TrimSpace(project.RepoURL)
+		}
+	}
+	updated, result, err := generate(ctx, adapter, rootPath, finding)
 	if err != nil {
 		c.JSON(http.StatusBadGateway, gin.H{"error": "fix_generation_failed", "message": "修复代码生成失败，请稍后重试。"})
 		return
@@ -83,6 +90,9 @@ func findingFixExclusionReason(finding models.Finding) string {
 	_ = json.Unmarshal([]byte(finding.EvidenceJSON), &evidence)
 	if strings.EqualFold(strings.TrimSpace(finding.Scanner), "trivy") || strings.EqualFold(strings.TrimSpace(evidence.Tool), "trivy") {
 		return "Trivy 发现保留原始修复建议，不生成函数替换代码。"
+	}
+	if scan.IsTemplateOrStaticResource(finding.FilePath) {
+		return "JSP/SQL 等模板或静态数据文件不适用独立函数源码替换，请参考修复建议人工整改。"
 	}
 	switch strings.ToLower(strings.TrimSpace(finding.Status)) {
 	case "false_positive", "ignored":

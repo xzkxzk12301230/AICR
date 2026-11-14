@@ -183,7 +183,7 @@ func TestBusinessChainSourceBindingBudgetAndUnresolvedCalls(t *testing.T) {
 			t.Fatal("unbound summary")
 		}
 		for _, call := range s.Calls {
-			hasUnresolved = hasUnresolved || call.Resolution == "unresolved_or_external"
+			hasUnresolved = hasUnresolved || len(call.Targets) == 0 && call.Resolution != "resolved"
 		}
 		for _, fact := range s.Facts {
 			hasReturn = hasReturn || fact.Kind == "return"

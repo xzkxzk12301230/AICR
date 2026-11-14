@@ -14,7 +14,7 @@ import (
 // every path. Name-based sanitizer models (escapeHtml(, sanitizeFilename(,
 // isSafeRedirect() would otherwise accept an attacker-written no-op as
 // protection, and so would a model reading the call site only.
-const noopSanitizerPolicy = "noop-sanitizer-v1"
+const noopSanitizerPolicy = "noop-sanitizer-v2-abrupt-control-flow"
 
 const (
 	noopKindIdentity   = "identity_return"
@@ -168,13 +168,14 @@ func recordExpressionDefinition(index *noopSanitizerIndex, rel string, line int,
 // classifyNoopBody reports whether every return hands back a parameter
 // unchanged (and no parameter is reassigned), or every return is literal true.
 // Bodies without a return (validators that throw) and bodies with nested
-// functions are treated as effective.
+// functions or abrupt control flow are not proven no-ops. This does not
+// establish defense effectiveness; callers still need source-backed checks.
 func classifyNoopBody(body []semanticToken, parameters map[string]bool, name string) (bool, string) {
 	identityReturns, trueReturns, otherReturns := 0, 0, 0
 	for j := 0; j < len(body); j++ {
 		text := body[j].text
 		switch text {
-		case "function", "func", "fn", "lambda", "=>":
+		case "function", "func", "fn", "lambda", "=>", "throw", "panic", "abort", "die", "exit":
 			return false, ""
 		}
 		if body[j].kind == "identifier" && parameters[strings.TrimLeft(text, "$")] && j+1 < len(body) {
@@ -304,6 +305,9 @@ var pythonReassignment = regexp.MustCompile(`^([A-Za-z_]\w*)\s*(?:[+\-*/|&]?=)[^
 func classifyPythonNoopBody(body []string, parameters map[string]bool, name string) (bool, string) {
 	identityReturns, trueReturns := 0, 0
 	for _, statement := range body {
+		if strings.HasPrefix(strings.TrimSpace(statement), "raise ") || strings.TrimSpace(statement) == "raise" || strings.HasPrefix(strings.TrimSpace(statement), "assert ") {
+			return false, ""
+		}
 		if cut := strings.Index(statement, " #"); cut >= 0 {
 			statement = strings.TrimSpace(statement[:cut])
 		}

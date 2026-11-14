@@ -70,14 +70,24 @@ type databaseImportPayload struct {
 	OAuthLoginStates       []databaseBackupOAuthLoginState `json:"oauth_login_states"`
 }
 
-func saveImportedRows[T any](db *gorm.DB, items []T) int {
+func saveImportedRows[T any](db *gorm.DB, table string, items []T) (int, error) {
 	count := 0
 	for _, item := range items {
-		if err := db.Save(&item).Error; err == nil {
-			count++
+		if err := db.Save(&item).Error; err != nil {
+			return count, fmt.Errorf("import %s: %w", table, err)
 		}
+		count++
 	}
-	return count
+	return count, nil
+}
+
+func saveImportedTable[T any](db *gorm.DB, imported gin.H, table string, items []T) error {
+	count, err := saveImportedRows(db, table, items)
+	if err != nil {
+		return err
+	}
+	imported[table] = count
+	return nil
 }
 
 func (h *Handler) DatabaseExport(c *gin.Context) {
@@ -188,36 +198,63 @@ func (h *Handler) DatabaseImport(c *gin.Context) {
 	defer releaseImport()
 	imported := gin.H{}
 	if err := h.DB.Transaction(func(tx *gorm.DB) error {
-		imported["departments"] = saveImportedRows(tx, payload.Departments)
-		imported["users"] = saveImportedRows(tx, restoreBackupUsers(payload.Users))
-		imported["api_tokens"] = saveImportedRows(tx, restoreBackupAPITokens(payload.APITokens))
-		imported["projects"] = saveImportedRows(tx, payload.Projects)
-		imported["project_members"] = saveImportedRows(tx, payload.ProjectMembers)
-		imported["project_repositories"] = saveImportedRows(tx, payload.ProjectRepositories)
-		imported["ssh_credentials"] = saveImportedRows(tx, restoreBackupSSHCredentials(payload.SSHCredentials))
-		imported["git_credentials"] = saveImportedRows(tx, restoreBackupGitCredentials(payload.GitCredentials))
-		imported["llm_configs"] = saveImportedRows(tx, restoreBackupLLMConfigs(payload.LLMConfigs))
-		imported["audit_rule_sets"] = saveImportedRows(tx, payload.AuditRuleSets)
-		imported["audit_rule_set_versions"] = saveImportedRows(tx, payload.AuditRuleSetVersions)
-		imported["audit_rules"] = saveImportedRows(tx, payload.AuditRules)
-		imported["prompt_templates"] = saveImportedRows(tx, payload.PromptTemplates)
-		imported["system_settings"] = saveImportedRows(tx, payload.SystemSettings)
-		imported["scan_tasks"] = saveImportedRows(tx, payload.ScanTasks)
-		imported["benchmark_cases"] = saveImportedRows(tx, payload.BenchmarkCases)
-		imported["benchmark_runs"] = saveImportedRows(tx, payload.BenchmarkRuns)
-		imported["findings"] = saveImportedRows(tx, payload.Findings)
-		imported["finding_chain_nodes"] = saveImportedRows(tx, payload.FindingChainNodes)
-		imported["finding_chain_edges"] = saveImportedRows(tx, payload.FindingChainEdges)
-		imported["finding_review_knowledge"] = saveImportedRows(tx, payload.FindingReviewKnowledge)
-		imported["finding_suppressions"] = saveImportedRows(tx, payload.FindingSuppressions)
-		imported["agent_events"] = saveImportedRows(tx, payload.AgentEvents)
-		imported["agent_checkpoints"] = saveImportedRows(tx, payload.AgentCheckpoints)
-		imported["instant_analyses"] = saveImportedRows(tx, payload.InstantAnalyses)
-		imported["scan_schedules"] = saveImportedRows(tx, payload.ScanSchedules)
-		imported["repository_webhooks"] = saveImportedRows(tx, payload.RepositoryWebhooks)
-		imported["fix_proposals"] = saveImportedRows(tx, payload.FixProposals)
-		imported["audit_logs"] = saveImportedRows(tx, payload.AuditLogs)
-		imported["oauth_login_states"] = saveImportedRows(tx, restoreBackupOAuthLoginStates(payload.OAuthLoginStates))
+		steps := []func() error{
+			func() error { return saveImportedTable(tx, imported, "departments", payload.Departments) },
+			func() error { return saveImportedTable(tx, imported, "users", restoreBackupUsers(payload.Users)) },
+			func() error {
+				return saveImportedTable(tx, imported, "api_tokens", restoreBackupAPITokens(payload.APITokens))
+			},
+			func() error { return saveImportedTable(tx, imported, "projects", payload.Projects) },
+			func() error { return saveImportedTable(tx, imported, "project_members", payload.ProjectMembers) },
+			func() error {
+				return saveImportedTable(tx, imported, "project_repositories", payload.ProjectRepositories)
+			},
+			func() error {
+				return saveImportedTable(tx, imported, "ssh_credentials", restoreBackupSSHCredentials(payload.SSHCredentials))
+			},
+			func() error {
+				return saveImportedTable(tx, imported, "git_credentials", restoreBackupGitCredentials(payload.GitCredentials))
+			},
+			func() error {
+				return saveImportedTable(tx, imported, "llm_configs", restoreBackupLLMConfigs(payload.LLMConfigs))
+			},
+			func() error { return saveImportedTable(tx, imported, "audit_rule_sets", payload.AuditRuleSets) },
+			func() error {
+				return saveImportedTable(tx, imported, "audit_rule_set_versions", payload.AuditRuleSetVersions)
+			},
+			func() error { return saveImportedTable(tx, imported, "audit_rules", payload.AuditRules) },
+			func() error { return saveImportedTable(tx, imported, "prompt_templates", payload.PromptTemplates) },
+			func() error { return saveImportedTable(tx, imported, "system_settings", payload.SystemSettings) },
+			func() error { return saveImportedTable(tx, imported, "scan_tasks", payload.ScanTasks) },
+			func() error { return saveImportedTable(tx, imported, "benchmark_cases", payload.BenchmarkCases) },
+			func() error { return saveImportedTable(tx, imported, "benchmark_runs", payload.BenchmarkRuns) },
+			func() error { return saveImportedTable(tx, imported, "findings", payload.Findings) },
+			func() error { return saveImportedTable(tx, imported, "finding_chain_nodes", payload.FindingChainNodes) },
+			func() error { return saveImportedTable(tx, imported, "finding_chain_edges", payload.FindingChainEdges) },
+			func() error {
+				return saveImportedTable(tx, imported, "finding_review_knowledge", payload.FindingReviewKnowledge)
+			},
+			func() error {
+				return saveImportedTable(tx, imported, "finding_suppressions", payload.FindingSuppressions)
+			},
+			func() error { return saveImportedTable(tx, imported, "agent_events", payload.AgentEvents) },
+			func() error { return saveImportedTable(tx, imported, "agent_checkpoints", payload.AgentCheckpoints) },
+			func() error { return saveImportedTable(tx, imported, "instant_analyses", payload.InstantAnalyses) },
+			func() error { return saveImportedTable(tx, imported, "scan_schedules", payload.ScanSchedules) },
+			func() error {
+				return saveImportedTable(tx, imported, "repository_webhooks", payload.RepositoryWebhooks)
+			},
+			func() error { return saveImportedTable(tx, imported, "fix_proposals", payload.FixProposals) },
+			func() error { return saveImportedTable(tx, imported, "audit_logs", payload.AuditLogs) },
+			func() error {
+				return saveImportedTable(tx, imported, "oauth_login_states", restoreBackupOAuthLoginStates(payload.OAuthLoginStates))
+			},
+		}
+		for _, step := range steps {
+			if err := step(); err != nil {
+				return err
+			}
+		}
 		return nil
 	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "import_failed", "message": err.Error()})
@@ -325,6 +362,12 @@ func clearAnalysisDatabase(tx *gorm.DB) error {
 	}
 	if err := tx.Where("source_type = ?", "scan_task").Delete(&models.Notification{}).Error; err != nil {
 		return fmt.Errorf("hide scan notifications: %w", err)
+	}
+	if err := tx.Where("1 = 1").Delete(&models.FindingTrack{}).Error; err != nil {
+		return fmt.Errorf("clear finding tracks: %w", err)
+	}
+	if err := tx.Where("key = ?", "findingtrack.reconcile_watermark").Delete(&models.SystemSetting{}).Error; err != nil {
+		return fmt.Errorf("reset findingtrack watermark: %w", err)
 	}
 	return nil
 }

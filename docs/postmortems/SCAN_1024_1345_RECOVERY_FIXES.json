@@ -1,0 +1,199 @@
+{
+  "log_export": "scan-tasks-since-1024-1345",
+  "analysis_date": "2026-10-25",
+  "baseline": {
+    "tasks": [
+      {
+        "project": "idurar-erp-crm-master-1024-13h45",
+        "task_id": "0629ce35-c7cf-4976-8e31-c3d10fadcbed",
+        "business_chain_jobs": 115,
+        "business_chain_incomplete": 22,
+        "candidate_recovery_incomplete": 20,
+        "scan_policy": "business-chain-v12-source-gap-diagnostics"
+      },
+      {
+        "project": "java-1024-13h45",
+        "task_id": "0fac51f8-fec7-4201-b9ed-90c7fd487bbe",
+        "business_chain_jobs": 37,
+        "business_chain_incomplete": 1,
+        "candidate_recovery_incomplete": 2,
+        "scan_policy": "business-chain-v12-source-gap-diagnostics"
+      },
+      {
+        "project": "jshERP-master-1024-13h45",
+        "task_id": "e01c1ca3-ab71-4f73-8af1-690560d565f4",
+        "business_chain_jobs": 750,
+        "business_chain_incomplete": 175,
+        "candidate_recovery_incomplete": 109,
+        "scan_policy": "business-chain-v12-source-gap-diagnostics"
+      },
+      {
+        "project": "monica-main-1024-13h45",
+        "task_id": "1392ea30-52e7-4772-b1de-e42b478bf86d",
+        "business_chain_jobs": 912,
+        "business_chain_incomplete": 226,
+        "candidate_recovery_incomplete": 18,
+        "scan_policy": "business-chain-v12-source-gap-diagnostics"
+      }
+    ],
+    "business_chain_jobs": 1814,
+    "business_chain_incomplete": 424,
+    "candidate_recovery_incomplete": 149,
+    "llm_request_events": {
+      "started": 14056,
+      "completed": 14053,
+      "failed": 3
+    },
+    "sse_business_error_events": 0,
+    "failed_attempts": [
+      {
+        "task": "e01c1ca3-ab71-4f73-8af1-690560d565f4",
+        "stage": "analyzer",
+        "unit": "aicr-135c3bcb1b11749f8de3",
+        "attempt": "1",
+        "http_status": 502
+      },
+      {
+        "task": "1392ea30-52e7-4772-b1de-e42b478bf86d",
+        "stage": "business_chain_audit",
+        "unit": "a665a96c2e26b5abc4b0208d5578e78c66e11a8432c963d7ff56be2b1a3f4ef7",
+        "attempt": "1",
+        "http_status": 502
+      },
+      {
+        "task": "e01c1ca3-ab71-4f73-8af1-690560d565f4",
+        "stage": "business_chain_audit",
+        "unit": "7736903ec5dc16bed0bb6ae767e88f73715520823d4716b29575ba166e713eea",
+        "attempt": "1",
+        "http_status": 504
+      }
+    ],
+    "successful_second_attempts": [
+      {
+        "task": "e01c1ca3-ab71-4f73-8af1-690560d565f4",
+        "stage": "analyzer",
+        "unit": "aicr-135c3bcb1b11749f8de3",
+        "attempt": "2"
+      },
+      {
+        "task": "1392ea30-52e7-4772-b1de-e42b478bf86d",
+        "stage": "business_chain_audit",
+        "unit": "a665a96c2e26b5abc4b0208d5578e78c66e11a8432c963d7ff56be2b1a3f4ef7",
+        "attempt": "2"
+      },
+      {
+        "task": "e01c1ca3-ab71-4f73-8af1-690560d565f4",
+        "stage": "business_chain_audit",
+        "unit": "7736903ec5dc16bed0bb6ae767e88f73715520823d4716b29575ba166e713eea",
+        "attempt": "2"
+      }
+    ]
+  },
+  "confirmed_causes_and_fixes": [
+    {
+      "cause": "52 jshERP jobs misclassified supported callers requests as unsupported_request",
+      "fix": "Resolve qualified Java/PHP member identities via declaration and incoming call indexes; retain caller scope, ambiguity, read failures and pagination. Missing callers remain unknown."
+    },
+    {
+      "cause": "No-new-source exit discarded later novel retrieval feedback",
+      "fix": "Track feedback actually delivered and allow new feedback within the existing bounded stage budget."
+    },
+    {
+      "cause": "Repeated verification error text blocked repair even after different source was delivered",
+      "fix": "Deduplicate by error plus actually delivered source fingerprint; retain two field-repair attempts."
+    },
+    {
+      "cause": "Confirmer appended a taint role schema after converting a logic candidate prompt",
+      "fix": "Apply candidate role contract after the final independent-review instruction is appended."
+    },
+    {
+      "cause": "Off-by-one lines and invalid evidence IDs repeatedly failed source contracts",
+      "fix": "Provide immutable host evidence_id and evidence_offset hints for the cited supplied source; permit one changed-coordinate repair; never rewrite or accept the returned verdict automatically."
+    },
+    {
+      "cause": "Different subranges of already supplied identical source counted as new business-chain evidence",
+      "fix": "Require unseen source bytes for progress; recognize only one complete containing interval with identical source lines, preserving reconciliation and new/changed/truncated source."
+    },
+    {
+      "cause": "Discovery returned inventory_not_found together with host-verified missing directory and failed the absent-source terminal predicate",
+      "fix": "Require per-request host provenance; distinguish redundant inventory diagnostics from mixed gaps. Retain incomplete/needs_review and require missing source to be supplied."
+    },
+    {
+      "cause": "Offline diagnostic script read legacy lookup_reviews rather than the persisted source_lookup_reviews key",
+      "fix": "Prefer persisted key; retain legacy fallback and regenerate current gap breakdown. Separate reference misses, ambiguity and navigation-window diagnostics."
+    }
+  ],
+  "validation": {
+    "status": "passed",
+    "backend_command": "go test ./... -count=1",
+    "backend_exit_code": 0,
+    "backend_log": "backend/.go-cache/scan1025-full-test-final.log",
+    "ai_package_seconds": 10.103,
+    "scan_package_seconds": 39.526,
+    "offline_summary_tests": "python -m unittest discover -s scripts -p test_summarize_business_chain_gaps.py (2 passed)",
+    "diff_check": "passed",
+    "coverage": [
+      "Real checkpoint caller source replay and missing/ambiguous identity boundaries",
+      "Bare-method unbound navigation compatibility and qualified-method isolation",
+      "Source pagination, cancellation and unread-source failures",
+      "Novel feedback and source-aware bounded verification repairs",
+      "Final Confirmer logic/taint role schema isolation",
+      "Per-request missing-source provenance, conflicting targets and complete-context handling",
+      "Missing-source candidate retained as needs_review with real repository resolver",
+      "Changed citation coordinates, repeated errors, already-supplied intervals and new-source boundaries"
+    ],
+    "online_rescan_performed": false,
+    "deployed": false
+  },
+  "limits": [
+    "The 424 business-chain and 149 candidate warning counts are the original log baseline, not post-fix results.",
+    "The extracted caller fixture is a bounded source replay, not a rescan of the complete repository.",
+    "Missing upload contents, external/deployment facts, unresolved dispatch and invalid model conclusions remain incomplete; these fixes do not turn them into safe or confirmed findings.",
+    "Two idurar NoSQL candidates labeled CWE-89 still require classification correction and source-backed verification; the SQL contract was not bypassed."
+  ],
+  "new_policy_identifiers": {
+    "business_chain_audit_policy": "business-chain-v13-scoped-absence-coordinate-repair",
+    "evidence_recovery_policy": "evidence-recovery-v18-source-aware-progress",
+    "evidence_lookup_policy": "structured-discovery-callers-20261025",
+    "llm_verification_repair_policy": "single-verdict-source-only-role-consistent-v7",
+    "llm_response_transport_policy": "compatible-sse-json-classified-errors-v2"
+  },
+  "duplicate_source_evidence": [
+    {
+      "project": "idurar",
+      "job_prefix": "826060b474b9",
+      "rounds": [
+        6
+      ]
+    },
+    {
+      "project": "idurar",
+      "job_prefix": "195ca6556261",
+      "rounds": [
+        4
+      ]
+    },
+    {
+      "project": "jshERP",
+      "job_prefix": "ce3b3e1c2c65",
+      "rounds": [
+        8
+      ]
+    },
+    {
+      "project": "monica",
+      "job_prefix": "71cd028357aa",
+      "rounds": [
+        5,
+        6
+      ]
+    },
+    {
+      "project": "monica",
+      "job_prefix": "d52fae896321",
+      "rounds": [
+        4
+      ]
+    }
+  ]
+}

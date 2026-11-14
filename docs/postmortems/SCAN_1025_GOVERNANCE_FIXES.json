@@ -1,0 +1,145 @@
+{
+  "date": "2026-10-25",
+  "status": "implemented_and_tested_locally",
+  "scope": "依赖事实导航、输入选择及读取诊断、预算与窗口处理、风险分级后续工单，以及已核实的 Express/PHP 检索缺陷。",
+  "changes": [
+    {
+      "area": "verified_dependency_navigation",
+      "implementation": [
+        "backend/internal/services/scan/repository_dependency_facts.go",
+        "backend/internal/services/ai/dependency_navigation.go"
+      ],
+      "behavior": "从扫描选择内的 composer.json/composer.lock/package.json/package-lock.json/pom.xml 提取已知依赖声明；区分声明约束与锁定版本，不声称部署版本。按清单目录及当前批次/候选路径限定作用范围。",
+      "stages": [
+        "scanner",
+        "analyzer_batch",
+        "analyzer_single",
+        "confirmer",
+        "business_chain_audit",
+        "evidence_recovery"
+      ],
+      "safety_boundary": "指导核验本地参数、配置、覆盖和实际调用；依赖源码缺失保持 unknown/needs_review，不按方法名改为 not_applicable。自定义阶段模板渲染后仍追加约束。",
+      "limits": "仅读取被选择的清单；清单导航解析有 4 MiB 上限，未知依赖及缺失/不可解析清单不生成事实。此限制不是通用源码读取上限。"
+    },
+    {
+      "area": "source_input_provenance",
+      "implementation": [
+        "backend/internal/services/scan/source_selection_inventory.go",
+        "backend/internal/services/ai/evidence_request_status.go"
+      ],
+      "behavior": "新增 source_selection 准备检查点，记录实际选择、显式排除规则、目标范围、默认排除目录、生成代码、大小和枚举完整性；同时保存语义索引实际读取覆盖。每次补证请求记录 source_scope，结合原有 actual_targets/continuations 呈现实际读取及分页。",
+      "read_limit_bytes": 33554432,
+      "limits": "选择清单不等于已读证明。vendor/node_modules 等排除目录以子树记录，不枚举其中所有文件；读取失败/路径不存在/不在选择中保持不同含义。旧日志缺少原始上传树时不能回填猜测。"
+    },
+    {
+      "area": "lookup_and_reference_windows",
+      "implementation": [
+        "backend/internal/services/scan/repository_express_config.go",
+        "backend/internal/services/scan/repository_semantic_callers.go",
+        "backend/internal/services/scan/repository_symbol_references.go"
+      ],
+      "behavior": [
+        "Express 配置查询的标签是实际导出路由模块文件名时，读取该模块注册源码；不把不存在的防护函数替换为模块。",
+        "PHP 类引用查询保持类身份，不再误选首个 rules/execute 方法；支持完整命名空间类名及前导反斜杠。动态分派/接收者未知仍不视为可达证明。",
+        "取消引用内部 8 文件/12 窗口的静默裁剪，发现上限仍为 40 处，所有已发现区间进入统一 24 引用窗口，超出部分产生精确续读请求。"
+      ]
+    },
+    {
+      "area": "budget",
+      "implementation": [
+        "backend/internal/services/ai/business_chain_state.go",
+        "backend/internal/services/ai/business_chain_usage.go",
+        "backend/internal/services/ai/business_chain_prompt_view.go",
+        "backend/internal/services/ai/evidence_recovery.go"
+      ],
+      "behavior": "保留上一轮已验证的成功用量结算、存储哈希精简与重复源码切片去重；本轮补齐引用窗口的真实分页。预算/窗口失败进入有优先级的处理队列，不能仅记录后忽略。",
+      "limits_unchanged": {
+        "token_reservation_limit": 512000,
+        "logical_calls": 14,
+        "provider_attempts": 42
+      }
+    },
+    {
+      "area": "risk_ranked_work_and_metrics",
+      "implementation": [
+        "backend/internal/services/scan/scan_followup.go",
+        "backend/internal/handlers/review_queue_handler.go",
+        "scripts/export_scan_followups.py"
+      ],
+      "behavior": "新增 followup 队列，把缺源码、检索停滞、契约、执行失败及预算/窗口分别分流。P0/P1 保留安全复核标记，已有人工漏洞判定队列及写入权限不变；每个候选保留独立缺口，不因同根因分组丢失请求。",
+      "api": "GET /api/v1/findings/review-queue?queue=followup&scan_task_id=<task-id>&page=1&page_size=20",
+      "api_notes": "使用原有用户/部门项目可见性过滤。该接口是只读处理队列；followup ID 不可作为批量漏洞裁决的人工 review cluster ID。",
+      "metrics": "quality_metrics_json.evidence_followup；离线导出另含业务链主停止原因、候选阻断状态、优先级、调用与预留额度、提示词/自定义模板/源码指纹及策略版本。",
+      "trend_notes": "仅匹配同项目同源码指纹；单独标记策略/提示词/模型条件变化。reserved_tokens 不是账单用量，不从告警下降推算准确率。抽样确认/驳回质量显式标记未评估。"
+    }
+  ],
+  "policies": {
+    "business_chain_audit_policy": "business-chain-v15-scoped-manifest-navigation",
+    "evidence_recovery_policy": "evidence-recovery-v20-manifest-source-provenance",
+    "evidence_lookup_policy": "structured-class-caller-window-provenance-20261025",
+    "dependency_navigation_policy": "scoped-manifest-navigation-v1",
+    "source_selection_policy": "selection-read-provenance-v1",
+    "evidence_followup_policy": "risk-ranked-evidence-followup-v1"
+  },
+  "verification": {
+    "backend_command": "go test ./... -count=1",
+    "backend_exit": 0,
+    "backend_log": "backend/.go-cache/scan1025-governance-final.log",
+    "python_command": "python -m unittest discover -s scripts -p test_export_scan_followups.py",
+    "python_tests_passed": 3,
+    "regressions": [
+      "清单事实按模块隔离并区分约束/锁定版本",
+      "自定义单条/批量 Analyzer 模板仍获得事实与未知约束",
+      "300KB SQL 不因普通文件上限而从补证选择中消失",
+      "上传缺失、默认目录排除、显式排除和目标范围分别记录",
+      "Express 模块配置及 PHP 类查询定位",
+      "30 文件引用先供 24 个，其余 6 个完整续读",
+      "高危预算/网关/检索失败仍保持高优先级",
+      "导出只使用最新业务链状态，保留非 blocked 待复核候选，重复运行不合并",
+      "不同源码禁止趋势比较，策略改变显式披露"
+    ]
+  },
+  "artifacts": {
+    "current_followups": "docs/postmortems/SCAN_1025_FOLLOWUP_QUEUE.json",
+    "previous_baseline": "docs/postmortems/SCAN_1024_FOLLOWUP_BASELINE.json",
+    "work_items": 351,
+    "per_task": [
+      {
+        "task_id": "d09cce86-0cda-4c10-9c78-4b3c611c405a",
+        "export": "idurar-erp-crm-master-1025-08h45",
+        "incomplete_chains": 31,
+        "needs_review_candidates": 19,
+        "blocked_candidates": 11
+      },
+      {
+        "task_id": "769287f7-87e4-47cb-bb7e-8583126fe1f7",
+        "export": "idurar-erp-crm-master-1025-08h45_2",
+        "incomplete_chains": 31,
+        "needs_review_candidates": 20,
+        "blocked_candidates": 13
+      },
+      {
+        "task_id": "ecc9e8c3-dde4-4861-a4af-a7a617708d6e",
+        "export": "java-1025-08h45",
+        "incomplete_chains": 1,
+        "needs_review_candidates": 6,
+        "blocked_candidates": 3
+      },
+      {
+        "task_id": "90e6ff6b-7980-4ae9-a5dc-3487029e411a",
+        "export": "monica-main-1025-08h45",
+        "incomplete_chains": 223,
+        "needs_review_candidates": 20,
+        "blocked_candidates": 16
+      }
+    ]
+  },
+  "regenerate": "python scripts/export_scan_followups.py scan-tasks-since-1025-0844 --baseline docs/postmortems/SCAN_1024_FOLLOWUP_BASELINE.json --output docs/postmortems/SCAN_1025_FOLLOWUP_QUEUE.json",
+  "remaining_boundaries": [
+    "尚未部署或重新调用远端模型扫描，不能宣称旧告警已经闭合。",
+    "真实依赖实现/部署事实缺失仍保留未完成；没有把 framework API 或缺源码当作安全证明。",
+    "新增 SQL/NoSQL 类型区分指导语，既有候选保持不可变身份；错误标签的旧候选仍需逐项证据复核，不自动改 CWE 或降低验证契约。",
+    "平台未新增任意阶段独立重跑入口；队列动作表述为修正后重新扫描。",
+    "离线清单是待处理工作项，不是已确认漏洞，也不代表已经完成了人工复核。"
+  ]
+}

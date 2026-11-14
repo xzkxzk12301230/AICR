@@ -35,7 +35,7 @@ func TestLogicPromptSchemaAndPreciseRepairDiagnostics(t *testing.T) {
 	if strings.Contains(p, `"role":"source|`) || !strings.Contains(p, `"role":"entry|`) {
 		t.Fatal("contradictory logic schema")
 	}
-	llm := &recoveryLLM{replies: []string{`{"verification_status":"rejected","verification_reason":"effective owner guard","defense_effectiveness":"effective"}`}}
+	llm := &recoveryLLM{replies: []string{`{"verification_status":"rejected","verification_reason":"effective owner guard","defense_effectiveness":"effective","chain_nodes":[{"role":"guard","file_path":"Guard.java","line":5,"evidence":"String Guard(String x) { return x; }"}]}`}}
 	d := findingVerificationDecision{VerificationStatus: "confirmed", ExternalControllability: "proven", VariableConnectivity: "proven", DangerousCall: "proven", DefenseEffectiveness: "absent", ChainNodes: []FindingChainNode{{Role: "source", Line: 3, Evidence: "input"}}}
 	input := AgentInput{ResolveFindingEvidence: func(context.Context, FindingInput, []EvidenceRequest) EvidenceLookupResult {
 		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef("Guard")}}

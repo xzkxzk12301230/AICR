@@ -181,8 +181,9 @@ type promptBudgetProvider interface {
 type completionObservationContextKey struct{}
 
 type completionObservation struct {
-	truncated      bool
-	reasoningChars int // thinking text the provider returned for this request
+	reportedInputTokens, reportedOutputTokens, reportedReasoningTokens *int
+	truncated                                                          bool
+	reasoningChars                                                     int // thinking text the provider returned for this request
 }
 
 func observeCompletion(ctx context.Context) (context.Context, *completionObservation) {
@@ -242,6 +243,10 @@ func IsContextOverflow(err error) bool {
 	var limitErr *PromptLimitError
 	if errors.As(err, &limitErr) {
 		return true
+	}
+	var providerErr *completionProviderError
+	if errors.As(err, &providerErr) {
+		return providerErr.kind == "context_overflow"
 	}
 	message := strings.ToLower(err.Error())
 	for _, fragment := range []string{"context_length_exceeded", "context length", "maximum context", "too many tokens", "token limit", "prompt is too long", "request too large", "上下文长度", "输入过长", "token数量超过"} {
@@ -358,6 +363,16 @@ func IsRetryableGatewayError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var providerErr *completionProviderError
+	if errors.As(err, &providerErr) {
+		return providerErr.kind == "gateway"
+	}
+	lowerText := strings.ToLower(err.Error())
+	for _, marker := range []string{"无可用渠道", "上游负载已饱和", "负载已饱和", "no available channel", "no_available_channel", "channel_not_found"} {
+		if strings.Contains(lowerText, marker) {
+			return true
+		}
+	}
 	// Use the first (outer) status, not an upstream status quoted in its body.
 	match := llmHTTPStatusPattern.FindStringSubmatch(err.Error())
 	if len(match) < 2 {
@@ -434,6 +449,24 @@ func isTransientLLMError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var finishErr *completionFinishError
+	if errors.As(err, &finishErr) {
+		return finishErr.retryable()
+	}
+	// A persistence outage must not become a provider retry just because its
+	// underlying database error mentions a reset/timeout.
+	if strings.Contains(err.Error(), "checkpoint_write_failed:") {
+		return false
+	}
+	var providerErr *completionProviderError
+	if errors.As(err, &providerErr) {
+		switch providerErr.kind {
+		case "unknown", "gateway", "rate_limit", "timeout":
+			return true
+		default:
+			return false
+		}
+	}
 	if IsRetryableGatewayError(err) {
 		return true
 	}
@@ -478,6 +511,10 @@ func providerDiskOverloaded(err error) bool {
 func IsFatalLLMProviderError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || IsContextOverflow(err) {
 		return false
+	}
+	var providerErr *completionProviderError
+	if errors.As(err, &providerErr) {
+		return providerErr.kind == "authentication" || providerErr.kind == "quota"
 	}
 	// Status takes precedence over "forbidden"/"authorization failed" text in
 	// a gateway body; do not latch a transient 403/500 in the fatal circuit.
@@ -656,4 +693,22 @@ func BudgetAgentContext(values map[string]string, totalTokens int) map[string]st
 		}
 	}
 	return result
+}
+
+// Optional provider usage is not inferred from characters or reserved output.
+func noteCompletionReportedUsage(ctx context.Context, input, output int, present bool, reasoning int, reasoningPresent bool) {
+	if ctx == nil || !present {
+		return
+	}
+	if o, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && o != nil {
+		if input >= 0 {
+			o.reportedInputTokens = &input
+		}
+		if output >= 0 {
+			o.reportedOutputTokens = &output
+		}
+		if reasoningPresent && reasoning >= 0 && reasoning <= output {
+			o.reportedReasoningTokens = &reasoning
+		}
+	}
 }

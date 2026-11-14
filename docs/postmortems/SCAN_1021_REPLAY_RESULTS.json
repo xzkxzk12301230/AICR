@@ -1,0 +1,13 @@
+{
+  "false_positive_rate": null,
+  "historical_provider_calls": 77,
+  "historical_reserved_tokens": 1990598,
+  "note": "Offline recorded-output replay; new model quality and online latency were not measured.",
+  "online_closure_rate": null,
+  "recorded_cases": 24,
+  "recorded_contract_failures": 2,
+  "replay_elapsed_ms": 44,
+  "replay_model_tokens": 0,
+  "replay_provider_calls": 0,
+  "source_id_roundtrips": 380
+}

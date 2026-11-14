@@ -328,6 +328,7 @@ function_code 返回包含问题的完整函数或方法。
 			"change_risk_profile": strings.TrimSpace(scopedInput.Context["change_risk_profile"]),
 		})
 		prompt = appendAgentContextBlock(prompt, "Project custom LLM/hybrid audit rules:", customRules)
+		prompt += "\n" + dependencyNavigationForBatch(scopedInput, batch)
 		prompt = appendScannerAuditInfo(prompt, scopedInput)
 		specializedAudit := scannerBatchSpecializedAudit(scopedInput, batch)
 		if specializedAudit != "" {
@@ -616,6 +617,17 @@ func (a *ScannerAgent) executeParallel(ctx context.Context, input AgentInput) (*
 	liveFailed := make(map[string]bool)
 	activeBatches := make(map[int]bool)
 	liveFindingsTotal := len(input.ScannerResumeFindings)
+	if input.Progress != nil && len(completed) > 0 && len(pending) > 0 {
+		input.Progress(AgentProgress{
+			Agent:           AgentScanner,
+			UnitID:          "resume_notice",
+			Status:          "running",
+			PlannedInputs:   len(planned),
+			CompletedInputs: len(completed),
+			FindingsTotal:   liveFindingsTotal,
+			Message:         fmt.Sprintf("LLM 源码扫描：已从检查点恢复 %d/%d 个源码分片（累计候选 %d），继续处理剩余 %d 个分片", len(completed), len(planned), liveFindingsTotal, len(pending)),
+		})
+	}
 	var wait sync.WaitGroup
 	wait.Add(workers)
 	for worker := 0; worker < workers; worker++ {
@@ -645,6 +657,9 @@ func (a *ScannerAgent) executeParallel(ctx context.Context, input AgentInput) (*
 								liveFailed[fingerprint] = true
 							}
 						}
+						if progress.Status == "completed" && len(progress.Findings) > 0 {
+							liveFindingsTotal += len(progress.Findings)
+						}
 						progress.UnitIndex = index + 1
 						progress.UnitTotal = len(batches)
 						progress.PlannedInputs = len(planned)
@@ -665,36 +680,32 @@ func (a *ScannerAgent) executeParallel(ctx context.Context, input AgentInput) (*
 					if results[index].err != nil || results[index].output == nil {
 						status = "failed"
 						message = "parallel scanner source batch failed"
+					} else if complete, _ := results[index].output.Metadata["coverage_complete"].(bool); !complete {
+						status = "failed"
+						message = "parallel scanner source batch completed partially"
 					}
-					if results[index].output != nil {
-						liveFindingsTotal += len(results[index].output.Findings)
-						if complete, _ := results[index].output.Metadata["coverage_complete"].(bool); !complete {
-							status = "failed"
-							message = "parallel scanner source batch completed partially"
+					if status != "completed" {
+						for _, fingerprint := range scannerInputFingerprints(batches[index]) {
+							if results[index].err != nil || results[index].output == nil {
+								delete(liveCompleted, fingerprint)
+								liveFailed[fingerprint] = true
+							}
 						}
+						input.Progress(AgentProgress{
+							Agent:             AgentScanner,
+							UnitID:            fmt.Sprintf("p%03d", index+1),
+							UnitIndex:         index + 1,
+							UnitTotal:         len(batches),
+							Status:            status,
+							InputFingerprints: scannerInputFingerprints(batches[index]),
+							PlannedInputs:     len(planned),
+							CompletedInputs:   len(liveCompleted),
+							FailedInputs:      len(liveFailed),
+							ActiveUnits:       len(activeBatches),
+							FindingsTotal:     liveFindingsTotal,
+							Message:           message,
+						})
 					}
-					for _, fingerprint := range scannerInputFingerprints(batches[index]) {
-						switch {
-						case status == "completed":
-							liveCompleted[fingerprint] = true
-							delete(liveFailed, fingerprint)
-						case results[index].err != nil || results[index].output == nil:
-							// A hard worker failure has no child progress with which to
-							// classify the original inputs.
-							delete(liveCompleted, fingerprint)
-							liveFailed[fingerprint] = true
-							// For a partial child output, its inner progress callback already
-							// recorded the exact completed/failed fingerprints. Do not mark
-							// every item failed as well: that made completed+failed exceed the
-							// planned denominator (for example 2315/2000).
-						}
-					}
-					input.Progress(AgentProgress{
-						Agent: AgentScanner, UnitID: fmt.Sprintf("p%03d", index+1), UnitIndex: index + 1, UnitTotal: len(batches),
-						Status: status, InputFingerprints: scannerInputFingerprints(batches[index]),
-						PlannedInputs: len(planned), CompletedInputs: len(liveCompleted), FailedInputs: len(liveFailed),
-						ActiveUnits: len(activeBatches), FindingsTotal: liveFindingsTotal, Message: message,
-					})
 					progressMu.Unlock()
 				}
 			}

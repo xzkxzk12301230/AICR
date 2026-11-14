@@ -189,6 +189,17 @@ func (r *repositoryEvidenceResolver) typedConfigurationEvidence(ctx context.Cont
 	if jsEvidenceFile(q.FilePath) {
 		return nil
 	}
+	if q.Kind == "source" {
+		if source := r.index.sources[normalizeRelativePath(q.FilePath)]; source != nil && (source.language == "java" || source.language == "php") {
+			_, callable := parseJavaEvidenceCallable(q.Symbol)
+			if callable || evidenceIdentifierSymbol(q.Symbol) {
+				// A call site or comment containing a method name is not its
+				// declaration. Leave it to member/method resolution and the
+				// unresolved-declaration inventory, not substring configuration.
+				return nil
+			}
+		}
+	}
 	for _, m := range r.index.methodsByFile[normalizeRelativePath(q.FilePath)] {
 		if evidenceSymbolMatches(q.Symbol, m) {
 			return nil

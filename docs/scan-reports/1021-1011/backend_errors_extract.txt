@@ -1,0 +1,1 @@
+2026/10/21 10:06:43 [WARN] DB_SSL_MODE=disable in production; use verify-full/require

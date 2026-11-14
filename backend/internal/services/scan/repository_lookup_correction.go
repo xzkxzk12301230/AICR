@@ -20,6 +20,12 @@ func (r *repositoryEvidenceResolver) correctMissingRequest(q ai.EvidenceRequest)
 		return q, false
 	}
 	if _, ok := r.allowed[p]; ok {
+		// An unqualified source symbol names something in this exact file.
+		// A same-named service method must not replace a requested controller;
+		// return the file's real declaration inventory when the label is wrong.
+		if q.Kind == "source" {
+			return q, false
+		}
 		if strings.EqualFold(path.Ext(p), ".xml") && (q.Kind == "mapper_query" || q.Kind == "persistence_mapping") {
 			return q, false // XML statement scope must not redirect to another mapper's Java declaration.
 		}

@@ -266,6 +266,12 @@ func (r *repositoryEvidenceResolver) missingJavaScriptPathContext(ctx context.Co
 	if _, ok := r.allowed[normalizeRelativePath(f.FilePath)]; !ok {
 		return nil
 	}
+	// A missing data/template resource is not a request for the Vue/JS
+	// anchor's imports. Returning a logo or stylesheet here falsely spends
+	// source windows and makes an unavailable resource look like progress.
+	if ext := path.Ext(p); ext != "" && !jsEvidenceFile(p) {
+		return nil
+	}
 	switch q.Kind {
 	case "source", "service_callee", "global_auth_config", "policy", "tenant_plugin":
 		// Use the real candidate as the anchor, not the invented filename or

@@ -15,8 +15,12 @@ func recoveryWithMissing(missing []string, requests []EvidenceRequest) (FindingI
 	llm := &recoveryContractLLM{}
 	input := AgentInput{
 		EvidenceRecoveryBudget: NewCandidateEvidenceRecoveryBudget(6),
-		ResolveFindingEvidence: func(context.Context, FindingInput, []EvidenceRequest) EvidenceLookupResult {
-			return EvidenceLookupResult{Complete: false, Missing: missing}
+		ResolveFindingEvidence: func(_ context.Context, _ FindingInput, requested []EvidenceRequest) EvidenceLookupResult {
+			var statuses []EvidenceRequestStatus
+			for _, request := range requested {
+				statuses = append(statuses, EvidenceRequestStatus{Request: request, Status: "not_found", Missing: missing})
+			}
+			return EvidenceLookupResult{Complete: false, Missing: missing, RequestStatuses: statuses}
 		},
 	}
 	first := findingVerificationDecision{VerificationStatus: "needs_review", VerificationReason: "需要 OrderServlet 的 doPost", EvidenceRequests: requests}

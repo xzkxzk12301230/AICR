@@ -63,6 +63,8 @@ release/
 *.log
 workspace/
 renew-logs-export-*/
+# scan-tasks-*/  # 2026-10-22 按用户要求取消屏蔽：扫描日志需对 Serena/Notion Agent 开放
+backend/.go-cache/
 
 # ---- 前端：只使用 npm（Dockerfile 用 npm ci + package-lock.json）----
 frontend/pnpm-lock.yaml

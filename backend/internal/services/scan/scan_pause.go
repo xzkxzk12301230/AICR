@@ -44,11 +44,13 @@ func Pause(db *gorm.DB, taskID string) (bool, error) {
 	return true, nil
 }
 
-// Resume queues a paused scan again with the reset the scheduler gives an
-// interrupted execution: counters restart and findings the next run will
-// regenerate are dropped, while checkpoints stay. Findings of repositories
-// whose verification checkpoint completed are kept, because the agent run
-// restores them from that checkpoint instead of scanning the repository again.
+// Resume queues a paused scan again. Progress counters (total_files/
+// scanned_files) stay: the resumed run continues from its checkpoints, so the
+// queueing transition must not look like a restart from zero. Findings the
+// next run regenerates are dropped, while checkpoints stay; findings of
+// repositories whose verification checkpoint completed are kept, because the
+// resumed run restores them from that checkpoint instead of scanning the
+// repository again.
 func Resume(db *gorm.DB, taskID string) error {
 	taskID = strings.TrimSpace(taskID)
 	release, err := BeginScanAdmission()
@@ -73,17 +75,15 @@ func Resume(db *gorm.DB, taskID string) error {
 		resumePhase = "resume_reporting"
 	}
 	var keep []string
-	if task.ScanType == "agent" {
-		for _, ids := range loadCompletedAgentSources(db, task.ID) {
-			keep = append(keep, ids...)
-		}
+	for _, ids := range loadCompletedAgentSources(db, task.ID) {
+		keep = append(keep, ids...)
 	}
 	now := time.Now()
 	err = db.Transaction(func(tx *gorm.DB) error {
 		result := tx.Model(&models.ScanTask{}).Where("id = ? AND status = ?", task.ID, "paused").Updates(map[string]interface{}{
 			"status": "pending", "phase": resumePhase, "started_at": nil,
 			"completed_at": nil, "queued_at": now,
-			"total_files": 0, "scanned_files": 0, "findings": 0,
+			"findings": 0,
 			"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0,
 		})
 		if result.Error != nil {

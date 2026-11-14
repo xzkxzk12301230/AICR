@@ -86,6 +86,8 @@ func TestRecoveryRoundLimitPersistsExactRemainingTargets(t *testing.T) {
 		`{"verification_status":"needs_review","verification_reason":"需要第四页","evidence_requests":[{"kind":"source","file_path":"Fourth.java","line":30,"end_line":35}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要第五页","evidence_requests":[{"kind":"source","file_path":"Fifth.java","line":36,"end_line":38}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要第六页","evidence_requests":[{"kind":"source","file_path":"Sixth.java","line":39,"end_line":39}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要第七页","evidence_requests":[{"kind":"source","file_path":"Seventh.java","line":40,"end_line":40}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要第八页","evidence_requests":[{"kind":"source","file_path":"Eighth.java","line":41,"end_line":41}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要最终守卫","evidence_requests":[{"kind":"source","file_path":"Guard.java","line":40,"end_line":45}],"missing_evidence":["guard activation"]}`,
 	}}
 	lookups := 0

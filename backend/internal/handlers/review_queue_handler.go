@@ -13,15 +13,21 @@ import (
 
 type findingReviewQueueItem struct {
 	models.Finding
-	ReviewReason         string   `json:"review_reason"`
-	ReviewCategory       string   `json:"review_category"`
-	ReviewClusterID      string   `json:"review_cluster_id"`
-	ReviewClusterKind    string   `json:"review_cluster_kind"`
-	ReviewClusterSize    int      `json:"review_cluster_size"`
-	ReviewClusterMembers []string `json:"review_cluster_member_ids"`
+	Followup             *scan.ScanFollowup `json:"followup,omitempty"`
+	ReviewReason         string             `json:"review_reason"`
+	ReviewCategory       string             `json:"review_category"`
+	ReviewClusterID      string             `json:"review_cluster_id"`
+	ReviewClusterKind    string             `json:"review_cluster_kind"`
+	ReviewClusterSize    int                `json:"review_cluster_size"`
+	ReviewClusterMembers []string           `json:"review_cluster_member_ids"`
 }
 
 func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
+	queue := strings.TrimSpace(c.Query("queue"))
+	if queue != "" && queue != "manual" && queue != "followup" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "queue must be manual or followup"})
+		return
+	}
 	userID := middleware.GetUserID(c)
 	role := middleware.GetUserRole(c)
 	page := getIntQuery(c, "page", 1)
@@ -48,11 +54,10 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 
 	if role != models.RoleSuperAdmin {
 		var user models.User
-		h.DB.Select("department_id").First(&user, "id = ?", userID)
-		if user.DepartmentID != nil {
-			query = query.Where("projects.owner_id = ? OR projects.department_id = ?", userID, *user.DepartmentID)
+		if h.DB.Select("department_id").First(&user, "id = ?", userID).Error == nil && user.DepartmentID != nil && strings.TrimSpace(*user.DepartmentID) != "" {
+			query = query.Where("projects.owner_id = ? OR projects.department_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, strings.TrimSpace(*user.DepartmentID), userID)
 		} else {
-			query = query.Where("projects.owner_id = ?", userID)
+			query = query.Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
 		}
 	}
 	if projectID != "" {
@@ -89,6 +94,13 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 	deferredReasons := make(map[string]int)
 	for _, finding := range findings {
 		classification := scan.ClassifyManualReviewCandidate(finding)
+		var followup *scan.ScanFollowup
+		if queue == "followup" {
+			followup = scan.ClassifyScanFollowup(finding)
+			if followup != nil {
+				classification = scan.ManualReviewClassification{Eligible: true, Category: followup.Category, Reason: followup.Reason}
+			}
+		}
 		if !classification.Eligible {
 			if classification.Category != "" {
 				deferredTotal++
@@ -99,6 +111,12 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 		rawTotal++
 		finding = scan.PrepareFindingForDetail(finding)
 		cluster := scan.FindingReviewCluster(finding)
+		if followup != nil {
+			// Different candidates may have different pending evidence even
+			// when they share a root cause. Do not discard their individual work.
+			cluster.ID = "followup-" + finding.ID
+			cluster.Kind = "evidence_followup"
+		}
 		if index, exists := positions[cluster.ID]; exists {
 			grouped[index].ReviewClusterSize++
 			grouped[index].ReviewClusterMembers = append(grouped[index].ReviewClusterMembers, finding.ID)
@@ -106,7 +124,8 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 		}
 		positions[cluster.ID] = len(grouped)
 		grouped = append(grouped, findingReviewQueueItem{
-			Finding: finding, ReviewReason: classification.Reason, ReviewCategory: classification.Category,
+			Followup: followup,
+			Finding:  finding, ReviewReason: classification.Reason, ReviewCategory: classification.Category,
 			ReviewClusterID: cluster.ID, ReviewClusterKind: cluster.Kind, ReviewClusterSize: 1,
 			ReviewClusterMembers: []string{finding.ID},
 		})
@@ -120,6 +139,8 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 	items := grouped[start:end]
 
 	c.JSON(http.StatusOK, gin.H{
+		"queue":            firstNonEmpty(queue, "manual"),
+		"followup_metrics": scan.ScanFollowupMetrics(findings),
 		"items":            items,
 		"total":            total,
 		"raw_total":        rawTotal,
@@ -158,11 +179,10 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 		Joins("LEFT JOIN projects ON projects.id = findings.project_id")
 	if role != models.RoleSuperAdmin {
 		var user models.User
-		h.DB.Select("department_id").First(&user, "id = ?", userID)
-		if user.DepartmentID != nil {
-			query = query.Where("projects.owner_id = ? OR projects.department_id = ?", userID, *user.DepartmentID)
+		if h.DB.Select("department_id").First(&user, "id = ?", userID).Error == nil && user.DepartmentID != nil && strings.TrimSpace(*user.DepartmentID) != "" {
+			query = query.Where("projects.owner_id = ? OR projects.department_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, strings.TrimSpace(*user.DepartmentID), userID)
 		} else {
-			query = query.Where("projects.owner_id = ?", userID)
+			query = query.Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
 		}
 	}
 	query = applyActiveFindingScope(query, "findings").Where("NOT (" + formalFindingPredicate("findings") + ")")
@@ -182,6 +202,28 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "review_cluster_not_found"})
 		return
 	}
+	writableProjects := make(map[string]bool)
+	for i := range members {
+		projectKey := strings.TrimSpace(members[i].ProjectID)
+		if projectKey != "" {
+			if allowed, checked := writableProjects[projectKey]; checked {
+				if !allowed {
+					c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+					return
+				}
+				continue
+			}
+		}
+		project, ok := h.findingAccessProject(&members[i])
+		allowed := ok && h.canWriteProject(c, project)
+		if projectKey != "" {
+			writableProjects[projectKey] = allowed
+		}
+		if !allowed {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+			return
+		}
+	}
 	updates := findingStatusMutation(req.Status)
 	if err := h.DB.Transaction(func(tx *gorm.DB) error {
 		for _, finding := range members {
@@ -195,6 +237,7 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 		return
 	}
 	tasks := make(map[string]bool)
+	memberIDs := make([]string, 0, len(members))
 	for index := range members {
 		members[index].Status = req.Status
 		for key, value := range updates {
@@ -205,20 +248,26 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 				members[index].IsVerified, _ = value.(bool)
 			}
 		}
-		if err := h.recordFindingReviewKnowledge(c, members[index], req.Status); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge_update_failed", "updated": len(members)})
-			return
+		if strings.TrimSpace(members[index].ScanTaskID) != "" {
+			tasks[members[index].ScanTaskID] = true
 		}
-		tasks[members[index].ScanTaskID] = true
+		memberIDs = append(memberIDs, members[index].ID)
 	}
 	for taskID := range tasks {
 		h.refreshScanFindingCounts(taskID)
 	}
-	memberIDs := make([]string, 0, len(members))
-	for _, member := range members {
-		memberIDs = append(memberIDs, member.ID)
-	}
 	h.syncFindingReview(c, memberIDs, req.ReviewComment)
+
+	var knowledgeErr error
+	for index := range members {
+		if err := h.recordFindingReviewKnowledge(c, members[index], req.Status); err != nil && knowledgeErr == nil {
+			knowledgeErr = err
+		}
+	}
+	if knowledgeErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge_update_failed", "updated": len(members)})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"message": "review_cluster_updated", "updated": len(members), "cluster_id": clusterID})
 }
 

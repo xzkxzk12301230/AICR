@@ -17,8 +17,14 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 			return "证据输入窗口不足"
 		case "no_new_evidence":
 			return "请求的本地证据尚未检索完整"
+		case "integrity_repair_incomplete":
+			return "注释反证的源码复核尚未完成"
 		case "round_limit":
 			return "达到补证轮次上限，仍有未闭合证据"
+		case "no_unattempted_targets":
+			return "待验证目标均已尝试，仍有未闭合证据"
+		case "progress_stalled":
+			return "补证推进无新增有效进展，仍有未闭合证据"
 		case "queue_retry_exhausted":
 			return "本地调度排队重试已达上限（待执行的补证请求尚未发送）"
 		case "request_failed":

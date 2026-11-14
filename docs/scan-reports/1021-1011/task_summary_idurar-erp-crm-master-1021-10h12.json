@@ -1,0 +1,1082 @@
+{
+    "id": "e3d05070-265d-4bd3-9fc1-d31ad648f1f6",
+    "low": 14,
+    "high": 62,
+    "info": 0,
+    "phase": "warning",
+    "branch": "main",
+    "config": {
+        "llm_execution_mode": "auto"
+    },
+    "medium": 52,
+    "status": "completed_with_warnings",
+    "user_id": "b7ca5504-e08a-4de7-86a0-01f5b3424877",
+    "attempts": 1,
+    "critical": 3,
+    "findings": 131,
+    "priority": 0,
+    "error_msg": "AI 扫描阶段仅部分完成（31 个审计单元的结论或证据尚未闭合）；请在重新执行未完成阶段后再比较扫描结果。 具体原因：31 个独立业务链审计任务未完成（业务链模型调用预算达到上限=9；补证计划或外部事实尚未闭合=2；本地检索没有新增源码=20；未知检查=82）；未产生候选不代表安全，请查看 business_chain_audit 检查点\n8 个候选的自动补证尚未完成：模型未补齐验证字段（对象或状态节点）=1；模型未补齐验证字段（独立源码引用与证明/反证节点）=5；补证模型仍缺少必要验证字段=1；请求的本地证据尚未检索完整=1。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。",
+    "queued_at": "2026-10-21T10:12:28.828413+08:00",
+    "scan_type": "agent",
+    "commit_sha": "",
+    "created_at": "2026-10-21T10:12:28.828442+08:00",
+    "deleted_at": null,
+    "project_id": "fe9c57e9-0ee1-42d7-a7b1-8c684405b57b",
+    "risk_score": 707.5,
+    "started_at": "2026-10-21T10:12:28.834254+08:00",
+    "updated_at": "2026-10-21T11:44:45.757332+08:00",
+    "total_files": 367,
+    "completed_at": "2026-10-21T11:44:45.752244+08:00",
+    "max_attempts": 2,
+    "quality_score": 68.13322368421052,
+    "scanned_files": 367,
+    "snapshot_json": {
+        "llm": {
+            "model": "fast",
+            "top_p": 1,
+            "provider": "sec_llm",
+            "concurrency": 12,
+            "temperature": 0,
+            "deterministic": true,
+            "scanner_model": "fast",
+            "analyzer_model": "fast",
+            "context_window": 390000,
+            "execution_mode": "production_full",
+            "per_task_burst": 12,
+            "confirmer_model": "fast",
+            "timeout_seconds": 900,
+            "presence_penalty": 0,
+            "frequency_penalty": 0,
+            "max_output_tokens": 8192,
+            "requests_per_second": 6,
+            "per_task_concurrency": 5
+        },
+        "limits": {
+            "max_files": 100000,
+            "scan_concurrency": 2,
+            "code_sag_max_files": 2000,
+            "confirmation_policy": "blind-source-contract-v3-exact-lines-comment-context",
+            "max_file_size_bytes": 204800,
+            "ai_agent_concurrency": 12,
+            "code_sag_concurrency": 1,
+            "llm_scheduler_policy": "progress-aware-queue-six-success-10s-cooldown-budget-healthy-v4",
+            "ai_agent_max_findings": 300,
+            "code_sag_max_findings": 128,
+            "false_positive_policy": "operation-semantics-20260927",
+            "noop_sanitizer_policy": "noop-sanitizer-v1",
+            "code_sag_max_relations": 100000,
+            "evidence_lookup_policy": "request-provenance-exact-source-scoped-continuations-20261021",
+            "function_source_policy": "scanned-function-source-v1",
+            "verdict_cache_contract": "aicr-exact-verdict-v25-untrusted-source-rejection-integrity",
+            "ai_agent_per_task_burst": 12,
+            "code_sag_timeout_policy": "inventory_windows_2000",
+            "function_summary_policy": "function-summary-v1",
+            "secret_redaction_policy": "secret-redaction-v1",
+            "untrusted_source_policy": "untrusted-source-v2-padding-not-hidden-text",
+            "ai_agent_max_file_inputs": 2000,
+            "code_sag_timeout_seconds": 180,
+            "framework_defense_policy": "path-context-guards-v1",
+            "llm_gateway_retry_policy": "gateway-403-500-502-503-504-30-60-120s-v2",
+            "ai_agent_candidate_policy": "all_candidates_bounded_batches",
+            "ai_agent_max_source_bytes": 134217728,
+            "ai_agent_scanner_batch_max": 16,
+            "finding_remediation_policy": "complete-source-replacement-v3-declaration-envelope",
+            "rejection_integrity_policy": "rejection-integrity-v1",
+            "business_chain_audit_policy": "business-chain-v9-completion-recovery-scoped-lookup",
+            "code_sag_max_related_events": 256,
+            "ai_agent_requests_per_second": 6,
+            "code_sag_max_timeout_seconds": 900,
+            "ai_agent_per_task_concurrency": 5,
+            "llm_response_transport_policy": "compatible-sse-json-strict-v1",
+            "code_sag_max_seeds_per_finding": 64,
+            "evidence_recovery_retry_policy": "queue-requeue-twice-pending-targets-v2",
+            "llm_completion_recovery_policy": "sec-completion-recovery-v8-loaded-rate-ceiling-timeout-fallback",
+            "llm_verification_repair_policy": "single-verdict-source-only-truncation-guard-braceless-v6",
+            "business_chain_completion_policy": "decided-candidate-or-supplied-source-12-rounds-truncation-defer-v3",
+            "business_function_checkpoint_policy": "business-summary-target-groups-gzip-parts-v2",
+            "evidence_recovery_requests_per_candidate_per_stage": 6
+        },
+        "source": {
+            "fingerprint": "a72bc6d1f89ba1f9f7e1a43395c7ad9cb2d1e1c41871d968534db653a4f614cb",
+            "repositories": [
+                {
+                    "name": "idurar-erp-crm-master",
+                    "prefix": "",
+                    "file_count": 367,
+                    "tree_fingerprint": "41ff83f1d44c1ad529d7409524209281f59b8c2f0e04011d1497ecd38d8c2b63"
+                }
+            ]
+        },
+        "project": {
+            "id": "fe9c57e9-0ee1-42d7-a7b1-8c684405b57b",
+            "language": "multi",
+            "repo_url": "uploads/fe9c57e9-0ee1-42d7-a7b1-8c684405b57b",
+            "repo_type": "upload"
+        },
+        "scan_type": "agent",
+        "app_version": "1.0.0",
+        "captured_at": "2026-10-21T02:12:28.855510995Z",
+        "task_config": {
+            "output_language": "zh-CN",
+            "llm_execution_mode": "auto"
+        },
+        "custom_prompts": "",
+        "prompt_version": "prompts-edfb4fa1f3ea",
+        "schema_version": 1,
+        "benchmark_source_matches": {
+        }
+    },
+    "trigger_source": "web",
+    "tracks_synced_at": "2026-10-21T19:36:52.902289+08:00",
+    "events_emitted_at": "2026-10-21T11:44:51.901847+08:00",
+    "paused_executions": 0,
+    "quality_metrics_json": {
+        "by_status": {
+            "open": 105,
+            "confirmed": 41,
+            "false_positive": 110
+        },
+        "by_scanner": {
+            "trivy": 90,
+            "ai_llm": 90,
+            "logic_semantic": 10,
+            "sink_discovery": 26,
+            "verified_merged": 15,
+            "rule:路径遍历": 1,
+            "rule:硬编码密钥": 5,
+            "rule:NoSQL query injection": 8,
+            "rule:Unsafe file upload handling": 2,
+            "rule:Mass assignment from request": 8,
+            "rule:CORS wildcard with credentials": 1
+        },
+        "risk_score": 707.5,
+        "ai_rejected": 110,
+        "by_severity": {
+            "low": 15,
+            "high": 149,
+            "info": 2,
+            "medium": 87,
+            "critical": 3
+        },
+        "scan_health": {
+            "alerts": [
+                {
+                    "kind": "lookup_violation",
+                    "level": "high",
+                    "title": "检索结果没有回答请求：请求的行没有返回",
+                    "detail": "28 次。主机检索缺陷，修复后请把示例加入 internal/services/scan/testdata/lookupreplay。",
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/update.js:1 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回",
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/create.js:1 appApi.js routerApp:1：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:1-34 没有返回",
+                        "idurar-erp-crm-master/frontend/src/components/CrudModal/index.jsx:11 appApi.js router:1：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:1-34 没有返回",
+                        "idurar-erp-crm-master/frontend/src/forms/OrderForm.jsx:6 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回",
+                        "idurar-erp-crm-master/frontend/src/modules/InvoiceModule/RecordPaymentModule/components/Payment.jsx:16 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回"
+                    ]
+                },
+                {
+                    "kind": "verdict_drift",
+                    "level": "high",
+                    "title": "与上次扫描相比，结论分布明显变化",
+                    "detail": "核对是提示词或规则改动引起的回退，还是确有改进。",
+                    "examples": [
+                        "object_authorization：确认 4→19、驳回 13→11、待复核 0→2",
+                        "resource_exhaustion：确认 4→0、驳回 1→1、待复核 0→0"
+                    ]
+                },
+                {
+                    "kind": "recovery_incomplete",
+                    "level": "medium",
+                    "title": "自动补证未完成 9 个",
+                    "detail": "按结束原因分组见“补证结束原因”。",
+                    "examples": [
+                        "incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:12 CWE-943，1 轮，最后请求 filter.js:12",
+                        "incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41 CWE-837，4 轮，最后请求 create.js:41",
+                        "incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/.env:4 CWE-798，1 轮，最后请求 .env:4",
+                        "incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/emailTemplate/emailVerfication.js:22 CWE-79，1 轮，最后请求 emailVerfication.js:22",
+                        "incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/create.js:62 CWE-362，1 轮，最后请求 create.js:62"
+                    ]
+                },
+                {
+                    "kind": "chain_incomplete",
+                    "level": "medium",
+                    "title": "业务链未完成 31/115 条（上次 47 条）",
+                    "detail": "no_new_chain_source 20，chain_token_budget 6，outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/auth.js 3，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes.js 3，chain_repair_chain_token_budget 2，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/ErpPanelModule/ItemController.js 2，outside_scan_selection:idurar-erp-crm-master/backend/src/models/Quote.js 2，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/ErpPanelModule/ItemRoutes.js 2，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/invoiceRoutes.js 2，unclosed_business_checks 2，chain_plan_chain_token_budget 1，local_lookup_unresolved:database_constraint:email:idurar-erp-crm-master/backend/src/models/coreModels/Admin.js 1，lookup_reference_window 1，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/paymentModeController/index.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/quoteController/index.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/coreControllers/adminController.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/authMiddleware.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/models/ErpPanelModule/Item.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/models/UserPassword.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/models/appModels/PaymentMode.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/clientRoutes.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/paymentRoutes.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/client.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/crudRoutes.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/index.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/invoice.js 1"
+                },
+                {
+                    "kind": "cwe_label_change",
+                    "level": "info",
+                    "title": "同一位置的 CWE 标签与上次不同 9 处",
+                    "detail": "验证合同若随 CWE 选择，标签变化会改变结论。",
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/paginatedList.js:26：CWE-943 → CWE-639+CWE-89",
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:32：CWE-367 → CWE-20",
+                        "idurar-erp-crm-master/backend/src/controllers/coreControllers/setup.js:9：CWE-269 → CWE-284",
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js:46：CWE-338 → CWE-330",
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js:30：CWE-330 → CWE-362+CWE-640"
+                    ]
+                }
+            ],
+            "stages": [
+                {
+                    "name": "总耗时",
+                    "minutes": 92.2,
+                    "previous_minutes": 200.6
+                },
+                {
+                    "name": "Scan Agent",
+                    "minutes": 5.5,
+                    "previous_minutes": 8.6
+                },
+                {
+                    "name": "Business Chain Audit",
+                    "minutes": 46.8,
+                    "previous_minutes": 128
+                },
+                {
+                    "name": "Analyzer Agent",
+                    "minutes": 54,
+                    "previous_minutes": 144.7
+                },
+                {
+                    "name": "Confirmer Agent",
+                    "minutes": 23.4,
+                    "previous_minutes": 39.3
+                }
+            ],
+            "task_id": "e3d05070-265d-4bd3-9fc1-d31ad648f1f6",
+            "version": "scan-health-v1",
+            "markdown": "# 扫描自检报告\n\n任务 `e3d05070-265d-4bd3-9fc1-d31ad648f1f6`，对比同项目上一次扫描 `4c4c33cc-712a-4d7b-b6db-de56db214024`（已被“清理分析数据”隐藏，记录仍在数据库中）。\n\n## 需要关注（5）\n\n- **[高] 检索结果没有回答请求：请求的行没有返回**：28 次。主机检索缺陷，修复后请把示例加入 internal/services/scan/testdata/lookupreplay。\n  - idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/update.js:1 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回\n  - idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/create.js:1 appApi.js routerApp:1：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:1-34 没有返回\n  - idurar-erp-crm-master/frontend/src/components/CrudModal/index.jsx:11 appApi.js router:1：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:1-34 没有返回\n  - idurar-erp-crm-master/frontend/src/forms/OrderForm.jsx:6 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回\n  - idurar-erp-crm-master/frontend/src/modules/InvoiceModule/RecordPaymentModule/components/Payment.jsx:16 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回\n- **[高] 与上次扫描相比，结论分布明显变化**：核对是提示词或规则改动引起的回退，还是确有改进。\n  - object_authorization：确认 4→19、驳回 13→11、待复核 0→2\n  - resource_exhaustion：确认 4→0、驳回 1→1、待复核 0→0\n- **[中] 自动补证未完成 9 个**：按结束原因分组见“补证结束原因”。\n  - incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:12 CWE-943，1 轮，最后请求 filter.js:12\n  - incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41 CWE-837，4 轮，最后请求 create.js:41\n  - incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/.env:4 CWE-798，1 轮，最后请求 .env:4\n  - incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/emailTemplate/emailVerfication.js:22 CWE-79，1 轮，最后请求 emailVerfication.js:22\n  - incomplete_verification_fields（未完成）：idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/create.js:62 CWE-362，1 轮，最后请求 create.js:62\n- **[中] 业务链未完成 31/115 条（上次 47 条）**：no_new_chain_source 20，chain_token_budget 6，outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/auth.js 3，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes.js 3，chain_repair_chain_token_budget 2，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/ErpPanelModule/ItemController.js 2，outside_scan_selection:idurar-erp-crm-master/backend/src/models/Quote.js 2，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/ErpPanelModule/ItemRoutes.js 2，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/invoiceRoutes.js 2，unclosed_business_checks 2，chain_plan_chain_token_budget 1，local_lookup_unresolved:database_constraint:email:idurar-erp-crm-master/backend/src/models/coreModels/Admin.js 1，lookup_reference_window 1，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/paymentModeController/index.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/quoteController/index.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/coreControllers/adminController.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/authMiddleware.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/models/ErpPanelModule/Item.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/models/UserPassword.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/models/appModels/PaymentMode.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/clientRoutes.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/paymentRoutes.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/client.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/crudRoutes.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/index.js 1，outside_scan_selection:idurar-erp-crm-master/backend/src/routes/invoice.js 1\n- **[提示] 同一位置的 CWE 标签与上次不同 9 处**：验证合同若随 CWE 选择，标签变化会改变结论。\n  - idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/paginatedList.js:26：CWE-943 → CWE-639+CWE-89\n  - idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:32：CWE-367 → CWE-20\n  - idurar-erp-crm-master/backend/src/controllers/coreControllers/setup.js:9：CWE-269 → CWE-284\n  - idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js:46：CWE-338 → CWE-330\n  - idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js:30：CWE-330 → CWE-362+CWE-640\n\n## 结论分布\n\n| 类别 | 确认 | 驳回 | 待复核 | 上次（确认/驳回/待复核） |\n| --- | ---: | ---: | ---: | --- |\n| object_authorization ⚠ | 19 | 11 | 2 | 4/13/0 |\n| resource_exhaustion ⚠ | 0 | 1 | 0 | 4/1/0 |\n| path_traversal | 0 | 26 | 1 | 0/23/1 |\n| ssrf | 0 | 17 | 0 | 0/17/0 |\n| race_condition | 4 | 4 | 2 | 9/4/2 |\n| secret_exposure | 2 | 7 | 1 | 3/17/1 |\n| authorization | 2 | 7 | 0 | 0/6/0 |\n| input_validation | 1 | 8 | 0 | 1/1/1 |\n| mass_assignment | 3 | 6 | 0 | 2/8/1 |\n| workflow | 1 | 4 | 4 | 0/0/2 |\n| nosql_injection | 0 | 7 | 1 | 0/11/0 |\n| sql_injection | 0 | 4 | 0 | 0/0/0 |\n| information_exposure | 3 | 0 | 0 | 0/1/0 |\n| weak_random | 3 | 0 | 0 | 1/1/1 |\n| xss | 0 | 1 | 2 | 0/5/0 |\n| CWE-476 | 1 | 1 | 0 | 3/2/0 |\n| authentication | 2 | 0 | 0 | 2/0/0 |\n| file_upload | 0 | 2 | 0 | 0/3/2 |\n| single_use | 0 | 1 | 1 | 2/6/3 |\n| cleartext_exposure | 0 | 0 | 1 | 0/0/0 |\n| cors | 0 | 1 | 0 | 0/1/0 |\n| open_redirect | 0 | 1 | 0 | 0/1/0 |\n| price_tampering | 0 | 1 | 0 | 0/0/0 |\n| cryptography | 0 | 0 | 0 | 0/1/0 |\n\n## 补证结束原因\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| decision_reached | 96 | 62 |\n| incomplete_verification_fields（未完成） | 8 | 0 |\n| external_evidence_required | 1 | 8 |\n| no_new_evidence（未完成） | 1 | 0 |\n| round_limit（未完成） | 0 | 3 |\n\n## 业务链\n\n完成 84/115 条，未完成 31 条（上次 47 条）；调用 512 次（上次 819 次）。\n\n## 业务链未完成原因\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| no_new_chain_source | 20 | 1 |\n| chain_token_budget | 6 | 2 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/auth.js | 3 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes.js | 3 | 0 |\n| chain_repair_chain_token_budget | 2 | 10 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/ErpPanelModule/ItemController.js | 2 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/models/Quote.js | 2 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/ErpPanelModule/ItemRoutes.js | 2 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/invoiceRoutes.js | 2 | 0 |\n| unclosed_business_checks | 2 | 0 |\n| chain_plan_chain_token_budget | 1 | 0 |\n| local_lookup_unresolved:database_constraint:email:idurar-erp-crm-master/backend/src/models/coreModels/Admin.js | 1 | 0 |\n| lookup_reference_window | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/paymentModeController/index.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/quoteController/index.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/coreControllers/adminController.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/authMiddleware.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/models/ErpPanelModule/Item.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/models/UserPassword.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/models/appModels/PaymentMode.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/clientRoutes.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/paymentRoutes.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/client.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/crudRoutes.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/index.js | 1 | 0 |\n| outside_scan_selection:idurar-erp-crm-master/backend/src/routes/invoice.js | 1 | 0 |\n| chain_output_truncated | 0 | 22 |\n| chain_request_budget | 0 | 3 |\n| invalid_check_contract | 0 | 9 |\n\n## 业务链未知维度\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| idempotency | 28 | 6 |\n| state_transition | 20 | 11 |\n| object_ownership | 16 | 27 |\n| transaction_boundary | 14 | 6 |\n| amount_integrity | 4 | 14 |\n\n## 检索不变式违例\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| requested_lines_not_delivered | 28 | 0 |\n\n## “无法在源码内判定”类别（待复核候选）\n\n| 项目 | 本次 | 上次 |\n| --- | ---: | ---: |\n| business_rule | 1 | 6 |\n| runtime_configuration | 0 | 2 |\n\n重复检索 69 次（上次 54 次）；驳回被重新打开 0 个（上次 0 个）。\n\n## 结论变化的位置（17）\n\n| 位置 | 类别 | 上次 | 本次 |\n| --- | --- | --- | --- |\n| idurar-erp-crm-master/backend/.env:4 | secret_exposure | confirmed | review |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/remove.js:26 | object_authorization | rejected | confirmed |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/update.js:23 | object_authorization | rejected | confirmed |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/update.js:70 | mass_assignment | rejected | confirmed |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:11 | input_validation | review | rejected |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:11 | race_condition | confirmed | review |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:19 | object_authorization | rejected | confirmed |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41 | single_use | rejected | review |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/remove.js:8 | object_authorization | rejected | review |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js:10 | input_validation | confirmed | rejected |\n| idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js:18 | object_authorization | rejected | confirmed |\n| idurar-erp-crm-master/backend/src/controllers/coreControllers/settingController/readBySettingKey.js:17 | object_authorization | rejected | review |\n| idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js:46 | weak_random | review | confirmed |\n| idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:12 | nosql_injection | rejected | review |\n| idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:9 | object_authorization | rejected | confirmed |\n| idurar-erp-crm-master/backend/src/emailTemplate/emailVerfication.js:22 | xss | rejected | review |\n| idurar-erp-crm-master/backend/src/handlers/errorHandlers.js:75 | information_exposure | rejected | confirmed |\n\n## 阶段耗时（分钟）\n\n| 阶段 | 本次 | 上次 |\n| --- | ---: | ---: |\n| 总耗时 | 92.2 | 200.6 |\n| Scan Agent | 5.5 | 8.6 |\n| Business Chain Audit | 46.8 | 128.0 |\n| Analyzer Agent | 54.0 | 144.7 |\n| Confirmer Agent | 23.4 | 39.3 |\n",
+            "verdicts": [
+                {
+                    "class": "object_authorization",
+                    "review": 2,
+                    "drifted": true,
+                    "rejected": 11,
+                    "confirmed": 19,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 13,
+                    "previous_confirmed": 4
+                },
+                {
+                    "class": "resource_exhaustion",
+                    "review": 0,
+                    "drifted": true,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 4
+                },
+                {
+                    "class": "path_traversal",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 26,
+                    "confirmed": 0,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 23,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "ssrf",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 17,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 17,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "race_condition",
+                    "review": 2,
+                    "drifted": false,
+                    "rejected": 4,
+                    "confirmed": 4,
+                    "previous_review": 2,
+                    "previous_compared": true,
+                    "previous_rejected": 4,
+                    "previous_confirmed": 9
+                },
+                {
+                    "class": "secret_exposure",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 7,
+                    "confirmed": 2,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 17,
+                    "previous_confirmed": 3
+                },
+                {
+                    "class": "authorization",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 7,
+                    "confirmed": 2,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 6,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "input_validation",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 8,
+                    "confirmed": 1,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 1
+                },
+                {
+                    "class": "mass_assignment",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 6,
+                    "confirmed": 3,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 8,
+                    "previous_confirmed": 2
+                },
+                {
+                    "class": "workflow",
+                    "review": 4,
+                    "drifted": false,
+                    "rejected": 4,
+                    "confirmed": 1,
+                    "previous_review": 2,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "nosql_injection",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 7,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 11,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "sql_injection",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 4,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "information_exposure",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 3,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "weak_random",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 3,
+                    "previous_review": 1,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 1
+                },
+                {
+                    "class": "xss",
+                    "review": 2,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 5,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "CWE-476",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 1,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 2,
+                    "previous_confirmed": 3
+                },
+                {
+                    "class": "authentication",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 2,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 2
+                },
+                {
+                    "class": "file_upload",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 2,
+                    "confirmed": 0,
+                    "previous_review": 2,
+                    "previous_compared": true,
+                    "previous_rejected": 3,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "single_use",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 3,
+                    "previous_compared": true,
+                    "previous_rejected": 6,
+                    "previous_confirmed": 2
+                },
+                {
+                    "class": "cleartext_exposure",
+                    "review": 1,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "cors",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "open_redirect",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "price_tampering",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 1,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 0,
+                    "previous_confirmed": 0
+                },
+                {
+                    "class": "cryptography",
+                    "review": 0,
+                    "drifted": false,
+                    "rejected": 0,
+                    "confirmed": 0,
+                    "previous_review": 0,
+                    "previous_compared": true,
+                    "previous_rejected": 1,
+                    "previous_confirmed": 0
+                }
+            ],
+            "recovery_stops": [
+                {
+                    "key": "decision_reached",
+                    "count": 96,
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/app.js:23 CWE-942，2 轮，最后请求 app.js:23",
+                        "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreDownloadRouter.js:6 CWE-639，1 轮，最后请求 coreDownloadRouter.js:6",
+                        "idurar-erp-crm-master/backend/src/routes/coreRoutes/coreDownloadRouter.js:6 CWE-284，1 轮，最后请求 coreDownloadRouter.js:6",
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41 CWE-862，1 轮，最后请求 Admin.js Admin:1、isValidAuthToken.js isValidAuthToken:5",
+                        "idurar-erp-crm-master/backend/src/controllers/coreControllers/setup.js:49 CWE-862，1 轮，最后请求 setup.js:49"
+                    ],
+                    "previous": 62
+                },
+                {
+                    "key": "incomplete_verification_fields（未完成）",
+                    "count": 8,
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:12 CWE-943，1 轮，最后请求 filter.js:12",
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41 CWE-837，4 轮，最后请求 create.js:41",
+                        "idurar-erp-crm-master/backend/.env:4 CWE-798，1 轮，最后请求 .env:4",
+                        "idurar-erp-crm-master/backend/src/emailTemplate/emailVerfication.js:22 CWE-79，1 轮，最后请求 emailVerfication.js:22",
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/create.js:62 CWE-362，1 轮，最后请求 create.js:62"
+                    ],
+                    "previous": 0
+                },
+                {
+                    "key": "external_evidence_required",
+                    "count": 1,
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js:69 CWE-841，1 轮，最后请求 update.js update:9、Invoice.js Invoice:1"
+                    ],
+                    "previous": 8
+                },
+                {
+                    "key": "no_new_evidence（未完成）",
+                    "count": 1,
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/helpers.js:24 CWE-22，3 轮，最后请求 app.js app.locals.helpers:1、routes helpers:1"
+                    ],
+                    "previous": 0
+                },
+                {
+                    "key": "round_limit（未完成）",
+                    "count": 0,
+                    "previous": 3
+                }
+            ],
+            "business_chains": {
+                "gaps": [
+                    {
+                        "key": "no_new_chain_source",
+                        "count": 20,
+                        "previous": 1
+                    },
+                    {
+                        "key": "chain_token_budget",
+                        "count": 6,
+                        "previous": 2
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/auth.js",
+                        "count": 3,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes.js",
+                        "count": 3,
+                        "previous": 0
+                    },
+                    {
+                        "key": "chain_repair_chain_token_budget",
+                        "count": 2,
+                        "previous": 10
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/ErpPanelModule/ItemController.js",
+                        "count": 2,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/models/Quote.js",
+                        "count": 2,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/ErpPanelModule/ItemRoutes.js",
+                        "count": 2,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/invoiceRoutes.js",
+                        "count": 2,
+                        "previous": 0
+                    },
+                    {
+                        "key": "unclosed_business_checks",
+                        "count": 2,
+                        "previous": 0
+                    },
+                    {
+                        "key": "chain_plan_chain_token_budget",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "local_lookup_unresolved:database_constraint:email:idurar-erp-crm-master/backend/src/models/coreModels/Admin.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "lookup_reference_window",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/paymentModeController/index.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/appControllers/quoteController/index.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/controllers/coreControllers/adminController.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/middlewares/authMiddleware.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/models/ErpPanelModule/Item.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/models/UserPassword.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/models/appModels/PaymentMode.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/clientRoutes.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/appRoutes/paymentRoutes.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/client.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/crudRoutes.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/index.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "outside_scan_selection:idurar-erp-crm-master/backend/src/routes/invoice.js",
+                        "count": 1,
+                        "previous": 0
+                    },
+                    {
+                        "key": "chain_output_truncated",
+                        "count": 0,
+                        "previous": 22
+                    },
+                    {
+                        "key": "chain_request_budget",
+                        "count": 0,
+                        "previous": 3
+                    },
+                    {
+                        "key": "invalid_check_contract",
+                        "count": 0,
+                        "previous": 9
+                    }
+                ],
+                "calls": 512,
+                "total": 115,
+                "incomplete": 31,
+                "previous_calls": 819,
+                "unknown_dimensions": [
+                    {
+                        "key": "idempotency",
+                        "count": 28,
+                        "previous": 6
+                    },
+                    {
+                        "key": "state_transition",
+                        "count": 20,
+                        "previous": 11
+                    },
+                    {
+                        "key": "object_ownership",
+                        "count": 16,
+                        "previous": 27
+                    },
+                    {
+                        "key": "transaction_boundary",
+                        "count": 14,
+                        "previous": 6
+                    },
+                    {
+                        "key": "amount_integrity",
+                        "count": 4,
+                        "previous": 14
+                    }
+                ],
+                "previous_incomplete": 47
+            },
+            "previous_hidden": true,
+            "verdict_changes": [
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "secret_exposure",
+                    "location": "idurar-erp-crm-master/backend/.env:4"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/remove.js:26"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/update.js:23"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "mass_assignment",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/update.js:70"
+                },
+                {
+                    "to": "rejected",
+                    "from": "review",
+                    "class": "input_validation",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:11"
+                },
+                {
+                    "to": "review",
+                    "from": "confirmed",
+                    "class": "race_condition",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:11"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:19"
+                },
+                {
+                    "to": "review",
+                    "from": "rejected",
+                    "class": "single_use",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41"
+                },
+                {
+                    "to": "review",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/remove.js:8"
+                },
+                {
+                    "to": "rejected",
+                    "from": "confirmed",
+                    "class": "input_validation",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js:10"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js:18"
+                },
+                {
+                    "to": "review",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/coreControllers/settingController/readBySettingKey.js:17"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "review",
+                    "class": "weak_random",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js:46"
+                },
+                {
+                    "to": "review",
+                    "from": "rejected",
+                    "class": "nosql_injection",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:12"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "object_authorization",
+                    "location": "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/filter.js:9"
+                },
+                {
+                    "to": "review",
+                    "from": "rejected",
+                    "class": "xss",
+                    "location": "idurar-erp-crm-master/backend/src/emailTemplate/emailVerfication.js:22"
+                },
+                {
+                    "to": "confirmed",
+                    "from": "rejected",
+                    "class": "information_exposure",
+                    "location": "idurar-erp-crm-master/backend/src/handlers/errorHandlers.js:75"
+                }
+            ],
+            "previous_task_id": "4c4c33cc-712a-4d7b-b6db-de56db214024",
+            "repeated_lookups": {
+                "key": "repeated_lookups",
+                "count": 69,
+                "examples": [
+                    "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:41 CWE-837：重复请求 create.js:41",
+                    "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/update.js:67 CWE-841：重复请求 schemaValidate.js schema:1",
+                    "idurar-erp-crm-master/backend/src/controllers/pdfController/index.js:61 CWE-22：重复请求 sendMail.js generatePdf:1",
+                    "idurar-erp-crm-master/backend/src/helpers.js:24 CWE-22：重复请求 app.js app.locals.helpers:1",
+                    "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/paginatedList.js:32 CWE-639：重复请求 paginatedList.js:32"
+                ],
+                "previous": 54
+            },
+            "cwe_label_changes": [
+                "idurar-erp-crm-master/backend/src/controllers/appControllers/invoiceController/paginatedList.js:26：CWE-943 → CWE-639+CWE-89",
+                "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/create.js:32：CWE-367 → CWE-20",
+                "idurar-erp-crm-master/backend/src/controllers/coreControllers/setup.js:9：CWE-269 → CWE-284",
+                "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/forgetPassword.js:46：CWE-338 → CWE-330",
+                "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js:30：CWE-330 → CWE-362+CWE-640",
+                "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createAuthMiddleware/resetPassword.js:71：CWE-613 → CWE-400",
+                "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/search.js:18：CWE-1333 → CWE-89",
+                "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/summary.js:10：CWE-943 → CWE-89",
+                "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/update.js:9：CWE-837+CWE-915 → CWE-841"
+            ],
+            "lookup_violations": [
+                {
+                    "key": "requested_lines_not_delivered",
+                    "count": 28,
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/update.js:1 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回",
+                        "idurar-erp-crm-master/backend/src/controllers/middlewaresControllers/createCRUDController/create.js:1 appApi.js routerApp:1：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:1-34 没有返回",
+                        "idurar-erp-crm-master/frontend/src/components/CrudModal/index.jsx:11 appApi.js router:1：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:1-34 没有返回",
+                        "idurar-erp-crm-master/frontend/src/forms/OrderForm.jsx:6 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回",
+                        "idurar-erp-crm-master/frontend/src/modules/InvoiceModule/RecordPaymentModule/components/Payment.jsx:16 appApi.js routerApp:8：请求的 idurar-erp-crm-master/backend/src/routes/appRoutes/appApi.js:8-31 没有返回"
+                    ],
+                    "previous": 0
+                }
+            ],
+            "integrity_reopened": {
+                "key": "integrity_reopened",
+                "count": 0,
+                "previous": 0
+            },
+            "open_gap_categories": [
+                {
+                    "key": "business_rule",
+                    "count": 1,
+                    "examples": [
+                        "idurar-erp-crm-master/backend/src/controllers/appControllers/paymentController/update.js:69 CWE-841 business_rule:payment_记录在何种状态下（如已确认、已关联发票已支付）允许被更新金额？是否存在禁止修改已完全支付或已审批记录的约束？"
+                    ],
+                    "previous": 6
+                },
+                {
+                    "key": "runtime_configuration",
+                    "count": 0,
+                    "previous": 2
+                }
+            ],
+            "verdict_change_count": 17
+        },
+        "ai_confirmed": 41,
+        "needs_review": 15,
+        "quality_score": 68.13322368421052,
+        "total_findings": 256,
+        "audit_info_hits": 0,
+        "review_coverage": 0.7697368421052632,
+        "high_risk_findings": 152,
+        "high_risk_reviewed": 117,
+        "reportable_findings": 131,
+        "sink_discovery_findings": 26
+    },
+    "benchmark_metrics_json": {
+        "cost": {
+            "unit": "tokens",
+            "by_stage": {
+                "recon": {
+                    "requests": 2,
+                    "input_tokens": 7926,
+                    "output_tokens": 1992,
+                    "cached_input_tokens": 0
+                },
+                "scanner": {
+                    "requests": 50,
+                    "input_tokens": 969784,
+                    "output_tokens": 48686,
+                    "cached_input_tokens": 218736
+                },
+                "analyzer": {
+                    "requests": 207,
+                    "input_tokens": 4167563,
+                    "output_tokens": 175286,
+                    "cached_input_tokens": 182672
+                },
+                "confirmer": {
+                    "requests": 348,
+                    "input_tokens": 5190749,
+                    "output_tokens": 188471,
+                    "cached_input_tokens": 326144
+                },
+                "remediation": {
+                    "requests": 42,
+                    "input_tokens": 428263,
+                    "output_tokens": 28410,
+                    "cached_input_tokens": 5488
+                },
+                "unattributed": {
+                    "requests": 2,
+                    "input_tokens": 5056,
+                    "output_tokens": 1621,
+                    "cached_input_tokens": 0
+                },
+                "business_chain_audit": {
+                    "requests": 503,
+                    "input_tokens": 8379592,
+                    "output_tokens": 796905,
+                    "cached_input_tokens": 1179136
+                }
+            },
+            "requests": 1154,
+            "available": true,
+            "input_tokens": 19148933,
+            "total_tokens": 20390304,
+            "output_tokens": 1241371,
+            "cache_hit_rate": 0.09985809653206265,
+            "cached_input_tokens": 1912176,
+            "billing_cost_available": false,
+            "estimated_input_tokens": 0,
+            "estimated_output_tokens": 0
+        },
+        "cases": [
+        ],
+        "funnel": {
+            "scope": "labeled_cases_only_all_findings_including_rejected",
+            "version": "funnel-v1",
+            "by_taxonomy": {
+            },
+            "generator_hits": {
+            },
+            "negative_cases": 0,
+            "positive_cases": 0,
+            "negative_stages": {
+            },
+            "positive_stages": {
+            },
+            "lost_case_samples": null,
+            "generator_unique_hits": {
+            }
+        },
+        "recall": 0,
+        "enabled": false,
+        "task_id": "e3d05070-265d-4bd3-9fc1-d31ad648f1f6",
+        "workload": {
+            "scope": "persisted_findings_not_ground_truth",
+            "counts": {
+                "total": 256,
+                "formal": 131,
+                "ignored": 0,
+                "rejected": 110,
+                "unresolved": 6,
+                "human_review": 1,
+                "automatic_followup": 8
+            },
+            "human_review_clusters": 1,
+            "automatic_followup_reasons": {
+                "rerun_required": 8
+            }
+        },
+        "case_count": 0,
+        "efficiency": {
+            "confirmed_true_positives": 0
+        },
+        "by_taxonomy": {
+        },
+        "measured_at": "2026-10-21T03:44:45.756100366Z",
+        "provisional": false,
+        "task_status": "completed_with_warnings",
+        "has_warnings": true,
+        "missed_cases": 0,
+        "matched_cases": 0,
+        "report_recall": 0,
+        "metric_version": "benchmark-v4-seedless-quality",
+        "negative_cases": 0,
+        "duplicate_cases": 0,
+        "elapsed_seconds": 5536.917990633,
+        "evaluation_only": true,
+        "false_positives": 0,
+        "precision_scope": "matched_labeled_cases_only_not_project_wide",
+        "unlabeled_cases": 0,
+        "applicable_cases": 0,
+        "candidate_recall": 0,
+        "confirmed_recall": 0,
+        "recall_available": false,
+        "reportable_cases": 0,
+        "labeled_precision": null,
+        "review_only_cases": 0,
+        "inapplicable_cases": 0,
+        "source_fingerprint": "a72bc6d1f89ba1f9f7e1a43395c7ad9cb2d1e1c41871d968534db653a4f614cb",
+        "unlabeled_findings": 146,
+        "dataset_fingerprint": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "unexpected_findings": 146,
+        "annotation_conflicts": 0,
+        "false_positive_scope": "confirmed_matches_of_known_negative_cases",
+        "candidate_missed_cases": 0,
+        "conditions_fingerprint": "23f305ecb4d9a51e7e16e8bae3e0d7b3f081a72d9ccffb3fc38708862dd57898",
+        "confirmed_missed_cases": 0,
+        "learning_visible_cases": 0,
+        "candidate_matched_cases": 0,
+        "confirmed_matched_cases": 0,
+        "negative_regression_rate": null,
+        "seedless_business_chains": {
+            "scope": "explicit_held_out_seedless_cases_only",
+            "available": false,
+            "safe_controls": 0,
+            "positive_cases": 0,
+            "confirmed_cases": 0,
+            "missed_case_ids": null,
+            "confirmed_recall": null,
+            "discovered_cases": 0,
+            "discovery_recall": null,
+            "chain_origin_cases": 0,
+            "discovery_precision": null,
+            "regression_case_ids": null,
+            "candidate_false_positives": 0,
+            "confirmed_false_positives": 0
+        },
+        "false_positive_regressions": 0,
+        "labeled_precision_available": false,
+        "unlabeled_confirmed_findings": 131,
+        "unexpected_confirmed_findings": 131,
+        "candidate_negative_regressions": 0,
+        "confirmed_negative_regressions": 0,
+        "negative_regression_rate_available": false
+    },
+    "interrupted_recoveries": 0
+}

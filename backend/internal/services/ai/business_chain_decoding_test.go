@@ -106,7 +106,7 @@ func TestBusinessChainFirstUserContainsSourceAndFullRepairContract(t *testing.T)
 			Packet      BusinessChainPacket   `json:"packet"`
 			Errors      []string              `json:"repair_errors"`
 		}
-		if json.Unmarshal([]byte(messages[1].Content), &user) != nil || len(user.Contract.Checks) != 6 || user.Contract.JobID != "test-chain" || !strings.Contains(user.Instruction, "Every dimension must appear exactly once") || !strings.Contains(user.Packet.References[0].Code, "1 | return service.read(key);") {
+		if json.Unmarshal([]byte(messages[1].Content), &user) != nil || (call == 1 && len(user.Contract.Checks) != 6 || call > 1 && len(user.Contract.Checks) != 2) || user.Contract.JobID != "test-chain" || !strings.Contains(user.Instruction, "Every dimension must appear exactly once") || !strings.Contains(user.Packet.References[0].Code, "1 | return service.read(key);") {
 			t.Fatal("first-user gateway would lose the contract or source")
 		}
 		if call == 1 {

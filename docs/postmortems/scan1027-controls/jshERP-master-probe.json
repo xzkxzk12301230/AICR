@@ -1,0 +1,1069 @@
+{
+  "policy": "frozen-verification-model-probe-v1",
+  "source_tasks": [
+    "7208581e-f32e-46f7-b172-7061216e4593",
+    "8f9b9ba9-182f-4b96-96cb-e61557b7f963"
+  ],
+  "source_fingerprints": [
+    "ba11e9e9ae5755c9b4234ddf578118c4c0547ce24ba4259922f99dbc6ccead69"
+  ],
+  "source_conditions": {
+    "policy": "scan-experiment-conditions-v1",
+    "axis": "model",
+    "matching_source": true,
+    "distinct_tasks": true,
+    "terminal_tasks": true,
+    "changed_conditions": [
+      "limits.business_chain_audit_policy",
+      "limits.business_chain_usage_policy",
+      "limits.evidence_lookup_policy",
+      "limits.evidence_recovery_policy",
+      "limits.llm_completion_recovery_policy"
+    ],
+    "allowed_changes": [],
+    "confounders": [
+      "limits.business_chain_audit_policy",
+      "limits.business_chain_usage_policy",
+      "limits.evidence_lookup_policy",
+      "limits.evidence_recovery_policy",
+      "limits.llm_completion_recovery_policy"
+    ],
+    "missing_before": [],
+    "missing_after": [],
+    "controlled": false,
+    "before_fingerprint": "caeb4a42585c5af5e40088bdf63c649be6a96b9d9629bbf561bba7bab3aeaea5",
+    "after_fingerprint": "6c9e3e708672bcfad6ff864e7b77560eeca491002eca646b096c3ba3f1605dac",
+    "interpretation": "Controlled means exported conditions match the requested axis; it does not establish accuracy or rule out provider/cache/knowledge-state changes."
+  },
+  "cases": [
+    {
+      "id": "02eaeab359fed4fd:analyzer",
+      "stage": "analyzer",
+      "finding": {
+        "finding_id": "02eaeab359fed4fd",
+        "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+        "line_number": 141,
+        "cwe": "CWE-639",
+        "severity": "high",
+        "title": "CWE-639",
+        "category": "CWE-639",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int insertRole(JSONObject obj, HttpServletRequest request)throws Exception {\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            role.setEnabled(true);\n            result=roleMapper.insertSelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_ADD).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateRole(JSONObject obj, HttpServletRequest request) throws Exception{\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            result=roleMapper.updateByPrimaryKeySelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int deleteRole(Long id, HttpServletRequest request)throws Exception {\n        return batchDeleteRoleByIds(id.toString());\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchDeleteRole(String ids, HttpServletRequest request) throws Exception{\n        return batchDeleteRoleByIds(ids);\n    }\n\n    public int checkIsNameExist(Long id, String name) throws Exception{\n        RoleExample example = new RoleExample();\n        example.createCriteria().andIdNotEqualTo(id).andNameEqualTo(name).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        List<Role> list =null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list==null?0:list.size();\n    }\n\n    public List<Role> findUserRole()throws Exception{\n        RoleExample example = new RoleExample();\n        example.setOrderByClause(\"Id\");\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);",
+              "kind": "requested_source_page",
+              "line": 121,
+              "symbol": "",
+              "end_line": 180,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "    @Bean\n    public PaginationInterceptor paginationInterceptor(HttpServletRequest request) {\n        PaginationInterceptor paginationInterceptor = new PaginationInterceptor();\n        List<ISqlParser> sqlParserList = new ArrayList<>();\n        TenantSqlParser tenantSqlParser = new TenantSqlParser();\n        tenantSqlParser.setTenantHandler(new TenantHandler() {\n            @Override\n            public Expression getTenantId() {\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    return new LongValue(tenantId);\n                } else {\n                    //超管\n                    return null;\n                }\n            }\n\n            @Override\n            public String getTenantIdColumn() {\n                return \"tenant_id\";\n            }\n\n            @Override\n            public boolean doTableFilter(String tableName) {\n                //获取开启状态\n                Boolean res = true;\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    // 这里可以判断是否过滤表\n                    if (\"jsh_sequence\".equals(tableName) || \"jsh_function\".equals(tableName)\n                            || \"jsh_platform_config\".equals(tableName) || \"jsh_tenant\".equals(tableName)\n                            || \"jsh_sys_dict_data\".equals(tableName) || \"jsh_sys_dict_type\".equals(tableName)) {\n                        res = true;\n                    } else {\n                        res = false;\n                    }\n                }\n                return res;\n            }\n        });\n\n        sqlParserList.add(tenantSqlParser);\n        paginationInterceptor.setSqlParserList(sqlParserList);\n        paginationInterceptor.setSqlParserFilter(new ISqlParserFilter() {\n            @Override\n            public boolean doFilter(MetaObject metaObject) {\n                MappedStatement ms = SqlParserHelper.getMappedStatement(metaObject);\n                // 过滤自定义查询此时无租户信息约束出现\n                if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserByWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.updateUserWithWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserListByUserNameOrLoginName\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.disableUserByLimit\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.RoleMapperEx.getRoleWithoutTenant\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.LogMapperEx.insertLogWithUserId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserBusinessMapperEx.getBasicDataByKeyIdAndType\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.SysDictDataMapper.selectDictDataList\".equals(ms.getId())) {\n                    return true;\n                }\n                return false;\n            }\n        });\n        return paginationInterceptor;\n    }",
+              "kind": "prefetch_function_source",
+              "line": 26,
+              "symbol": "paginationInterceptor",
+              "end_line": 97,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/config/TenantConfig.java",
+              "focus_line": 30,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "@Override\r\n    public void doFilter(ServletRequest request, ServletResponse response,\r\n                         FilterChain chain) throws IOException, ServletException {\r\n        HttpServletRequest servletRequest = (HttpServletRequest) request;\r\n        HttpServletResponse servletResponse = (HttpServletResponse) response;\r\n        String requestUrl = servletRequest.getRequestURI();\r\n        if(requestUrl.contains(\"..\") || requestUrl.contains(\"%2e\") || requestUrl.contains(\"%2E\")) {\r\n            servletResponse.setStatus(500);\r\n            servletResponse.getWriter().write(\"loginOut\");\r\n            return;\r\n        }\r\n        //具体，比如：处理若用户未登录，则跳转到登录页\r\n        Object userId = redisService.getObjectFromSessionByKey(servletRequest,\"userId\");\r\n        if(userId!=null) { //如果已登录，不阻止\r\n            chain.doFilter(request, response);\r\n            return;\r\n        }\r\n        if (requestUrl.equals(\"/jshERP-boot/doc.html\") || requestUrl.equals(\"/jshERP-boot/user/login\")\r\n                || requestUrl.equals(\"/jshERP-boot/user/register\") || requestUrl.equals(\"/jshERP-boot/user/weixinLogin\")\r\n                || requestUrl.equals(\"/jshERP-boot/user/weixinBind\") || requestUrl.equals(\"/jshERP-boot/user/registerUser\")\r\n                || requestUrl.equals(\"/jshERP-boot/user/randomImage\")) {\r\n            chain.doFilter(request, response);\r\n            return;\r\n        }\r\n        if (null != allowUrls && allowUrls.length > 0) {\r\n            for (String url : allowUrls) {\r\n                if (requestUrl.startsWith(url)) {\r\n                    chain.doFilter(request, response);\r\n                    return;\r\n                }\r\n            }\r\n        }\r\n        servletResponse.setStatus(500);\r\n        if(!requestUrl.equals(\"/jshERP-boot/user/logout\") && !requestUrl.equals(\"/jshERP-boot/function/findMenuByPNumber\")) {\r\n            servletResponse.getWriter().write(\"loginOut\");\r\n        }\r\n    }",
+              "kind": "java_global_control_configuration",
+              "line": 35,
+              "symbol": "com.jsh.erp.filter.LogCostFilter#doFilter",
+              "end_line": 71,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/filter/LogCostFilter.java",
+              "applicability": "available Filter/Interceptor/AOP/tenant configuration; verify registration, URL patterns, order, exclusions and authentication versus operation authorization; existence is not proof of protection"
+            },
+            {
+              "code": "    public void insertLog(String moduleName, String content, HttpServletRequest request)throws Exception{\n        try{\n            Long userId = userService.getUserId(request);\n            if(userId!=null) {\n                String clientIp = getLocalIp(request);\n                String createTime = Tools.getNow3();\n                Long count = logMapperEx.getCountByIpAndDate(userId, moduleName, clientIp, createTime);\n                if(count > 0) {\n                    //如果某个用户某个IP在同1秒内连续操作两遍，此时需要删除该redis记录，使其退出，防止恶意攻击\n                    redisService.deleteObjectByUserAndIp(userId, clientIp);\n                } else {\n                    Log log = new Log();\n                    log.setUserId(userId);\n                    log.setOperation(moduleName);\n                    log.setClientIp(getLocalIp(request));\n                    log.setCreateTime(new Date());\n                    Byte status = 0;\n                    log.setStatus(status);\n                    log.setContent(content);\n                    logMapper.insertSelective(log);\n                }\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n    }",
+              "kind": "recovered_source_context",
+              "line": 131,
+              "symbol": "",
+              "end_line": 156,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java",
+              "focus_line": 131,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "<update id=\"updateByPrimaryKeySelective\" parameterType=\"com.jsh.erp.datasource.entities.Role\">\r\n    update jsh_role\r\n    <set>\r\n      <if test=\"name != null\">\r\n        name = #{name,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"type != null\">\r\n        type = #{type,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"priceLimit != null\">\r\n        price_limit = #{priceLimit,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"value != null\">\r\n        value = #{value,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"description != null\">\r\n        description = #{description,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"enabled != null\">\r\n        enabled = #{enabled,jdbcType=BIT},\r\n      </if>\r\n      <if test=\"sort != null\">\r\n        sort = #{sort,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"tenantId != null\">\r\n        tenant_id = #{tenantId,jdbcType=BIGINT},\r\n      </if>\r\n      <if test=\"deleteFlag != null\">\r\n        delete_flag = #{deleteFlag,jdbcType=VARCHAR},\r\n      </if>\r\n    </set>\r\n    where id = #{id,jdbcType=BIGINT}\r\n  </update>",
+              "kind": "mybatis_statement",
+              "line": 244,
+              "symbol": "com.jsh.erp.datasource.mappers.RoleMapper#updateByPrimaryKeySelective",
+              "end_line": 276,
+              "file_path": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/RoleMapper.xml",
+              "applicability": "namespace + statement ID binding; distinguish ${} SQL structure from #{} bound values; verify dynamic includes and parameter names"
+            },
+            {
+              "code": "    public void deleteObjectByUserAndIp(Long userId, String clientIp){\n        Set<String> tokens = redisTemplate.keys(\"*\");\n        for(String token : tokens) {\n            // 检查键是否存在且为哈希类型\n            if (redisTemplate.hasKey(token) && redisTemplate.type(token) == DataType.HASH) {\n                Object userIdValue = redisTemplate.opsForHash().get(token, \"userId\");\n                Object clientIpValue = redisTemplate.opsForHash().get(token, \"clientIp\");\n                if(userIdValue!=null && clientIpValue!=null && userIdValue.equals(userId.toString()) && clientIpValue.equals(clientIp)) {\n                    redisTemplate.opsForHash().delete(token, \"userId\");\n                }\n            }\n        }\n    }",
+              "kind": "recovered_source_context",
+              "line": 175,
+              "symbol": "",
+              "end_line": 187,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RedisService.java",
+              "focus_line": 175,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "public static void writeFail(Logger logger, Exception e) {\r\n        logger.error(\"异常码[{}],异常提示[{}],异常[{}]\",\r\n                ExceptionConstants.DATA_WRITE_FAIL_CODE,ExceptionConstants.DATA_WRITE_FAIL_MSG,e);\r\n        throw new BusinessRunTimeException(ExceptionConstants.DATA_WRITE_FAIL_CODE,\r\n                ExceptionConstants.DATA_WRITE_FAIL_MSG);\r\n    }",
+              "kind": "method_source",
+              "line": 19,
+              "symbol": "com.jsh.erp.exception.JshException#writeFail(Logger,Exception)@jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/exception/JshException.java:19",
+              "end_line": 24,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/exception/JshException.java",
+              "focus_line": 19,
+              "applicability": "exact method scope; independently verify argument/field/return data flow and branch guards"
+            },
+            {
+              "code": "@PutMapping(value = \"/update\")\r\n    @ApiOperation(value = \"修改\")\r\n    public String updateResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\r\n        Map<String, Object> objectMap = new HashMap<>();\r\n        int update = roleService.updateRole(obj, request);\r\n        return returnStr(objectMap, update);\r\n    }",
+              "kind": "method_source",
+              "line": 76,
+              "symbol": "com.jsh.erp.controller.RoleController#updateResource(JSONObject,HttpServletRequest)@jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java:76",
+              "end_line": 82,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java",
+              "focus_line": 80,
+              "applicability": "exact method scope; independently verify argument/field/return data flow and branch guards"
+            },
+            {
+              "code": "    public Long getUserId(HttpServletRequest request) throws Exception{\n        Object userIdObj = redisService.getObjectFromSessionByKey(request,\"userId\");\n        Long userId = null;\n        if(userIdObj != null) {\n            userId = Long.parseLong(userIdObj.toString());\n        }\n        return userId;\n    }",
+              "kind": "recovered_source_context",
+              "line": 860,
+              "symbol": "",
+              "end_line": 867,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java",
+              "focus_line": 860,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "<select id=\"getCountByIpAndDate\" resultType=\"java.lang.Long\">\n        select count(1) from jsh_log\n        where user_id=#{userId} and operation=#{moduleName} and client_ip=#{clientIp} and create_time=#{createTime}\n    </select>",
+              "kind": "mybatis_statement",
+              "line": 46,
+              "symbol": "com.jsh.erp.datasource.mappers.LogMapperEx#getCountByIpAndDate",
+              "end_line": 49,
+              "file_path": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/LogMapperEx.xml",
+              "applicability": "namespace + statement ID binding; distinguish ${} SQL structure from #{} bound values; verify dynamic includes and parameter names"
+            },
+            {
+              "code": "    Long getCountByIpAndDate(\n            @Param(\"userId\") Long userId,\n            @Param(\"moduleName\") String moduleName,\n            @Param(\"clientIp\") String clientIp,\n            @Param(\"createTime\") String createTime);",
+              "kind": "recovered_source_context",
+              "line": 22,
+              "symbol": "",
+              "end_line": 26,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/LogMapperEx.java",
+              "focus_line": 22,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public void setOperation(String operation) {\n        this.operation = operation == null ? null : operation.trim();\n    }",
+              "kind": "recovered_source_context",
+              "line": 42,
+              "symbol": "",
+              "end_line": 44,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/entities/Log.java",
+              "focus_line": 42,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public static String getNow3() {\n        return new SimpleDateFormat(\"yyyy-MM-dd HH:mm:ss\").format(new Date());\n    }",
+              "kind": "recovered_source_context",
+              "line": 136,
+              "symbol": "",
+              "end_line": 138,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/Tools.java",
+              "focus_line": 136,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public String getName() {\n        return name;\n    }",
+              "kind": "recovered_source_context",
+              "line": 32,
+              "symbol": "",
+              "end_line": 34,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/entities/Role.java",
+              "focus_line": 32,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    int updateByPrimaryKeySelective(Role record);",
+              "kind": "recovered_source_context",
+              "line": 27,
+              "symbol": "",
+              "end_line": 27,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/RoleMapper.java",
+              "focus_line": 27,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateRole(JSONObject obj, HttpServletRequest request) throws Exception{\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            result=roleMapper.updateByPrimaryKeySelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 136,
+              "symbol": "",
+              "end_line": 148,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "focus_line": 136,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "@Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateRole(JSONObject obj, HttpServletRequest request) throws Exception{\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            result=roleMapper.updateByPrimaryKeySelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "method_source",
+              "line": 136,
+              "symbol": "com.jsh.erp.service.RoleService#updateRole(JSONObject,HttpServletRequest)@jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java:136",
+              "end_line": 148,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "focus_line": 141,
+              "applicability": "exact method scope; independently verify argument/field/return data flow and branch guards"
+            },
+            {
+              "code": "@Bean\n    public PaginationInterceptor paginationInterceptor(HttpServletRequest request) {\n        PaginationInterceptor paginationInterceptor = new PaginationInterceptor();\n        List<ISqlParser> sqlParserList = new ArrayList<>();\n        TenantSqlParser tenantSqlParser = new TenantSqlParser();\n        tenantSqlParser.setTenantHandler(new TenantHandler() {\n            @Override\n            public Expression getTenantId() {\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    return new LongValue(tenantId);\n                } else {\n                    //超管\n                    return null;\n                }\n            }\n\n            @Override\n            public String getTenantIdColumn() {\n                return \"tenant_id\";\n            }\n\n            @Override\n            public boolean doTableFilter(String tableName) {\n                //获取开启状态\n                Boolean res = true;\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    // 这里可以判断是否过滤表\n                    if (\"jsh_sequence\".equals(tableName) || \"jsh_function\".equals(tableName)\n                            || \"jsh_platform_config\".equals(tableName) || \"jsh_tenant\".equals(tableName)\n                            || \"jsh_sys_dict_data\".equals(tableName) || \"jsh_sys_dict_type\".equals(tableName)) {\n                        res = true;\n                    } else {\n                        res = false;\n                    }\n                }\n                return res;\n            }\n        });\n\n        sqlParserList.add(tenantSqlParser);\n        paginationInterceptor.setSqlParserList(sqlParserList);\n        paginationInterceptor.setSqlParserFilter(new ISqlParserFilter() {\n            @Override\n            public boolean doFilter(MetaObject metaObject) {\n                MappedStatement ms = SqlParserHelper.getMappedStatement(metaObject);\n                // 过滤自定义查询此时无租户信息约束出现\n                if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserByWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.updateUserWithWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserListByUserNameOrLoginName\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.disableUserByLimit\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.RoleMapperEx.getRoleWithoutTenant\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.LogMapperEx.insertLogWithUserId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserBusinessMapperEx.getBasicDataByKeyIdAndType\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.SysDictDataMapper.selectDictDataList\".equals(ms.getId())) {\n                    return true;\n                }\n                return false;\n            }\n        });\n        return paginationInterceptor;\n    }",
+              "kind": "java_global_control_configuration",
+              "line": 26,
+              "symbol": "com.jsh.erp.config.TenantConfig#paginationInterceptor",
+              "end_line": 97,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/config/TenantConfig.java",
+              "applicability": "available Filter/Interceptor/AOP/tenant configuration; verify registration, URL patterns, order, exclusions and authentication versus operation authorization; existence is not proof of protection"
+            },
+            {
+              "code": "        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> allList()throws Exception {\n        RoleExample example = new RoleExample();\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        example.setOrderByClause(\"sort asc, id desc\");\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> tenantRoleList() {\n        List<Role> list=null;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                RoleExample example = new RoleExample();\n                example.createCriteria().andEnabledEqualTo(true).andTenantIdIsNull().andIdNotEqualTo(MANAGE_ROLE_ID)\n                        .andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n                example.setOrderByClause(\"sort asc, id asc\");\n                list=roleMapper.selectByExample(example);\n            }\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<RoleEx> select(String name, String description)throws Exception {\n        List<RoleEx> list=null;\n        try{\n            PageUtils.startPage();\n            list=roleMapperEx.selectByConditionRole(name, description);\n            for(RoleEx roleEx: list) {\n                String priceLimit = roleEx.getPriceLimit();\n                if(StringUtil.isNotEmpty(priceLimit)) {\n                    String priceLimitStr = priceLimit\n                        .replace(\"1\", \"屏蔽首页采购价\")\n                        .replace(\"2\", \"屏蔽首页零售价\")\n                        .replace(\"3\", \"屏蔽首页销售价\")\n                        .replace(\"4\", \"屏蔽单据采购价\")\n                        .replace(\"5\", \"屏蔽单据零售价\")\n                        .replace(\"6\", \"屏蔽单据销售价\")\n                        .replace(\"7\", \"屏蔽库存成本价\");\n                    roleEx.setPriceLimitStr(priceLimitStr);\n                }\n            }\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n",
+              "kind": "requested_source_page",
+              "line": 61,
+              "symbol": "",
+              "end_line": 120,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "public class RoleService {\n    private Logger logger = LoggerFactory.getLogger(RoleService.class);\n    @Resource\n    private RoleMapper roleMapper;\n\n    @Resource\n    private RoleMapperEx roleMapperEx;\n    @Resource\n    private LogService logService;\n    @Resource\n    private UserService userService;\n\n    //超管的专用角色\n    private static Long MANAGE_ROLE_ID = 4L;\n\n    public Role getRole(long id)throws Exception {\n        Role result=null;\n        try{\n            result=roleMapper.selectByPrimaryKey(id);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return result;\n    }\n\n    public List<Role> getRoleListByIds(String ids)throws Exception {\n        List<Long> idList = StringUtil.strToLongList(ids);\n        List<Role> list = new ArrayList<>();\n        try{\n            RoleExample example = new RoleExample();\n            example.createCriteria().andIdIn(idList);\n            list = roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> allList()throws Exception {\n        RoleExample example = new RoleExample();\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        example.setOrderByClause(\"sort asc, id desc\");\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> tenantRoleList() {\n        List<Role> list=null;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                RoleExample example = new RoleExample();\n                example.createCriteria().andEnabledEqualTo(true).andTenantIdIsNull().andIdNotEqualTo(MANAGE_ROLE_ID)\n                        .andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n                example.setOrderByClause(\"sort asc, id asc\");\n                list=roleMapper.selectByExample(example);",
+              "kind": "requested_source_page",
+              "line": 29,
+              "symbol": "",
+              "end_line": 88,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "        }\n        return list;\n    }\n    /**\n     * create by: qiankunpingtai\n     *  逻辑删除角色信息\n     * create time: 2019/3/28 15:44\n     * @Param: ids\n     * @return int\n     */\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchDeleteRoleByIds(String ids) throws Exception{\n        StringBuffer sb = new StringBuffer();\n        sb.append(BusinessConstants.LOG_OPERATION_TYPE_DELETE);\n        List<Role> list = getRoleListByIds(ids);\n        for(Role role: list){\n            sb.append(\"[\").append(role.getName()).append(\"]\");\n        }\n        logService.insertLog(\"角色\", sb.toString(),\n                ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest());\n        User userInfo=userService.getCurrentUser();\n        String [] idArray=ids.split(\",\");\n        int result=0;\n        try{\n            result=roleMapperEx.batchDeleteRoleByIds(new Date(),userInfo==null?null:userInfo.getId(),idArray);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    public Role getRoleWithoutTenant(Long roleId) {\n        return roleMapperEx.getRoleWithoutTenant(roleId);\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchSetStatus(Boolean status, String ids)throws Exception {\n        logService.insertLog(\"角色\",\n                new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_ENABLED).toString(),\n                ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest());\n        List<Long> roleIds = StringUtil.strToLongList(ids);\n        Role role = new Role();\n        role.setEnabled(status);\n        RoleExample example = new RoleExample();\n        example.createCriteria().andIdIn(roleIds);\n        int result=0;\n        try{\n            result = roleMapper.updateByExampleSelective(role, example);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    /**\n     * 根据权限进行屏蔽价格-首页\n     * @param price\n     * @param type\n     * @return\n     */",
+              "kind": "requested_source_page",
+              "line": 181,
+              "symbol": "",
+              "end_line": 240,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "package com.jsh.erp.service;\n\nimport com.alibaba.fastjson.JSONObject;\nimport com.jsh.erp.constants.BusinessConstants;\nimport com.jsh.erp.datasource.entities.Role;\nimport com.jsh.erp.datasource.entities.RoleEx;\nimport com.jsh.erp.datasource.entities.RoleExample;\nimport com.jsh.erp.datasource.entities.User;\nimport com.jsh.erp.datasource.mappers.RoleMapper;\nimport com.jsh.erp.datasource.mappers.RoleMapperEx;\nimport com.jsh.erp.exception.JshException;\nimport com.jsh.erp.utils.PageUtils;\nimport com.jsh.erp.utils.StringUtil;\nimport org.slf4j.Logger;\nimport org.slf4j.LoggerFactory;\nimport org.springframework.stereotype.Service;\nimport org.springframework.transaction.annotation.Transactional;\nimport org.springframework.web.context.request.RequestContextHolder;\nimport org.springframework.web.context.request.ServletRequestAttributes;\n\nimport javax.annotation.Resource;\nimport javax.servlet.http.HttpServletRequest;\nimport java.math.BigDecimal;\nimport java.util.ArrayList;\nimport java.util.Date;\nimport java.util.List;\n\n@Service\npublic class RoleService {\n    private Logger logger = LoggerFactory.getLogger(RoleService.class);\n    @Resource\n    private RoleMapper roleMapper;\n\n    @Resource\n    private RoleMapperEx roleMapperEx;\n    @Resource\n    private LogService logService;\n    @Resource\n    private UserService userService;\n\n    //超管的专用角色\n    private static Long MANAGE_ROLE_ID = 4L;\n\n    public Role getRole(long id)throws Exception {\n        Role result=null;\n        try{\n            result=roleMapper.selectByPrimaryKey(id);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return result;\n    }\n\n    public List<Role> getRoleListByIds(String ids)throws Exception {\n        List<Long> idList = StringUtil.strToLongList(ids);\n        List<Role> list = new ArrayList<>();\n        try{\n            RoleExample example = new RoleExample();\n            example.createCriteria().andIdIn(idList);\n            list = roleMapper.selectByExample(example);",
+              "kind": "requested_source_page",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "        try{\n            result=roleMapper.selectByPrimaryKey(id);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return result;\n    }\n\n    public List<Role> getRoleListByIds(String ids)throws Exception {\n        List<Long> idList = StringUtil.strToLongList(ids);\n        List<Role> list = new ArrayList<>();\n        try{\n            RoleExample example = new RoleExample();\n            example.createCriteria().andIdIn(idList);\n            list = roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> allList()throws Exception {\n        RoleExample example = new RoleExample();\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        example.setOrderByClause(\"sort asc, id desc\");\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> tenantRoleList() {\n        List<Role> list=null;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                RoleExample example = new RoleExample();\n                example.createCriteria().andEnabledEqualTo(true).andTenantIdIsNull().andIdNotEqualTo(MANAGE_ROLE_ID)\n                        .andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n                example.setOrderByClause(\"sort asc, id asc\");\n                list=roleMapper.selectByExample(example);\n            }\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<RoleEx> select(String name, String description)throws Exception {",
+              "kind": "symbol_reference_source",
+              "line": 46,
+              "symbol": "RoleExample",
+              "end_line": 96,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "focus_line": 58,
+              "applicability": "literal occurrence of RoleExample found by host text search; inspect whether it is a call, import, mount or JSX use and its arguments; a textual reference does not prove runtime reachability or safety"
+            },
+            {
+              "code": "    public Object parseHomePriceByLimit(BigDecimal price, String type, String priceLimit, String emptyInfo, HttpServletRequest request) throws Exception {\n        if(StringUtil.isNotEmpty(priceLimit)) {\n            if(\"buy\".equals(type) && priceLimit.contains(\"1\")) {\n                return emptyInfo;\n            }\n            if(\"retail\".equals(type) && priceLimit.contains(\"2\")) {\n                return emptyInfo;\n            }\n            if(\"sale\".equals(type) && priceLimit.contains(\"3\")) {\n                return emptyInfo;\n            }\n        }\n        return price;\n    }\n\n    /**\n     * 根据权限进行屏蔽价格-单据\n     * @param price\n     * @param billCategory\n     * @param priceLimit\n     * @param request\n     * @return\n     * @throws Exception\n     */\n    public BigDecimal parseBillPriceByLimit(BigDecimal price, String billCategory, String priceLimit, HttpServletRequest request) throws Exception {\n        if(StringUtil.isNotEmpty(priceLimit)) {\n            if(\"buy\".equals(billCategory) && priceLimit.contains(\"4\")) {\n                return BigDecimal.ZERO;\n            }\n            if(\"retail\".equals(billCategory) && priceLimit.contains(\"5\")) {\n                return BigDecimal.ZERO;\n            }\n            if(\"sale\".equals(billCategory) && priceLimit.contains(\"6\")) {\n                return BigDecimal.ZERO;\n            }\n        }\n        return price;\n    }\n\n    /**\n     * 根据权限进行屏蔽成本价-库存报表\n     * @param price\n     * @param priceLimit\n     * @param request\n     * @return\n     * @throws Exception\n     */\n    public BigDecimal parseStockPriceByLimit(BigDecimal price, String priceLimit, HttpServletRequest request) throws Exception {\n        if(StringUtil.isNotEmpty(priceLimit)) {\n            if(priceLimit.contains(\"7\")) {\n                return null;\n            }\n        }\n        return price;\n    }\n\n    /**\n     * 根据权限进行屏蔽价格-物料\n     * @param price\n     * @param type",
+              "kind": "requested_source_page",
+              "line": 241,
+              "symbol": "",
+              "end_line": 300,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "02eaeab359fed4fd:confirmer",
+      "stage": "confirmer",
+      "finding": {
+        "finding_id": "02eaeab359fed4fd",
+        "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+        "line_number": 141,
+        "cwe": "CWE-639",
+        "severity": "high",
+        "title": "CWE-639",
+        "category": "CWE-639",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int insertRole(JSONObject obj, HttpServletRequest request)throws Exception {\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            role.setEnabled(true);\n            result=roleMapper.insertSelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_ADD).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateRole(JSONObject obj, HttpServletRequest request) throws Exception{\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            result=roleMapper.updateByPrimaryKeySelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int deleteRole(Long id, HttpServletRequest request)throws Exception {\n        return batchDeleteRoleByIds(id.toString());\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchDeleteRole(String ids, HttpServletRequest request) throws Exception{\n        return batchDeleteRoleByIds(ids);\n    }\n\n    public int checkIsNameExist(Long id, String name) throws Exception{\n        RoleExample example = new RoleExample();\n        example.createCriteria().andIdNotEqualTo(id).andNameEqualTo(name).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        List<Role> list =null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list==null?0:list.size();\n    }\n\n    public List<Role> findUserRole()throws Exception{\n        RoleExample example = new RoleExample();\n        example.setOrderByClause(\"Id\");\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);",
+              "kind": "requested_source_page",
+              "line": 121,
+              "symbol": "",
+              "end_line": 180,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "    @Bean\n    public PaginationInterceptor paginationInterceptor(HttpServletRequest request) {\n        PaginationInterceptor paginationInterceptor = new PaginationInterceptor();\n        List<ISqlParser> sqlParserList = new ArrayList<>();\n        TenantSqlParser tenantSqlParser = new TenantSqlParser();\n        tenantSqlParser.setTenantHandler(new TenantHandler() {\n            @Override\n            public Expression getTenantId() {\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    return new LongValue(tenantId);\n                } else {\n                    //超管\n                    return null;\n                }\n            }\n\n            @Override\n            public String getTenantIdColumn() {\n                return \"tenant_id\";\n            }\n\n            @Override\n            public boolean doTableFilter(String tableName) {\n                //获取开启状态\n                Boolean res = true;\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    // 这里可以判断是否过滤表\n                    if (\"jsh_sequence\".equals(tableName) || \"jsh_function\".equals(tableName)\n                            || \"jsh_platform_config\".equals(tableName) || \"jsh_tenant\".equals(tableName)\n                            || \"jsh_sys_dict_data\".equals(tableName) || \"jsh_sys_dict_type\".equals(tableName)) {\n                        res = true;\n                    } else {\n                        res = false;\n                    }\n                }\n                return res;\n            }\n        });\n\n        sqlParserList.add(tenantSqlParser);\n        paginationInterceptor.setSqlParserList(sqlParserList);\n        paginationInterceptor.setSqlParserFilter(new ISqlParserFilter() {\n            @Override\n            public boolean doFilter(MetaObject metaObject) {\n                MappedStatement ms = SqlParserHelper.getMappedStatement(metaObject);\n                // 过滤自定义查询此时无租户信息约束出现\n                if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserByWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.updateUserWithWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserListByUserNameOrLoginName\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.disableUserByLimit\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.RoleMapperEx.getRoleWithoutTenant\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.LogMapperEx.insertLogWithUserId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserBusinessMapperEx.getBasicDataByKeyIdAndType\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.SysDictDataMapper.selectDictDataList\".equals(ms.getId())) {\n                    return true;\n                }\n                return false;\n            }\n        });\n        return paginationInterceptor;\n    }",
+              "kind": "prefetch_function_source",
+              "line": 26,
+              "symbol": "paginationInterceptor",
+              "end_line": 97,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/config/TenantConfig.java",
+              "focus_line": 30,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "@Override\r\n    public void doFilter(ServletRequest request, ServletResponse response,\r\n                         FilterChain chain) throws IOException, ServletException {\r\n        HttpServletRequest servletRequest = (HttpServletRequest) request;\r\n        HttpServletResponse servletResponse = (HttpServletResponse) response;\r\n        String requestUrl = servletRequest.getRequestURI();\r\n        if(requestUrl.contains(\"..\") || requestUrl.contains(\"%2e\") || requestUrl.contains(\"%2E\")) {\r\n            servletResponse.setStatus(500);\r\n            servletResponse.getWriter().write(\"loginOut\");\r\n            return;\r\n        }\r\n        //具体，比如：处理若用户未登录，则跳转到登录页\r\n        Object userId = redisService.getObjectFromSessionByKey(servletRequest,\"userId\");\r\n        if(userId!=null) { //如果已登录，不阻止\r\n            chain.doFilter(request, response);\r\n            return;\r\n        }\r\n        if (requestUrl.equals(\"/jshERP-boot/doc.html\") || requestUrl.equals(\"/jshERP-boot/user/login\")\r\n                || requestUrl.equals(\"/jshERP-boot/user/register\") || requestUrl.equals(\"/jshERP-boot/user/weixinLogin\")\r\n                || requestUrl.equals(\"/jshERP-boot/user/weixinBind\") || requestUrl.equals(\"/jshERP-boot/user/registerUser\")\r\n                || requestUrl.equals(\"/jshERP-boot/user/randomImage\")) {\r\n            chain.doFilter(request, response);\r\n            return;\r\n        }\r\n        if (null != allowUrls && allowUrls.length > 0) {\r\n            for (String url : allowUrls) {\r\n                if (requestUrl.startsWith(url)) {\r\n                    chain.doFilter(request, response);\r\n                    return;\r\n                }\r\n            }\r\n        }\r\n        servletResponse.setStatus(500);\r\n        if(!requestUrl.equals(\"/jshERP-boot/user/logout\") && !requestUrl.equals(\"/jshERP-boot/function/findMenuByPNumber\")) {\r\n            servletResponse.getWriter().write(\"loginOut\");\r\n        }\r\n    }",
+              "kind": "java_global_control_configuration",
+              "line": 35,
+              "symbol": "com.jsh.erp.filter.LogCostFilter#doFilter",
+              "end_line": 71,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/filter/LogCostFilter.java",
+              "applicability": "available Filter/Interceptor/AOP/tenant configuration; verify registration, URL patterns, order, exclusions and authentication versus operation authorization; existence is not proof of protection"
+            },
+            {
+              "code": "    public void insertLog(String moduleName, String content, HttpServletRequest request)throws Exception{\n        try{\n            Long userId = userService.getUserId(request);\n            if(userId!=null) {\n                String clientIp = getLocalIp(request);\n                String createTime = Tools.getNow3();\n                Long count = logMapperEx.getCountByIpAndDate(userId, moduleName, clientIp, createTime);\n                if(count > 0) {\n                    //如果某个用户某个IP在同1秒内连续操作两遍，此时需要删除该redis记录，使其退出，防止恶意攻击\n                    redisService.deleteObjectByUserAndIp(userId, clientIp);\n                } else {\n                    Log log = new Log();\n                    log.setUserId(userId);\n                    log.setOperation(moduleName);\n                    log.setClientIp(getLocalIp(request));\n                    log.setCreateTime(new Date());\n                    Byte status = 0;\n                    log.setStatus(status);\n                    log.setContent(content);\n                    logMapper.insertSelective(log);\n                }\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n    }",
+              "kind": "recovered_source_context",
+              "line": 131,
+              "symbol": "",
+              "end_line": 156,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/LogService.java",
+              "focus_line": 131,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "<update id=\"updateByPrimaryKeySelective\" parameterType=\"com.jsh.erp.datasource.entities.Role\">\r\n    update jsh_role\r\n    <set>\r\n      <if test=\"name != null\">\r\n        name = #{name,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"type != null\">\r\n        type = #{type,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"priceLimit != null\">\r\n        price_limit = #{priceLimit,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"value != null\">\r\n        value = #{value,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"description != null\">\r\n        description = #{description,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"enabled != null\">\r\n        enabled = #{enabled,jdbcType=BIT},\r\n      </if>\r\n      <if test=\"sort != null\">\r\n        sort = #{sort,jdbcType=VARCHAR},\r\n      </if>\r\n      <if test=\"tenantId != null\">\r\n        tenant_id = #{tenantId,jdbcType=BIGINT},\r\n      </if>\r\n      <if test=\"deleteFlag != null\">\r\n        delete_flag = #{deleteFlag,jdbcType=VARCHAR},\r\n      </if>\r\n    </set>\r\n    where id = #{id,jdbcType=BIGINT}\r\n  </update>",
+              "kind": "mybatis_statement",
+              "line": 244,
+              "symbol": "com.jsh.erp.datasource.mappers.RoleMapper#updateByPrimaryKeySelective",
+              "end_line": 276,
+              "file_path": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/RoleMapper.xml",
+              "applicability": "namespace + statement ID binding; distinguish ${} SQL structure from #{} bound values; verify dynamic includes and parameter names"
+            },
+            {
+              "code": "    public void deleteObjectByUserAndIp(Long userId, String clientIp){\n        Set<String> tokens = redisTemplate.keys(\"*\");\n        for(String token : tokens) {\n            // 检查键是否存在且为哈希类型\n            if (redisTemplate.hasKey(token) && redisTemplate.type(token) == DataType.HASH) {\n                Object userIdValue = redisTemplate.opsForHash().get(token, \"userId\");\n                Object clientIpValue = redisTemplate.opsForHash().get(token, \"clientIp\");\n                if(userIdValue!=null && clientIpValue!=null && userIdValue.equals(userId.toString()) && clientIpValue.equals(clientIp)) {\n                    redisTemplate.opsForHash().delete(token, \"userId\");\n                }\n            }\n        }\n    }",
+              "kind": "recovered_source_context",
+              "line": 175,
+              "symbol": "",
+              "end_line": 187,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RedisService.java",
+              "focus_line": 175,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "public static void writeFail(Logger logger, Exception e) {\r\n        logger.error(\"异常码[{}],异常提示[{}],异常[{}]\",\r\n                ExceptionConstants.DATA_WRITE_FAIL_CODE,ExceptionConstants.DATA_WRITE_FAIL_MSG,e);\r\n        throw new BusinessRunTimeException(ExceptionConstants.DATA_WRITE_FAIL_CODE,\r\n                ExceptionConstants.DATA_WRITE_FAIL_MSG);\r\n    }",
+              "kind": "method_source",
+              "line": 19,
+              "symbol": "com.jsh.erp.exception.JshException#writeFail(Logger,Exception)@jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/exception/JshException.java:19",
+              "end_line": 24,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/exception/JshException.java",
+              "focus_line": 19,
+              "applicability": "exact method scope; independently verify argument/field/return data flow and branch guards"
+            },
+            {
+              "code": "@PutMapping(value = \"/update\")\r\n    @ApiOperation(value = \"修改\")\r\n    public String updateResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\r\n        Map<String, Object> objectMap = new HashMap<>();\r\n        int update = roleService.updateRole(obj, request);\r\n        return returnStr(objectMap, update);\r\n    }",
+              "kind": "method_source",
+              "line": 76,
+              "symbol": "com.jsh.erp.controller.RoleController#updateResource(JSONObject,HttpServletRequest)@jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java:76",
+              "end_line": 82,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/RoleController.java",
+              "focus_line": 80,
+              "applicability": "exact method scope; independently verify argument/field/return data flow and branch guards"
+            },
+            {
+              "code": "    public Long getUserId(HttpServletRequest request) throws Exception{\n        Object userIdObj = redisService.getObjectFromSessionByKey(request,\"userId\");\n        Long userId = null;\n        if(userIdObj != null) {\n            userId = Long.parseLong(userIdObj.toString());\n        }\n        return userId;\n    }",
+              "kind": "recovered_source_context",
+              "line": 860,
+              "symbol": "",
+              "end_line": 867,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/UserService.java",
+              "focus_line": 860,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "<select id=\"getCountByIpAndDate\" resultType=\"java.lang.Long\">\n        select count(1) from jsh_log\n        where user_id=#{userId} and operation=#{moduleName} and client_ip=#{clientIp} and create_time=#{createTime}\n    </select>",
+              "kind": "mybatis_statement",
+              "line": 46,
+              "symbol": "com.jsh.erp.datasource.mappers.LogMapperEx#getCountByIpAndDate",
+              "end_line": 49,
+              "file_path": "jshERP-master/jshERP-boot/src/main/resources/mapper_xml/LogMapperEx.xml",
+              "applicability": "namespace + statement ID binding; distinguish ${} SQL structure from #{} bound values; verify dynamic includes and parameter names"
+            },
+            {
+              "code": "    Long getCountByIpAndDate(\n            @Param(\"userId\") Long userId,\n            @Param(\"moduleName\") String moduleName,\n            @Param(\"clientIp\") String clientIp,\n            @Param(\"createTime\") String createTime);",
+              "kind": "recovered_source_context",
+              "line": 22,
+              "symbol": "",
+              "end_line": 26,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/LogMapperEx.java",
+              "focus_line": 22,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public void setOperation(String operation) {\n        this.operation = operation == null ? null : operation.trim();\n    }",
+              "kind": "recovered_source_context",
+              "line": 42,
+              "symbol": "",
+              "end_line": 44,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/entities/Log.java",
+              "focus_line": 42,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public static String getNow3() {\n        return new SimpleDateFormat(\"yyyy-MM-dd HH:mm:ss\").format(new Date());\n    }",
+              "kind": "recovered_source_context",
+              "line": 136,
+              "symbol": "",
+              "end_line": 138,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/utils/Tools.java",
+              "focus_line": 136,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public String getName() {\n        return name;\n    }",
+              "kind": "recovered_source_context",
+              "line": 32,
+              "symbol": "",
+              "end_line": 34,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/entities/Role.java",
+              "focus_line": 32,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    int updateByPrimaryKeySelective(Role record);",
+              "kind": "recovered_source_context",
+              "line": 27,
+              "symbol": "",
+              "end_line": 27,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/datasource/mappers/RoleMapper.java",
+              "focus_line": 27,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateRole(JSONObject obj, HttpServletRequest request) throws Exception{\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            result=roleMapper.updateByPrimaryKeySelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 136,
+              "symbol": "",
+              "end_line": 148,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "focus_line": 136,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "@Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateRole(JSONObject obj, HttpServletRequest request) throws Exception{\n        Role role = JSONObject.parseObject(obj.toJSONString(), Role.class);\n        int result=0;\n        try{\n            result=roleMapper.updateByPrimaryKeySelective(role);\n            logService.insertLog(\"角色\",\n                    new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(role.getName()).toString(), request);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "method_source",
+              "line": 136,
+              "symbol": "com.jsh.erp.service.RoleService#updateRole(JSONObject,HttpServletRequest)@jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java:136",
+              "end_line": 148,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "focus_line": 141,
+              "applicability": "exact method scope; independently verify argument/field/return data flow and branch guards"
+            },
+            {
+              "code": "@Bean\n    public PaginationInterceptor paginationInterceptor(HttpServletRequest request) {\n        PaginationInterceptor paginationInterceptor = new PaginationInterceptor();\n        List<ISqlParser> sqlParserList = new ArrayList<>();\n        TenantSqlParser tenantSqlParser = new TenantSqlParser();\n        tenantSqlParser.setTenantHandler(new TenantHandler() {\n            @Override\n            public Expression getTenantId() {\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    return new LongValue(tenantId);\n                } else {\n                    //超管\n                    return null;\n                }\n            }\n\n            @Override\n            public String getTenantIdColumn() {\n                return \"tenant_id\";\n            }\n\n            @Override\n            public boolean doTableFilter(String tableName) {\n                //获取开启状态\n                Boolean res = true;\n                String token = request.getHeader(\"X-Access-Token\");\n                Long tenantId = Tools.getTenantIdByToken(token);\n                if (tenantId!=0L) {\n                    // 这里可以判断是否过滤表\n                    if (\"jsh_sequence\".equals(tableName) || \"jsh_function\".equals(tableName)\n                            || \"jsh_platform_config\".equals(tableName) || \"jsh_tenant\".equals(tableName)\n                            || \"jsh_sys_dict_data\".equals(tableName) || \"jsh_sys_dict_type\".equals(tableName)) {\n                        res = true;\n                    } else {\n                        res = false;\n                    }\n                }\n                return res;\n            }\n        });\n\n        sqlParserList.add(tenantSqlParser);\n        paginationInterceptor.setSqlParserList(sqlParserList);\n        paginationInterceptor.setSqlParserFilter(new ISqlParserFilter() {\n            @Override\n            public boolean doFilter(MetaObject metaObject) {\n                MappedStatement ms = SqlParserHelper.getMappedStatement(metaObject);\n                // 过滤自定义查询此时无租户信息约束出现\n                if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserByWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.updateUserWithWeixinOpenId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.getUserListByUserNameOrLoginName\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserMapperEx.disableUserByLimit\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.RoleMapperEx.getRoleWithoutTenant\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.LogMapperEx.insertLogWithUserId\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.UserBusinessMapperEx.getBasicDataByKeyIdAndType\".equals(ms.getId())) {\n                    return true;\n                } else if (\"com.jsh.erp.datasource.mappers.SysDictDataMapper.selectDictDataList\".equals(ms.getId())) {\n                    return true;\n                }\n                return false;\n            }\n        });\n        return paginationInterceptor;\n    }",
+              "kind": "java_global_control_configuration",
+              "line": 26,
+              "symbol": "com.jsh.erp.config.TenantConfig#paginationInterceptor",
+              "end_line": 97,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/config/TenantConfig.java",
+              "applicability": "available Filter/Interceptor/AOP/tenant configuration; verify registration, URL patterns, order, exclusions and authentication versus operation authorization; existence is not proof of protection"
+            },
+            {
+              "code": "        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> allList()throws Exception {\n        RoleExample example = new RoleExample();\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        example.setOrderByClause(\"sort asc, id desc\");\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> tenantRoleList() {\n        List<Role> list=null;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                RoleExample example = new RoleExample();\n                example.createCriteria().andEnabledEqualTo(true).andTenantIdIsNull().andIdNotEqualTo(MANAGE_ROLE_ID)\n                        .andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n                example.setOrderByClause(\"sort asc, id asc\");\n                list=roleMapper.selectByExample(example);\n            }\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<RoleEx> select(String name, String description)throws Exception {\n        List<RoleEx> list=null;\n        try{\n            PageUtils.startPage();\n            list=roleMapperEx.selectByConditionRole(name, description);\n            for(RoleEx roleEx: list) {\n                String priceLimit = roleEx.getPriceLimit();\n                if(StringUtil.isNotEmpty(priceLimit)) {\n                    String priceLimitStr = priceLimit\n                        .replace(\"1\", \"屏蔽首页采购价\")\n                        .replace(\"2\", \"屏蔽首页零售价\")\n                        .replace(\"3\", \"屏蔽首页销售价\")\n                        .replace(\"4\", \"屏蔽单据采购价\")\n                        .replace(\"5\", \"屏蔽单据零售价\")\n                        .replace(\"6\", \"屏蔽单据销售价\")\n                        .replace(\"7\", \"屏蔽库存成本价\");\n                    roleEx.setPriceLimitStr(priceLimitStr);\n                }\n            }\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n",
+              "kind": "requested_source_page",
+              "line": 61,
+              "symbol": "",
+              "end_line": 120,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "public class RoleService {\n    private Logger logger = LoggerFactory.getLogger(RoleService.class);\n    @Resource\n    private RoleMapper roleMapper;\n\n    @Resource\n    private RoleMapperEx roleMapperEx;\n    @Resource\n    private LogService logService;\n    @Resource\n    private UserService userService;\n\n    //超管的专用角色\n    private static Long MANAGE_ROLE_ID = 4L;\n\n    public Role getRole(long id)throws Exception {\n        Role result=null;\n        try{\n            result=roleMapper.selectByPrimaryKey(id);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return result;\n    }\n\n    public List<Role> getRoleListByIds(String ids)throws Exception {\n        List<Long> idList = StringUtil.strToLongList(ids);\n        List<Role> list = new ArrayList<>();\n        try{\n            RoleExample example = new RoleExample();\n            example.createCriteria().andIdIn(idList);\n            list = roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> allList()throws Exception {\n        RoleExample example = new RoleExample();\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        example.setOrderByClause(\"sort asc, id desc\");\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> tenantRoleList() {\n        List<Role> list=null;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                RoleExample example = new RoleExample();\n                example.createCriteria().andEnabledEqualTo(true).andTenantIdIsNull().andIdNotEqualTo(MANAGE_ROLE_ID)\n                        .andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n                example.setOrderByClause(\"sort asc, id asc\");\n                list=roleMapper.selectByExample(example);",
+              "kind": "requested_source_page",
+              "line": 29,
+              "symbol": "",
+              "end_line": 88,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "        }\n        return list;\n    }\n    /**\n     * create by: qiankunpingtai\n     *  逻辑删除角色信息\n     * create time: 2019/3/28 15:44\n     * @Param: ids\n     * @return int\n     */\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchDeleteRoleByIds(String ids) throws Exception{\n        StringBuffer sb = new StringBuffer();\n        sb.append(BusinessConstants.LOG_OPERATION_TYPE_DELETE);\n        List<Role> list = getRoleListByIds(ids);\n        for(Role role: list){\n            sb.append(\"[\").append(role.getName()).append(\"]\");\n        }\n        logService.insertLog(\"角色\", sb.toString(),\n                ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest());\n        User userInfo=userService.getCurrentUser();\n        String [] idArray=ids.split(\",\");\n        int result=0;\n        try{\n            result=roleMapperEx.batchDeleteRoleByIds(new Date(),userInfo==null?null:userInfo.getId(),idArray);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    public Role getRoleWithoutTenant(Long roleId) {\n        return roleMapperEx.getRoleWithoutTenant(roleId);\n    }\n\n    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchSetStatus(Boolean status, String ids)throws Exception {\n        logService.insertLog(\"角色\",\n                new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_ENABLED).toString(),\n                ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest());\n        List<Long> roleIds = StringUtil.strToLongList(ids);\n        Role role = new Role();\n        role.setEnabled(status);\n        RoleExample example = new RoleExample();\n        example.createCriteria().andIdIn(roleIds);\n        int result=0;\n        try{\n            result = roleMapper.updateByExampleSelective(role, example);\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }\n\n    /**\n     * 根据权限进行屏蔽价格-首页\n     * @param price\n     * @param type\n     * @return\n     */",
+              "kind": "requested_source_page",
+              "line": 181,
+              "symbol": "",
+              "end_line": 240,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "package com.jsh.erp.service;\n\nimport com.alibaba.fastjson.JSONObject;\nimport com.jsh.erp.constants.BusinessConstants;\nimport com.jsh.erp.datasource.entities.Role;\nimport com.jsh.erp.datasource.entities.RoleEx;\nimport com.jsh.erp.datasource.entities.RoleExample;\nimport com.jsh.erp.datasource.entities.User;\nimport com.jsh.erp.datasource.mappers.RoleMapper;\nimport com.jsh.erp.datasource.mappers.RoleMapperEx;\nimport com.jsh.erp.exception.JshException;\nimport com.jsh.erp.utils.PageUtils;\nimport com.jsh.erp.utils.StringUtil;\nimport org.slf4j.Logger;\nimport org.slf4j.LoggerFactory;\nimport org.springframework.stereotype.Service;\nimport org.springframework.transaction.annotation.Transactional;\nimport org.springframework.web.context.request.RequestContextHolder;\nimport org.springframework.web.context.request.ServletRequestAttributes;\n\nimport javax.annotation.Resource;\nimport javax.servlet.http.HttpServletRequest;\nimport java.math.BigDecimal;\nimport java.util.ArrayList;\nimport java.util.Date;\nimport java.util.List;\n\n@Service\npublic class RoleService {\n    private Logger logger = LoggerFactory.getLogger(RoleService.class);\n    @Resource\n    private RoleMapper roleMapper;\n\n    @Resource\n    private RoleMapperEx roleMapperEx;\n    @Resource\n    private LogService logService;\n    @Resource\n    private UserService userService;\n\n    //超管的专用角色\n    private static Long MANAGE_ROLE_ID = 4L;\n\n    public Role getRole(long id)throws Exception {\n        Role result=null;\n        try{\n            result=roleMapper.selectByPrimaryKey(id);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return result;\n    }\n\n    public List<Role> getRoleListByIds(String ids)throws Exception {\n        List<Long> idList = StringUtil.strToLongList(ids);\n        List<Role> list = new ArrayList<>();\n        try{\n            RoleExample example = new RoleExample();\n            example.createCriteria().andIdIn(idList);\n            list = roleMapper.selectByExample(example);",
+              "kind": "requested_source_page",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            },
+            {
+              "code": "        try{\n            result=roleMapper.selectByPrimaryKey(id);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return result;\n    }\n\n    public List<Role> getRoleListByIds(String ids)throws Exception {\n        List<Long> idList = StringUtil.strToLongList(ids);\n        List<Role> list = new ArrayList<>();\n        try{\n            RoleExample example = new RoleExample();\n            example.createCriteria().andIdIn(idList);\n            list = roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> allList()throws Exception {\n        RoleExample example = new RoleExample();\n        example.createCriteria().andEnabledEqualTo(true).andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n        example.setOrderByClause(\"sort asc, id desc\");\n        List<Role> list=null;\n        try{\n            list=roleMapper.selectByExample(example);\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<Role> tenantRoleList() {\n        List<Role> list=null;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                RoleExample example = new RoleExample();\n                example.createCriteria().andEnabledEqualTo(true).andTenantIdIsNull().andIdNotEqualTo(MANAGE_ROLE_ID)\n                        .andDeleteFlagNotEqualTo(BusinessConstants.DELETE_FLAG_DELETED);\n                example.setOrderByClause(\"sort asc, id asc\");\n                list=roleMapper.selectByExample(example);\n            }\n        }catch(Exception e){\n            JshException.readFail(logger, e);\n        }\n        return list;\n    }\n\n    public List<RoleEx> select(String name, String description)throws Exception {",
+              "kind": "symbol_reference_source",
+              "line": 46,
+              "symbol": "RoleExample",
+              "end_line": 96,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "focus_line": 58,
+              "applicability": "literal occurrence of RoleExample found by host text search; inspect whether it is a call, import, mount or JSX use and its arguments; a textual reference does not prove runtime reachability or safety"
+            },
+            {
+              "code": "    public Object parseHomePriceByLimit(BigDecimal price, String type, String priceLimit, String emptyInfo, HttpServletRequest request) throws Exception {\n        if(StringUtil.isNotEmpty(priceLimit)) {\n            if(\"buy\".equals(type) && priceLimit.contains(\"1\")) {\n                return emptyInfo;\n            }\n            if(\"retail\".equals(type) && priceLimit.contains(\"2\")) {\n                return emptyInfo;\n            }\n            if(\"sale\".equals(type) && priceLimit.contains(\"3\")) {\n                return emptyInfo;\n            }\n        }\n        return price;\n    }\n\n    /**\n     * 根据权限进行屏蔽价格-单据\n     * @param price\n     * @param billCategory\n     * @param priceLimit\n     * @param request\n     * @return\n     * @throws Exception\n     */\n    public BigDecimal parseBillPriceByLimit(BigDecimal price, String billCategory, String priceLimit, HttpServletRequest request) throws Exception {\n        if(StringUtil.isNotEmpty(priceLimit)) {\n            if(\"buy\".equals(billCategory) && priceLimit.contains(\"4\")) {\n                return BigDecimal.ZERO;\n            }\n            if(\"retail\".equals(billCategory) && priceLimit.contains(\"5\")) {\n                return BigDecimal.ZERO;\n            }\n            if(\"sale\".equals(billCategory) && priceLimit.contains(\"6\")) {\n                return BigDecimal.ZERO;\n            }\n        }\n        return price;\n    }\n\n    /**\n     * 根据权限进行屏蔽成本价-库存报表\n     * @param price\n     * @param priceLimit\n     * @param request\n     * @return\n     * @throws Exception\n     */\n    public BigDecimal parseStockPriceByLimit(BigDecimal price, String priceLimit, HttpServletRequest request) throws Exception {\n        if(StringUtil.isNotEmpty(priceLimit)) {\n            if(priceLimit.contains(\"7\")) {\n                return null;\n            }\n        }\n        return price;\n    }\n\n    /**\n     * 根据权限进行屏蔽价格-物料\n     * @param price\n     * @param type",
+              "kind": "requested_source_page",
+              "line": 241,
+              "symbol": "",
+              "end_line": 300,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/RoleService.java",
+              "applicability": "complete source interval only; use all delivered intervals for the requested scope and independently verify activation/invocation; source excerpt, not a claim about omitted branches"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "7cf5d2bf2cf0e055:analyzer",
+      "stage": "analyzer",
+      "finding": {
+        "finding_id": "7cf5d2bf2cf0e055",
+        "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+        "line_number": 113,
+        "cwe": "CWE-95",
+        "severity": "critical",
+        "title": "CWE-95",
+        "category": "CWE-95",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "function generateChildRouters (data) {\n  const routers = [];\n  for (let item of data) {\n    let componentPath = \"\";\n    item.route = \"1\";\n    if(item.component.indexOf(\"layouts\")>=0){\n      componentPath = () => import('@/components'+item.component);\n    } else {\n      componentPath = () => import('@/views'+item.component);\n    }\n    // eslint-disable-next-line\n    let URL = (item.url|| '').replace(/{{([^}}]+)?}}/g, (s1, s2) => eval(s2)) // URL支持{{ window.xxx }}占位符变量\n    if (isURL(URL)) {\n      item.url = URL;\n    }\n    let componentName =''\n    if(item.component) {\n      let index = item.component.lastIndexOf(\"\\/\");\n      componentName = item.component.substring(index + 1, item.component.length);\n    }\n    let menu = {\n      path: item.url,\n      name: item.text,\n      meta: {\n        id: item.id,\n        title: item.text,\n        icon: item.icon,\n        url: item.url,\n        componentName:componentName,\n        internalOrExternal:true,\n        keepAlive: true\n      }\n    }\n    if(item.component.indexOf(\"IframePageView\")>-1){\n      //给带iframe的页面进行改造\n      menu.iframeComponent = componentPath\n    } else {\n      menu.component = componentPath\n    }\n    if (item.children && item.children.length > 0) {\n      menu.children = [...generateChildRouters( item.children)];\n    }\n    //--update-begin----author:scott---date:20190320------for:根据后台菜单配置，判断是否路由菜单字段，动态选择是否生成路由（为了支持参数URL菜单）------\n    //判断是否生成路由\n    if(item.route && item.route === '0'){\n      //console.log(' 不生成路由 item.route：  '+item.route);\n      //console.log(' 不生成路由 item.path：  '+item.path);\n    }else{\n      routers.push(menu);\n    }\n    //--update-end----author:scott---date:20190320------for:根据后台菜单配置，判断是否路由菜单字段，动态选择是否生成路由（为了支持参数URL菜单）------\n  }\n  return routers\n}",
+              "kind": "recovered_source_context",
+              "line": 102,
+              "symbol": "",
+              "end_line": 155,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "focus_line": 113,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "            }\n        }\n        return dataArray;\n    }\n\n    /**\n     * 根据id列表查找功能信息\n     * @param roleId\n     * @param request\n     * @return\n     */\n    @GetMapping(value = \"/findRoleFunctionsById\")\n    @ApiOperation(value = \"根据id列表查找功能信息\")\n    public BaseResponseInfo findByIds(@RequestParam(\"roleId\") Long roleId,\n                                      HttpServletRequest request)throws Exception {\n        BaseResponseInfo res = new BaseResponseInfo();\n        try {\n            List<UserBusiness> list = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(null!=list && list.size()>0) {\n                //按钮\n                Map<Long,String> btnMap = new HashMap<>();\n                String btnStr = list.get(0).getBtnStr();\n                if(StringUtil.isNotEmpty(btnStr)) {\n                    JSONArray btnArr = JSONArray.parseArray(btnStr);\n                    for(Object obj: btnArr) {\n                        JSONObject btnObj = JSONObject.parseObject(obj.toString());\n                        if(btnObj.get(\"funId\")!=null && btnObj.get(\"btnStr\")!=null) {\n                            btnMap.put(btnObj.getLong(\"funId\"), btnObj.getString(\"btnStr\"));\n                        }\n                    }\n                }\n                //菜单\n                String funIds = list.get(0).getValue();\n                funIds = funIds.substring(1, funIds.length() - 1);\n                funIds = funIds.replace(\"][\",\",\");\n                List<Function> dataList = functionService.findByIds(funIds);\n                JSONObject outer = new JSONObject();\n                User userInfo = userService.getCurrentUser();\n                Map<Long, Long> funIdMap = functionService.getCurrentUserFunIdMap();\n                //存放数据json数组\n                JSONArray dataArray = new JSONArray();\n                if (null != dataList) {\n                    for (Function function : dataList) {\n                        //如果不是超管需要校验，防止分配下级用户的按钮权限，大于自身的权限\n                        if(\"admin\".equals(userInfo.getLoginName()) || funIdMap.get(function.getId())!=null) {\n                            JSONObject item = new JSONObject();\n                            item.put(\"id\", function.getId());\n                            item.put(\"name\", function.getName());\n                            item.put(\"pushBtn\", function.getPushBtn());\n                            item.put(\"btnStr\", btnMap.get(function.getId()));\n                            dataArray.add(item);\n                        }\n                    }\n                }\n                outer.put(\"rows\", dataArray);\n                outer.put(\"total\", dataArray.size());\n                res.code = 200;\n                res.data = outer;\n            }\n        } catch (Exception e) {",
+              "kind": "recovered_source_context",
+              "line": 301,
+              "symbol": "",
+              "end_line": 360,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 301,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchDeleteFunctionByIds(String ids)throws Exception {\n        StringBuffer sb = new StringBuffer();\n        sb.append(BusinessConstants.LOG_OPERATION_TYPE_DELETE);\n        List<Function> list = getFunctionListByIds(ids);\n        for(Function functions: list){\n            sb.append(\"[\").append(functions.getName()).append(\"]\");\n        }\n        User userInfo=userService.getCurrentUser();\n        String [] idArray=ids.split(\",\");\n        int result=0;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                result = functionMapperEx.batchDeleteFunctionByIds(new Date(), userInfo == null ? null : userInfo.getId(), idArray);\n                logService.insertLog(\"功能\", sb.toString(),\n                        ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest());\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 136,
+              "symbol": "",
+              "end_line": 157,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+              "focus_line": 136,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "        store.dispatch('GetPermissionList').then(res => {\n          const menuData = res;\n          if (menuData === null || menuData === \"\" || menuData === undefined) {\n            return;\n          }\n          // 缓存用户的按钮权限\n          store.dispatch('GetUserBtnList').then(res => {\n            Vue.ls.set('winBtnStrList', res.data.userBtn, 100 * 24 * 60 * 60 * 1000)\n          })\n          let constRoutes = [];\n          constRoutes = generateIndexRouter(menuData);\n          // 添加主界面路由\n          store.dispatch('UpdateAppRouter',  { constRoutes }).then(() => {\n            // 根据roles权限生成可访问的路由表\n            // 动态添加可访问路由表\n            router.addRoutes(store.getters.addRouters)\n            const redirect = decodeURIComponent(from.query.redirect || to.path)\n            next({ path: redirect })\n          })\n        })",
+              "kind": "prefetch_function_source",
+              "line": 22,
+              "symbol": "dispatch",
+              "end_line": 41,
+              "file_path": "jshERP-master/jshERP-web/src/permission.js",
+              "focus_line": 32,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "export function isURL (s) {\n  return /^http[s]?:\\/\\/.*/.test(s)\n}",
+              "kind": "recovered_source_context",
+              "line": 29,
+              "symbol": "",
+              "end_line": 31,
+              "file_path": "jshERP-master/jshERP-web/src/utils/validate.js",
+              "focus_line": 29,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    let URL = (item.url|| '').replace(/{{([^}}]+)?}}/g, (s1, s2) => eval(s2)) // URL支持{{ window.xxx }}占位符变量\n    if (isURL(URL)) {\n      item.url = URL;\n    }",
+              "kind": "prefetch_function_source",
+              "line": 113,
+              "symbol": "URL",
+              "end_line": 116,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "focus_line": 114,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "    @GetMapping(value = \"/findRoleFunctionsById\")\n    @ApiOperation(value = \"根据id列表查找功能信息\")\n    public BaseResponseInfo findByIds(@RequestParam(\"roleId\") Long roleId,\n                                      HttpServletRequest request)throws Exception {\n        BaseResponseInfo res = new BaseResponseInfo();\n        try {\n            List<UserBusiness> list = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(null!=list && list.size()>0) {\n                //按钮\n                Map<Long,String> btnMap = new HashMap<>();\n                String btnStr = list.get(0).getBtnStr();\n                if(StringUtil.isNotEmpty(btnStr)) {\n                    JSONArray btnArr = JSONArray.parseArray(btnStr);\n                    for(Object obj: btnArr) {\n                        JSONObject btnObj = JSONObject.parseObject(obj.toString());\n                        if(btnObj.get(\"funId\")!=null && btnObj.get(\"btnStr\")!=null) {\n                            btnMap.put(btnObj.getLong(\"funId\"), btnObj.getString(\"btnStr\"));\n                        }\n                    }\n                }\n                //菜单\n                String funIds = list.get(0).getValue();\n                funIds = funIds.substring(1, funIds.length() - 1);\n                funIds = funIds.replace(\"][\",\",\");\n                List<Function> dataList = functionService.findByIds(funIds);\n                JSONObject outer = new JSONObject();\n                User userInfo = userService.getCurrentUser();\n                Map<Long, Long> funIdMap = functionService.getCurrentUserFunIdMap();\n                //存放数据json数组\n                JSONArray dataArray = new JSONArray();\n                if (null != dataList) {\n                    for (Function function : dataList) {\n                        //如果不是超管需要校验，防止分配下级用户的按钮权限，大于自身的权限\n                        if(\"admin\".equals(userInfo.getLoginName()) || funIdMap.get(function.getId())!=null) {\n                            JSONObject item = new JSONObject();\n                            item.put(\"id\", function.getId());\n                            item.put(\"name\", function.getName());\n                            item.put(\"pushBtn\", function.getPushBtn());\n                            item.put(\"btnStr\", btnMap.get(function.getId()));\n                            dataArray.add(item);\n                        }\n                    }\n                }\n                outer.put(\"rows\", dataArray);\n                outer.put(\"total\", dataArray.size());\n                res.code = 200;\n                res.data = outer;\n            }\n        } catch (Exception e) {\n            logger.error(e.getMessage(), e);\n            res.code = 500;\n            res.data = \"获取数据失败\";\n        }\n        return res;\n    }",
+              "kind": "recovered_source_context",
+              "line": 312,
+              "symbol": "",
+              "end_line": 366,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 312,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "                JSONObject homeItem = new JSONObject();\n                homeItem.put(\"id\", 0);\n                homeItem.put(\"text\", \"首页\");\n                homeItem.put(\"icon\", \"home\");\n                homeItem.put(\"url\", \"/dashboard/analysis\");\n                homeItem.put(\"component\", \"/layouts/TabLayout\");\n                dataArray.add(0,homeItem);\n            }\n        } catch (DataAccessException e) {\n            logger.error(\">>>>>>>>>>>>>>>>>>>查找异常\", e);\n        }\n        return dataArray;\n    }\n\n    public JSONArray getMenuByFunction(List<Function> dataList, String fc, String approvalFlag, Map<Long, Long> funIdMap, User userInfo) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        for (Function function : dataList) {\n            //如果不是超管也不是租户就需要校验，防止分配下级用户的功能权限，大于租户的权限\n            if(\"admin\".equals(userInfo.getLoginName()) || userInfo.getId().equals(userInfo.getTenantId()) || funIdMap.get(function.getId())!=null) {\n                //如果关闭多级审核，遇到任务审核菜单直接跳过\n                if(\"0\".equals(approvalFlag) && \"/workflow\".equals(function.getUrl())) {\n                    continue;\n                }\n                JSONObject item = new JSONObject();\n                List<Function> newList = functionService.getRoleFunction(function.getNumber());\n                item.put(\"id\", function.getId());\n                item.put(\"text\", function.getName());\n                item.put(\"icon\", function.getIcon());\n                item.put(\"url\", function.getUrl());\n                item.put(\"component\", function.getComponent());\n                if (newList.size()>0) {\n                    JSONArray childrenArr = getMenuByFunction(newList, fc, approvalFlag, funIdMap, userInfo);\n                    if(childrenArr.size()>0) {\n                        item.put(\"children\", childrenArr);\n                        dataArray.add(item);\n                    }\n                } else {\n                    if (fc.indexOf(\"[\" + function.getId().toString() + \"]\") != -1) {\n                        dataArray.add(item);\n                    }\n                }\n            }\n        }\n        return dataArray;\n    }\n\n    /**\n     * 角色对应功能显示\n     * @param request\n     * @return\n     */\n    @GetMapping(value = \"/findRoleFunction\")\n    @ApiOperation(value = \"角色对应功能显示\")\n    public JSONArray findRoleFunction(@RequestParam(\"UBType\") String type, @RequestParam(\"UBKeyId\") String keyId,\n                                 HttpServletRequest request)throws Exception {\n        JSONArray arr = new JSONArray();\n        try {\n            User userInfo = userService.getCurrentUser();\n            //获取当前用户所拥有的功能id列表\n            List<Long> funIdList = functionService.getCurrentUserFunIdList();",
+              "kind": "recovered_source_context",
+              "line": 181,
+              "symbol": "",
+              "end_line": 240,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 181,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "            if(\"admin\".equals(userInfo.getLoginName())) {\n                funIdList = null;\n            }\n            List<Function> dataListFun = functionService.findRoleFunction(\"0\", null);\n            //开始拼接json数据\n            JSONObject outer = new JSONObject();\n            outer.put(\"id\", 0);\n            outer.put(\"key\", 0);\n            outer.put(\"value\", 0);\n            outer.put(\"title\", \"功能列表\");\n            outer.put(\"attributes\", \"功能列表\");\n            //存放数据json数组\n            JSONArray dataArray = new JSONArray();\n            if (null != dataListFun) {\n                //根据条件从列表里面移除\"系统管理\"\n                List<Function> dataList = new ArrayList<>();\n                for (Function fun : dataListFun) {\n                    String token = request.getHeader(\"X-Access-Token\");\n                    Long tenantId = Tools.getTenantIdByToken(token);\n                    if (tenantId!=0L) {\n                        if(!(\"系统管理\").equals(fun.getName())) {\n                            dataList.add(fun);\n                        }\n                    } else {\n                        //超管\n                        dataList.add(fun);\n                    }\n                }\n                dataArray = getFunctionList(dataList, type, keyId, funIdList);\n                outer.put(\"children\", dataArray);\n            }\n            arr.add(outer);\n        } catch (Exception e) {\n            logger.error(e.getMessage(), e);\n        }\n        return arr;\n    }\n\n    public JSONArray getFunctionList(List<Function> dataList, String type, String keyId, List<Long> funIdList) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        //获取权限信息\n        String ubValue = userBusinessService.getUBValueByTypeAndKeyId(type, keyId);\n        if (null != dataList) {\n            for (Function function : dataList) {\n                JSONObject item = new JSONObject();\n                item.put(\"id\", function.getId());\n                item.put(\"key\", function.getId());\n                item.put(\"value\", function.getId());\n                item.put(\"title\", function.getName());\n                item.put(\"attributes\", function.getName());\n                List<Function> funList = functionService.findRoleFunction(function.getNumber(), funIdList);\n                if(funList.size()>0) {\n                    JSONArray funArr = getFunctionList(funList, type, keyId, funIdList);\n                    item.put(\"children\", funArr);\n                    dataArray.add(item);\n                } else {\n                    Boolean flag = ubValue.contains(\"[\" + function.getId().toString() + \"]\");\n                    item.put(\"checked\", flag);\n                    dataArray.add(item);\n                }",
+              "kind": "recovered_source_context",
+              "line": 241,
+              "symbol": "",
+              "end_line": 300,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 241,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @GetMapping(value = \"/checkIsNumberExist\")\n    @ApiOperation(value = \"检查编号是否存在\")\n    public String checkIsNumberExist(@RequestParam Long id,\n                                     @RequestParam(value =\"number\", required = false) String number,\n                                     HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<String, Object>();\n        int exist = functionService.checkIsNumberExist(id, number);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }\n\n    /**\n     * 根据父编号查询菜单\n     * @param jsonObject\n     * @param request\n     * @return\n     * @throws Exception\n     */\n    @PostMapping(value = \"/findMenuByPNumber\")\n    @ApiOperation(value = \"根据父编号查询菜单\")\n    public JSONArray findMenuByPNumber(@RequestBody JSONObject jsonObject,\n                              HttpServletRequest request)throws Exception {\n        String pNumber = jsonObject.getString(\"pNumber\");\n        String userId = jsonObject.getString(\"userId\");\n        //存放数据json数组\n        JSONArray dataArray = new JSONArray();\n        try {\n            Long roleId = 0L;\n            String fc = \"\";\n            List<UserBusiness> roleList = userBusinessService.getBasicData(userId, \"UserRole\");\n            if(roleList!=null && roleList.size()>0){\n                String value = roleList.get(0).getValue();\n                if(StringUtil.isNotEmpty(value)){\n                    String roleIdStr = value.replace(\"[\", \"\").replace(\"]\", \"\");\n                    roleId = Long.parseLong(roleIdStr);\n                }\n            }\n            //当前用户所拥有的功能列表，格式如：[1][2][5]\n            List<UserBusiness> funList = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(funList!=null && funList.size()>0){\n                fc = funList.get(0).getValue();\n            }\n            //获取系统配置信息-是否开启多级审核\n            String approvalFlag = \"0\";\n            List<SystemConfig> list = systemConfigService.getSystemConfig();\n            if(list.size()>0) {\n                approvalFlag = list.get(0).getMultiLevelApprovalFlag();\n            }\n\n            List<Function> dataList = functionService.getRoleFunction(pNumber);\n            if (dataList.size() != 0) {\n                User userInfo = userService.getCurrentUser();\n                //获取当前用户所属的租户所拥有的功能id的map\n                Map<Long, Long> funIdMap = functionService.getCurrentTenantFunIdMap();\n                dataArray = getMenuByFunction(dataList, fc, approvalFlag, funIdMap, userInfo);\n                //增加首页菜单项",
+              "kind": "recovered_source_context",
+              "line": 121,
+              "symbol": "",
+              "end_line": 180,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 121,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "            return returnJson(objectMap, ErpInfo.ERROR.name, ErpInfo.ERROR.code);\n        }\n    }\n\n    @GetMapping(value = \"/list\")\n    @ApiOperation(value = \"获取信息列表\")\n    public TableDataInfo getList(@RequestParam(value = Constants.SEARCH, required = false) String search,\n                                 HttpServletRequest request)throws Exception {\n        String name = StringUtil.getInfo(search, \"name\");\n        String type = StringUtil.getInfo(search, \"type\");\n        List<FunctionEx> list = functionService.select(name, type);\n        return getDataTable(list);\n    }\n\n    @PostMapping(value = \"/add\")\n    @ApiOperation(value = \"新增\")\n    public String addResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int insert = functionService.insertFunction(obj, request);\n        return returnStr(objectMap, insert);\n    }\n\n    @PutMapping(value = \"/update\")\n    @ApiOperation(value = \"修改\")\n    public String updateResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int update = functionService.updateFunction(obj, request);\n        return returnStr(objectMap, update);\n    }\n\n    @DeleteMapping(value = \"/delete\")\n    @ApiOperation(value = \"删除\")\n    public String deleteResource(@RequestParam(\"id\") Long id, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int delete = functionService.deleteFunction(id, request);\n        return returnStr(objectMap, delete);\n    }\n\n    @DeleteMapping(value = \"/deleteBatch\")\n    @ApiOperation(value = \"批量删除\")\n    public String batchDeleteResource(@RequestParam(\"ids\") String ids, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int delete = functionService.batchDeleteFunction(ids, request);\n        return returnStr(objectMap, delete);\n    }\n\n    @GetMapping(value = \"/checkIsNameExist\")\n    @ApiOperation(value = \"检查名称是否存在\")\n    public String checkIsNameExist(@RequestParam Long id, @RequestParam(value =\"name\", required = false) String name,\n                                   HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int exist = functionService.checkIsNameExist(id, name);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }\n",
+              "kind": "recovered_source_context",
+              "line": 61,
+              "symbol": "",
+              "end_line": 120,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 61,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "public class FunctionController extends BaseController {\n    private Logger logger = LoggerFactory.getLogger(FunctionController.class);\n\n    @Resource\n    private FunctionService functionService;\n\n    @Resource\n    private UserService userService;\n\n    @Resource\n    private UserBusinessService userBusinessService;\n\n    @Resource\n    private SystemConfigService systemConfigService;\n\n    @GetMapping(value = \"/info\")\n    @ApiOperation(value = \"根据id获取信息\")\n    public String getList(@RequestParam(\"id\") Long id,\n                          HttpServletRequest request) throws Exception {\n        Function function = functionService.getFunction(id);\n        Map<String, Object> objectMap = new HashMap<>();\n        if(function != null) {\n            objectMap.put(\"info\", function);\n            return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n        } else {\n            return returnJson(objectMap, ErpInfo.ERROR.name, ErpInfo.ERROR.code);\n        }\n    }\n\n    @GetMapping(value = \"/list\")\n    @ApiOperation(value = \"获取信息列表\")\n    public TableDataInfo getList(@RequestParam(value = Constants.SEARCH, required = false) String search,\n                                 HttpServletRequest request)throws Exception {\n        String name = StringUtil.getInfo(search, \"name\");\n        String type = StringUtil.getInfo(search, \"type\");\n        List<FunctionEx> list = functionService.select(name, type);\n        return getDataTable(list);\n    }\n\n    @PostMapping(value = \"/add\")\n    @ApiOperation(value = \"新增\")\n    public String addResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int insert = functionService.insertFunction(obj, request);\n        return returnStr(objectMap, insert);\n    }\n\n    @PutMapping(value = \"/update\")\n    @ApiOperation(value = \"修改\")\n    public String updateResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int update = functionService.updateFunction(obj, request);\n        return returnStr(objectMap, update);\n    }\n\n    @DeleteMapping(value = \"/delete\")\n    @ApiOperation(value = \"删除\")\n    public String deleteResource(@RequestParam(\"id\") Long id, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int delete = functionService.deleteFunction(id, request);",
+              "kind": "recovered_source_context",
+              "line": 36,
+              "symbol": "",
+              "end_line": 95,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 36,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @PostMapping(value = \"/findMenuByPNumber\")\n    @ApiOperation(value = \"根据父编号查询菜单\")\n    public JSONArray findMenuByPNumber(@RequestBody JSONObject jsonObject,\n                              HttpServletRequest request)throws Exception {\n        String pNumber = jsonObject.getString(\"pNumber\");\n        String userId = jsonObject.getString(\"userId\");\n        //存放数据json数组\n        JSONArray dataArray = new JSONArray();\n        try {\n            Long roleId = 0L;\n            String fc = \"\";\n            List<UserBusiness> roleList = userBusinessService.getBasicData(userId, \"UserRole\");\n            if(roleList!=null && roleList.size()>0){\n                String value = roleList.get(0).getValue();\n                if(StringUtil.isNotEmpty(value)){\n                    String roleIdStr = value.replace(\"[\", \"\").replace(\"]\", \"\");\n                    roleId = Long.parseLong(roleIdStr);\n                }\n            }\n            //当前用户所拥有的功能列表，格式如：[1][2][5]\n            List<UserBusiness> funList = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(funList!=null && funList.size()>0){\n                fc = funList.get(0).getValue();\n            }\n            //获取系统配置信息-是否开启多级审核\n            String approvalFlag = \"0\";\n            List<SystemConfig> list = systemConfigService.getSystemConfig();\n            if(list.size()>0) {\n                approvalFlag = list.get(0).getMultiLevelApprovalFlag();\n            }\n\n            List<Function> dataList = functionService.getRoleFunction(pNumber);\n            if (dataList.size() != 0) {\n                User userInfo = userService.getCurrentUser();\n                //获取当前用户所属的租户所拥有的功能id的map\n                Map<Long, Long> funIdMap = functionService.getCurrentTenantFunIdMap();\n                dataArray = getMenuByFunction(dataList, fc, approvalFlag, funIdMap, userInfo);\n                //增加首页菜单项\n                JSONObject homeItem = new JSONObject();\n                homeItem.put(\"id\", 0);\n                homeItem.put(\"text\", \"首页\");\n                homeItem.put(\"icon\", \"home\");\n                homeItem.put(\"url\", \"/dashboard/analysis\");\n                homeItem.put(\"component\", \"/layouts/TabLayout\");\n                dataArray.add(0,homeItem);\n            }\n        } catch (DataAccessException e) {\n            logger.error(\">>>>>>>>>>>>>>>>>>>查找异常\", e);\n        }\n        return dataArray;\n    }",
+              "kind": "recovered_source_context",
+              "line": 143,
+              "symbol": "",
+              "end_line": 193,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 143,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "package com.jsh.erp.controller;\n\nimport com.alibaba.fastjson.JSONArray;\nimport com.alibaba.fastjson.JSONObject;\nimport com.jsh.erp.base.BaseController;\nimport com.jsh.erp.base.TableDataInfo;\nimport com.jsh.erp.datasource.entities.*;\nimport com.jsh.erp.service.FunctionService;\nimport com.jsh.erp.service.SystemConfigService;\nimport com.jsh.erp.service.UserBusinessService;\nimport com.jsh.erp.service.UserService;\nimport com.jsh.erp.utils.*;\nimport io.swagger.annotations.Api;\nimport io.swagger.annotations.ApiOperation;\nimport org.slf4j.Logger;\nimport org.slf4j.LoggerFactory;\nimport org.springframework.dao.DataAccessException;\nimport org.springframework.web.bind.annotation.*;\n\nimport javax.annotation.Resource;\nimport javax.servlet.http.HttpServletRequest;\nimport java.util.ArrayList;\nimport java.util.HashMap;\nimport java.util.List;\nimport java.util.Map;\n\nimport static com.jsh.erp.utils.ResponseJsonUtil.returnJson;\nimport static com.jsh.erp.utils.ResponseJsonUtil.returnStr;\n\n/**\n * @author ji-sheng-hua  jshERP\n */\n@RestController\n@RequestMapping(value = \"/function\")\n@Api(tags = {\"功能管理\"})\npublic class FunctionController extends BaseController {\n    private Logger logger = LoggerFactory.getLogger(FunctionController.class);\n\n    @Resource\n    private FunctionService functionService;\n\n    @Resource\n    private UserService userService;\n\n    @Resource\n    private UserBusinessService userBusinessService;\n\n    @Resource\n    private SystemConfigService systemConfigService;\n\n    @GetMapping(value = \"/info\")\n    @ApiOperation(value = \"根据id获取信息\")\n    public String getList(@RequestParam(\"id\") Long id,\n                          HttpServletRequest request) throws Exception {\n        Function function = functionService.getFunction(id);\n        Map<String, Object> objectMap = new HashMap<>();\n        if(function != null) {\n            objectMap.put(\"info\", function);\n            return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n        } else {",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @GetMapping(value = \"/findRoleFunction\")\n    @ApiOperation(value = \"角色对应功能显示\")\n    public JSONArray findRoleFunction(@RequestParam(\"UBType\") String type, @RequestParam(\"UBKeyId\") String keyId,\n                                 HttpServletRequest request)throws Exception {\n        JSONArray arr = new JSONArray();\n        try {\n            User userInfo = userService.getCurrentUser();\n            //获取当前用户所拥有的功能id列表\n            List<Long> funIdList = functionService.getCurrentUserFunIdList();\n            if(\"admin\".equals(userInfo.getLoginName())) {\n                funIdList = null;\n            }\n            List<Function> dataListFun = functionService.findRoleFunction(\"0\", null);\n            //开始拼接json数据\n            JSONObject outer = new JSONObject();\n            outer.put(\"id\", 0);\n            outer.put(\"key\", 0);\n            outer.put(\"value\", 0);\n            outer.put(\"title\", \"功能列表\");\n            outer.put(\"attributes\", \"功能列表\");\n            //存放数据json数组\n            JSONArray dataArray = new JSONArray();\n            if (null != dataListFun) {\n                //根据条件从列表里面移除\"系统管理\"\n                List<Function> dataList = new ArrayList<>();\n                for (Function fun : dataListFun) {\n                    String token = request.getHeader(\"X-Access-Token\");\n                    Long tenantId = Tools.getTenantIdByToken(token);\n                    if (tenantId!=0L) {\n                        if(!(\"系统管理\").equals(fun.getName())) {\n                            dataList.add(fun);\n                        }\n                    } else {\n                        //超管\n                        dataList.add(fun);\n                    }\n                }\n                dataArray = getFunctionList(dataList, type, keyId, funIdList);\n                outer.put(\"children\", dataArray);\n            }\n            arr.add(outer);\n        } catch (Exception e) {\n            logger.error(e.getMessage(), e);\n        }\n        return arr;\n    }",
+              "kind": "recovered_source_context",
+              "line": 232,
+              "symbol": "",
+              "end_line": 277,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 232,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public JSONArray getMenuByFunction(List<Function> dataList, String fc, String approvalFlag, Map<Long, Long> funIdMap, User userInfo) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        for (Function function : dataList) {\n            //如果不是超管也不是租户就需要校验，防止分配下级用户的功能权限，大于租户的权限\n            if(\"admin\".equals(userInfo.getLoginName()) || userInfo.getId().equals(userInfo.getTenantId()) || funIdMap.get(function.getId())!=null) {\n                //如果关闭多级审核，遇到任务审核菜单直接跳过\n                if(\"0\".equals(approvalFlag) && \"/workflow\".equals(function.getUrl())) {\n                    continue;\n                }\n                JSONObject item = new JSONObject();\n                List<Function> newList = functionService.getRoleFunction(function.getNumber());\n                item.put(\"id\", function.getId());\n                item.put(\"text\", function.getName());\n                item.put(\"icon\", function.getIcon());\n                item.put(\"url\", function.getUrl());\n                item.put(\"component\", function.getComponent());\n                if (newList.size()>0) {\n                    JSONArray childrenArr = getMenuByFunction(newList, fc, approvalFlag, funIdMap, userInfo);\n                    if(childrenArr.size()>0) {\n                        item.put(\"children\", childrenArr);\n                        dataArray.add(item);\n                    }\n                } else {\n                    if (fc.indexOf(\"[\" + function.getId().toString() + \"]\") != -1) {\n                        dataArray.add(item);\n                    }\n                }\n            }\n        }\n        return dataArray;\n    }",
+              "kind": "recovered_source_context",
+              "line": 195,
+              "symbol": "",
+              "end_line": 225,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 195,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "// options 所需参数：\n//    参数名         类型            说明\n//    vm             VueComponent    vue实例\n//    event          Object          event对象\n//    jsCode         String          待执行的js代码\n//    errorMessage   String          执行出错后的提示（控制台）\nexport function jsExpand(options = {}) {\n\n  // 绑定到window上的keyName\n  let windowKeyName = 'J_CLICK_EVENT_OPTIONS'\n  if (typeof window[windowKeyName] != 'object') {\n    window[windowKeyName] = {}\n  }\n\n  // 随机生成JS增强的执行id，防止冲突\n  let id = randomString(16, 'qwertyuioplkjhgfdsazxcvbnm'.toUpperCase())\n  // 封装按钮点击事件\n  let code = `\n    (function (o_${id}) {\n      try {\n        (function (globalEvent, vm) {\n          ${options.jsCode}\n        })(o_${id}.event, o_${id}.vm)\n      } catch (e) {\n        o_${id}.error(e)\n      }\n      o_${id}.done()\n    })(window['${windowKeyName}']['EVENT_${id}'])\n  `\n  // 创建script标签\n  const script = document.createElement('script')\n  // 将需要传递的参数挂载到window对象上\n  window[windowKeyName]['EVENT_' + id] = {\n    vm: options.vm,\n    event: options.event,\n    // 当执行完成时，无论如何都会调用的回调事件\n    done() {\n      // 执行完后删除新增的 script 标签不会撤销执行结果（已产生的结果不会被撤销）\n      script.outerHTML = ''\n      delete window[windowKeyName]['EVENT_' + id]\n    },\n    // 当js运行出错的时候调用的事件\n    error(e) {\n      console.group(`${options.errorMessage || '用户自定义JS增强代码运行出错'}（${new Date()}）`)\n      console.error(e)\n      console.groupEnd()\n    }\n  }\n  // 将事件挂载到document中\n  script.innerHTML = code\n  document.body.appendChild(script)\n}",
+              "kind": "business_chain_source",
+              "line": 264,
+              "symbol": "jshERP-master/jshERP-web/src/utils/util.js:264:jsExpand",
+              "end_line": 315,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "applicability": "navigation target; inspect actual call binding and guards"
+            },
+            {
+              "code": "    public JSONArray getFunctionList(List<Function> dataList, String type, String keyId, List<Long> funIdList) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        //获取权限信息\n        String ubValue = userBusinessService.getUBValueByTypeAndKeyId(type, keyId);\n        if (null != dataList) {\n            for (Function function : dataList) {\n                JSONObject item = new JSONObject();\n                item.put(\"id\", function.getId());\n                item.put(\"key\", function.getId());\n                item.put(\"value\", function.getId());\n                item.put(\"title\", function.getName());\n                item.put(\"attributes\", function.getName());\n                List<Function> funList = functionService.findRoleFunction(function.getNumber(), funIdList);\n                if(funList.size()>0) {\n                    JSONArray funArr = getFunctionList(funList, type, keyId, funIdList);\n                    item.put(\"children\", funArr);\n                    dataArray.add(item);\n                } else {\n                    Boolean flag = ubValue.contains(\"[\" + function.getId().toString() + \"]\");\n                    item.put(\"checked\", flag);\n                    dataArray.add(item);\n                }\n            }\n        }\n        return dataArray;\n    }",
+              "kind": "recovered_source_context",
+              "line": 279,
+              "symbol": "",
+              "end_line": 304,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 279,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "//通过post方式导出Excel\nexport function exportXlsPost(fileName, title, head, tip, list) {\n  if(!fileName || typeof fileName != \"string\"){\n    fileName = \"导出文件\"\n  }\n  let paramObj = {'title': title, 'head': head, 'tip': tip, 'list': list}\n  console.log(\"导出参数\", paramObj)\n  downFilePost(paramObj).then((data)=>{\n    if (!data) {\n      this.$message.warning(\"文件下载失败\")\n      return\n    }\n    if (typeof window.navigator.msSaveBlob !== 'undefined') {\n      window.navigator.msSaveBlob(new Blob([data],{type: 'application/vnd.ms-excel'}), fileName+'.xls')\n    }else{\n      let url = window.URL.createObjectURL(new Blob([data],{type: 'application/vnd.ms-excel'}))\n      let link = document.createElement('a')\n      link.style.display = 'none'\n      link.href = url\n      link.setAttribute('download', fileName + '_' + getNowFormatStr()+'.xls')\n      document.body.appendChild(link)\n      link.click()\n      document.body.removeChild(link); //下载完成移除元素\n      window.URL.revokeObjectURL(url); //释放掉blob对象\n    }\n  })\n}",
+              "kind": "business_chain_source",
+              "line": 668,
+              "symbol": "jshERP-master/jshERP-web/src/utils/util.js:668:exportXlsPost",
+              "end_line": 694,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "applicability": "navigation target; inspect actual call binding and guards"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int insertFunction(JSONObject obj, HttpServletRequest request)throws Exception {\n        Function functions = JSONObject.parseObject(obj.toJSONString(), Function.class);\n        int result=0;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                functions.setState(false);\n                functions.setType(\"电脑版\");\n                result = functionsMapper.insertSelective(functions);\n                logService.insertLog(\"功能\",\n                        new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_ADD).append(functions.getName()).toString(), request);\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 92,
+              "symbol": "",
+              "end_line": 108,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+              "focus_line": 92,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateFunction(JSONObject obj, HttpServletRequest request) throws Exception{\n        Function functions = JSONObject.parseObject(obj.toJSONString(), Function.class);\n        int result=0;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                result = functionsMapper.updateByPrimaryKeySelective(functions);\n                logService.insertLog(\"功能\",\n                        new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(functions.getName()).toString(), request);\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 110,
+              "symbol": "",
+              "end_line": 124,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+              "focus_line": 110,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "export function getNowFormatStr() {\n  let date = new Date();\n  let year = date.getFullYear();\n  let month = date.getMonth() + 1;\n  let strDate = date.getDate();\n  let strHours = date.getHours();\n  let strMinutes = date.getMinutes();\n  let strSeconds = date.getSeconds();\n  if (month >= 1 && month <= 9) {\n    month = \"0\" + month;\n  }\n  if (strDate >= 0 && strDate <= 9) {\n    strDate = \"0\" + strDate;\n  }\n  if (strHours >= 0 && strHours <= 9) {\n    strHours = \"0\" + strHours;\n  }\n  if (strMinutes >= 0 && strMinutes <= 9) {\n    strMinutes = \"0\" + strMinutes;\n  }\n  if (strSeconds >= 0 && strSeconds <= 9) {\n    strSeconds = \"0\" + strSeconds;\n  }\n  return year +''+ month +''+ strDate +''+ strHours +''+ strMinutes +''+ strSeconds;\n}",
+              "kind": "business_chain_source",
+              "line": 505,
+              "symbol": "jshERP-master/jshERP-web/src/utils/util.js:505:getNowFormatStr",
+              "end_line": 529,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "applicability": "navigation target; inspect actual call binding and guards"
+            },
+            {
+              "code": "    @GetMapping(value = \"/checkIsNumberExist\")\n    @ApiOperation(value = \"检查编号是否存在\")\n    public String checkIsNumberExist(@RequestParam Long id,\n                                     @RequestParam(value =\"number\", required = false) String number,\n                                     HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<String, Object>();\n        int exist = functionService.checkIsNumberExist(id, number);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }",
+              "kind": "recovered_source_context",
+              "line": 121,
+              "symbol": "",
+              "end_line": 134,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 121,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @GetMapping(value = \"/checkIsNameExist\")\n    @ApiOperation(value = \"检查名称是否存在\")\n    public String checkIsNameExist(@RequestParam Long id, @RequestParam(value =\"name\", required = false) String name,\n                                   HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int exist = functionService.checkIsNameExist(id, name);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }",
+              "kind": "recovered_source_context",
+              "line": 107,
+              "symbol": "",
+              "end_line": 119,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 107,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    },
+    {
+      "id": "7cf5d2bf2cf0e055:confirmer",
+      "stage": "confirmer",
+      "finding": {
+        "finding_id": "7cf5d2bf2cf0e055",
+        "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+        "line_number": 113,
+        "cwe": "CWE-95",
+        "severity": "critical",
+        "title": "CWE-95",
+        "category": "CWE-95",
+        "repository_evidence": {
+          "version": "exported-host-source-v1",
+          "complete": false,
+          "references": [
+            {
+              "code": "function generateChildRouters (data) {\n  const routers = [];\n  for (let item of data) {\n    let componentPath = \"\";\n    item.route = \"1\";\n    if(item.component.indexOf(\"layouts\")>=0){\n      componentPath = () => import('@/components'+item.component);\n    } else {\n      componentPath = () => import('@/views'+item.component);\n    }\n    // eslint-disable-next-line\n    let URL = (item.url|| '').replace(/{{([^}}]+)?}}/g, (s1, s2) => eval(s2)) // URL支持{{ window.xxx }}占位符变量\n    if (isURL(URL)) {\n      item.url = URL;\n    }\n    let componentName =''\n    if(item.component) {\n      let index = item.component.lastIndexOf(\"\\/\");\n      componentName = item.component.substring(index + 1, item.component.length);\n    }\n    let menu = {\n      path: item.url,\n      name: item.text,\n      meta: {\n        id: item.id,\n        title: item.text,\n        icon: item.icon,\n        url: item.url,\n        componentName:componentName,\n        internalOrExternal:true,\n        keepAlive: true\n      }\n    }\n    if(item.component.indexOf(\"IframePageView\")>-1){\n      //给带iframe的页面进行改造\n      menu.iframeComponent = componentPath\n    } else {\n      menu.component = componentPath\n    }\n    if (item.children && item.children.length > 0) {\n      menu.children = [...generateChildRouters( item.children)];\n    }\n    //--update-begin----author:scott---date:20190320------for:根据后台菜单配置，判断是否路由菜单字段，动态选择是否生成路由（为了支持参数URL菜单）------\n    //判断是否生成路由\n    if(item.route && item.route === '0'){\n      //console.log(' 不生成路由 item.route：  '+item.route);\n      //console.log(' 不生成路由 item.path：  '+item.path);\n    }else{\n      routers.push(menu);\n    }\n    //--update-end----author:scott---date:20190320------for:根据后台菜单配置，判断是否路由菜单字段，动态选择是否生成路由（为了支持参数URL菜单）------\n  }\n  return routers\n}",
+              "kind": "recovered_source_context",
+              "line": 102,
+              "symbol": "",
+              "end_line": 155,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "focus_line": 113,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "            }\n        }\n        return dataArray;\n    }\n\n    /**\n     * 根据id列表查找功能信息\n     * @param roleId\n     * @param request\n     * @return\n     */\n    @GetMapping(value = \"/findRoleFunctionsById\")\n    @ApiOperation(value = \"根据id列表查找功能信息\")\n    public BaseResponseInfo findByIds(@RequestParam(\"roleId\") Long roleId,\n                                      HttpServletRequest request)throws Exception {\n        BaseResponseInfo res = new BaseResponseInfo();\n        try {\n            List<UserBusiness> list = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(null!=list && list.size()>0) {\n                //按钮\n                Map<Long,String> btnMap = new HashMap<>();\n                String btnStr = list.get(0).getBtnStr();\n                if(StringUtil.isNotEmpty(btnStr)) {\n                    JSONArray btnArr = JSONArray.parseArray(btnStr);\n                    for(Object obj: btnArr) {\n                        JSONObject btnObj = JSONObject.parseObject(obj.toString());\n                        if(btnObj.get(\"funId\")!=null && btnObj.get(\"btnStr\")!=null) {\n                            btnMap.put(btnObj.getLong(\"funId\"), btnObj.getString(\"btnStr\"));\n                        }\n                    }\n                }\n                //菜单\n                String funIds = list.get(0).getValue();\n                funIds = funIds.substring(1, funIds.length() - 1);\n                funIds = funIds.replace(\"][\",\",\");\n                List<Function> dataList = functionService.findByIds(funIds);\n                JSONObject outer = new JSONObject();\n                User userInfo = userService.getCurrentUser();\n                Map<Long, Long> funIdMap = functionService.getCurrentUserFunIdMap();\n                //存放数据json数组\n                JSONArray dataArray = new JSONArray();\n                if (null != dataList) {\n                    for (Function function : dataList) {\n                        //如果不是超管需要校验，防止分配下级用户的按钮权限，大于自身的权限\n                        if(\"admin\".equals(userInfo.getLoginName()) || funIdMap.get(function.getId())!=null) {\n                            JSONObject item = new JSONObject();\n                            item.put(\"id\", function.getId());\n                            item.put(\"name\", function.getName());\n                            item.put(\"pushBtn\", function.getPushBtn());\n                            item.put(\"btnStr\", btnMap.get(function.getId()));\n                            dataArray.add(item);\n                        }\n                    }\n                }\n                outer.put(\"rows\", dataArray);\n                outer.put(\"total\", dataArray.size());\n                res.code = 200;\n                res.data = outer;\n            }\n        } catch (Exception e) {",
+              "kind": "recovered_source_context",
+              "line": 301,
+              "symbol": "",
+              "end_line": 360,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 301,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int batchDeleteFunctionByIds(String ids)throws Exception {\n        StringBuffer sb = new StringBuffer();\n        sb.append(BusinessConstants.LOG_OPERATION_TYPE_DELETE);\n        List<Function> list = getFunctionListByIds(ids);\n        for(Function functions: list){\n            sb.append(\"[\").append(functions.getName()).append(\"]\");\n        }\n        User userInfo=userService.getCurrentUser();\n        String [] idArray=ids.split(\",\");\n        int result=0;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                result = functionMapperEx.batchDeleteFunctionByIds(new Date(), userInfo == null ? null : userInfo.getId(), idArray);\n                logService.insertLog(\"功能\", sb.toString(),\n                        ((ServletRequestAttributes) RequestContextHolder.getRequestAttributes()).getRequest());\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 136,
+              "symbol": "",
+              "end_line": 157,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+              "focus_line": 136,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "        store.dispatch('GetPermissionList').then(res => {\n          const menuData = res;\n          if (menuData === null || menuData === \"\" || menuData === undefined) {\n            return;\n          }\n          // 缓存用户的按钮权限\n          store.dispatch('GetUserBtnList').then(res => {\n            Vue.ls.set('winBtnStrList', res.data.userBtn, 100 * 24 * 60 * 60 * 1000)\n          })\n          let constRoutes = [];\n          constRoutes = generateIndexRouter(menuData);\n          // 添加主界面路由\n          store.dispatch('UpdateAppRouter',  { constRoutes }).then(() => {\n            // 根据roles权限生成可访问的路由表\n            // 动态添加可访问路由表\n            router.addRoutes(store.getters.addRouters)\n            const redirect = decodeURIComponent(from.query.redirect || to.path)\n            next({ path: redirect })\n          })\n        })",
+              "kind": "prefetch_function_source",
+              "line": 22,
+              "symbol": "dispatch",
+              "end_line": 41,
+              "file_path": "jshERP-master/jshERP-web/src/permission.js",
+              "focus_line": 32,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "export function isURL (s) {\n  return /^http[s]?:\\/\\/.*/.test(s)\n}",
+              "kind": "recovered_source_context",
+              "line": 29,
+              "symbol": "",
+              "end_line": 31,
+              "file_path": "jshERP-master/jshERP-web/src/utils/validate.js",
+              "focus_line": 29,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    let URL = (item.url|| '').replace(/{{([^}}]+)?}}/g, (s1, s2) => eval(s2)) // URL支持{{ window.xxx }}占位符变量\n    if (isURL(URL)) {\n      item.url = URL;\n    }",
+              "kind": "prefetch_function_source",
+              "line": 113,
+              "symbol": "URL",
+              "end_line": 116,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "focus_line": 114,
+              "applicability": "host-prefetched enclosing function of the candidate or a cited chain node; verify the exact statements"
+            },
+            {
+              "code": "    @GetMapping(value = \"/findRoleFunctionsById\")\n    @ApiOperation(value = \"根据id列表查找功能信息\")\n    public BaseResponseInfo findByIds(@RequestParam(\"roleId\") Long roleId,\n                                      HttpServletRequest request)throws Exception {\n        BaseResponseInfo res = new BaseResponseInfo();\n        try {\n            List<UserBusiness> list = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(null!=list && list.size()>0) {\n                //按钮\n                Map<Long,String> btnMap = new HashMap<>();\n                String btnStr = list.get(0).getBtnStr();\n                if(StringUtil.isNotEmpty(btnStr)) {\n                    JSONArray btnArr = JSONArray.parseArray(btnStr);\n                    for(Object obj: btnArr) {\n                        JSONObject btnObj = JSONObject.parseObject(obj.toString());\n                        if(btnObj.get(\"funId\")!=null && btnObj.get(\"btnStr\")!=null) {\n                            btnMap.put(btnObj.getLong(\"funId\"), btnObj.getString(\"btnStr\"));\n                        }\n                    }\n                }\n                //菜单\n                String funIds = list.get(0).getValue();\n                funIds = funIds.substring(1, funIds.length() - 1);\n                funIds = funIds.replace(\"][\",\",\");\n                List<Function> dataList = functionService.findByIds(funIds);\n                JSONObject outer = new JSONObject();\n                User userInfo = userService.getCurrentUser();\n                Map<Long, Long> funIdMap = functionService.getCurrentUserFunIdMap();\n                //存放数据json数组\n                JSONArray dataArray = new JSONArray();\n                if (null != dataList) {\n                    for (Function function : dataList) {\n                        //如果不是超管需要校验，防止分配下级用户的按钮权限，大于自身的权限\n                        if(\"admin\".equals(userInfo.getLoginName()) || funIdMap.get(function.getId())!=null) {\n                            JSONObject item = new JSONObject();\n                            item.put(\"id\", function.getId());\n                            item.put(\"name\", function.getName());\n                            item.put(\"pushBtn\", function.getPushBtn());\n                            item.put(\"btnStr\", btnMap.get(function.getId()));\n                            dataArray.add(item);\n                        }\n                    }\n                }\n                outer.put(\"rows\", dataArray);\n                outer.put(\"total\", dataArray.size());\n                res.code = 200;\n                res.data = outer;\n            }\n        } catch (Exception e) {\n            logger.error(e.getMessage(), e);\n            res.code = 500;\n            res.data = \"获取数据失败\";\n        }\n        return res;\n    }",
+              "kind": "recovered_source_context",
+              "line": 312,
+              "symbol": "",
+              "end_line": 366,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 312,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "                JSONObject homeItem = new JSONObject();\n                homeItem.put(\"id\", 0);\n                homeItem.put(\"text\", \"首页\");\n                homeItem.put(\"icon\", \"home\");\n                homeItem.put(\"url\", \"/dashboard/analysis\");\n                homeItem.put(\"component\", \"/layouts/TabLayout\");\n                dataArray.add(0,homeItem);\n            }\n        } catch (DataAccessException e) {\n            logger.error(\">>>>>>>>>>>>>>>>>>>查找异常\", e);\n        }\n        return dataArray;\n    }\n\n    public JSONArray getMenuByFunction(List<Function> dataList, String fc, String approvalFlag, Map<Long, Long> funIdMap, User userInfo) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        for (Function function : dataList) {\n            //如果不是超管也不是租户就需要校验，防止分配下级用户的功能权限，大于租户的权限\n            if(\"admin\".equals(userInfo.getLoginName()) || userInfo.getId().equals(userInfo.getTenantId()) || funIdMap.get(function.getId())!=null) {\n                //如果关闭多级审核，遇到任务审核菜单直接跳过\n                if(\"0\".equals(approvalFlag) && \"/workflow\".equals(function.getUrl())) {\n                    continue;\n                }\n                JSONObject item = new JSONObject();\n                List<Function> newList = functionService.getRoleFunction(function.getNumber());\n                item.put(\"id\", function.getId());\n                item.put(\"text\", function.getName());\n                item.put(\"icon\", function.getIcon());\n                item.put(\"url\", function.getUrl());\n                item.put(\"component\", function.getComponent());\n                if (newList.size()>0) {\n                    JSONArray childrenArr = getMenuByFunction(newList, fc, approvalFlag, funIdMap, userInfo);\n                    if(childrenArr.size()>0) {\n                        item.put(\"children\", childrenArr);\n                        dataArray.add(item);\n                    }\n                } else {\n                    if (fc.indexOf(\"[\" + function.getId().toString() + \"]\") != -1) {\n                        dataArray.add(item);\n                    }\n                }\n            }\n        }\n        return dataArray;\n    }\n\n    /**\n     * 角色对应功能显示\n     * @param request\n     * @return\n     */\n    @GetMapping(value = \"/findRoleFunction\")\n    @ApiOperation(value = \"角色对应功能显示\")\n    public JSONArray findRoleFunction(@RequestParam(\"UBType\") String type, @RequestParam(\"UBKeyId\") String keyId,\n                                 HttpServletRequest request)throws Exception {\n        JSONArray arr = new JSONArray();\n        try {\n            User userInfo = userService.getCurrentUser();\n            //获取当前用户所拥有的功能id列表\n            List<Long> funIdList = functionService.getCurrentUserFunIdList();",
+              "kind": "recovered_source_context",
+              "line": 181,
+              "symbol": "",
+              "end_line": 240,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 181,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "            if(\"admin\".equals(userInfo.getLoginName())) {\n                funIdList = null;\n            }\n            List<Function> dataListFun = functionService.findRoleFunction(\"0\", null);\n            //开始拼接json数据\n            JSONObject outer = new JSONObject();\n            outer.put(\"id\", 0);\n            outer.put(\"key\", 0);\n            outer.put(\"value\", 0);\n            outer.put(\"title\", \"功能列表\");\n            outer.put(\"attributes\", \"功能列表\");\n            //存放数据json数组\n            JSONArray dataArray = new JSONArray();\n            if (null != dataListFun) {\n                //根据条件从列表里面移除\"系统管理\"\n                List<Function> dataList = new ArrayList<>();\n                for (Function fun : dataListFun) {\n                    String token = request.getHeader(\"X-Access-Token\");\n                    Long tenantId = Tools.getTenantIdByToken(token);\n                    if (tenantId!=0L) {\n                        if(!(\"系统管理\").equals(fun.getName())) {\n                            dataList.add(fun);\n                        }\n                    } else {\n                        //超管\n                        dataList.add(fun);\n                    }\n                }\n                dataArray = getFunctionList(dataList, type, keyId, funIdList);\n                outer.put(\"children\", dataArray);\n            }\n            arr.add(outer);\n        } catch (Exception e) {\n            logger.error(e.getMessage(), e);\n        }\n        return arr;\n    }\n\n    public JSONArray getFunctionList(List<Function> dataList, String type, String keyId, List<Long> funIdList) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        //获取权限信息\n        String ubValue = userBusinessService.getUBValueByTypeAndKeyId(type, keyId);\n        if (null != dataList) {\n            for (Function function : dataList) {\n                JSONObject item = new JSONObject();\n                item.put(\"id\", function.getId());\n                item.put(\"key\", function.getId());\n                item.put(\"value\", function.getId());\n                item.put(\"title\", function.getName());\n                item.put(\"attributes\", function.getName());\n                List<Function> funList = functionService.findRoleFunction(function.getNumber(), funIdList);\n                if(funList.size()>0) {\n                    JSONArray funArr = getFunctionList(funList, type, keyId, funIdList);\n                    item.put(\"children\", funArr);\n                    dataArray.add(item);\n                } else {\n                    Boolean flag = ubValue.contains(\"[\" + function.getId().toString() + \"]\");\n                    item.put(\"checked\", flag);\n                    dataArray.add(item);\n                }",
+              "kind": "recovered_source_context",
+              "line": 241,
+              "symbol": "",
+              "end_line": 300,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 241,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @GetMapping(value = \"/checkIsNumberExist\")\n    @ApiOperation(value = \"检查编号是否存在\")\n    public String checkIsNumberExist(@RequestParam Long id,\n                                     @RequestParam(value =\"number\", required = false) String number,\n                                     HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<String, Object>();\n        int exist = functionService.checkIsNumberExist(id, number);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }\n\n    /**\n     * 根据父编号查询菜单\n     * @param jsonObject\n     * @param request\n     * @return\n     * @throws Exception\n     */\n    @PostMapping(value = \"/findMenuByPNumber\")\n    @ApiOperation(value = \"根据父编号查询菜单\")\n    public JSONArray findMenuByPNumber(@RequestBody JSONObject jsonObject,\n                              HttpServletRequest request)throws Exception {\n        String pNumber = jsonObject.getString(\"pNumber\");\n        String userId = jsonObject.getString(\"userId\");\n        //存放数据json数组\n        JSONArray dataArray = new JSONArray();\n        try {\n            Long roleId = 0L;\n            String fc = \"\";\n            List<UserBusiness> roleList = userBusinessService.getBasicData(userId, \"UserRole\");\n            if(roleList!=null && roleList.size()>0){\n                String value = roleList.get(0).getValue();\n                if(StringUtil.isNotEmpty(value)){\n                    String roleIdStr = value.replace(\"[\", \"\").replace(\"]\", \"\");\n                    roleId = Long.parseLong(roleIdStr);\n                }\n            }\n            //当前用户所拥有的功能列表，格式如：[1][2][5]\n            List<UserBusiness> funList = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(funList!=null && funList.size()>0){\n                fc = funList.get(0).getValue();\n            }\n            //获取系统配置信息-是否开启多级审核\n            String approvalFlag = \"0\";\n            List<SystemConfig> list = systemConfigService.getSystemConfig();\n            if(list.size()>0) {\n                approvalFlag = list.get(0).getMultiLevelApprovalFlag();\n            }\n\n            List<Function> dataList = functionService.getRoleFunction(pNumber);\n            if (dataList.size() != 0) {\n                User userInfo = userService.getCurrentUser();\n                //获取当前用户所属的租户所拥有的功能id的map\n                Map<Long, Long> funIdMap = functionService.getCurrentTenantFunIdMap();\n                dataArray = getMenuByFunction(dataList, fc, approvalFlag, funIdMap, userInfo);\n                //增加首页菜单项",
+              "kind": "recovered_source_context",
+              "line": 121,
+              "symbol": "",
+              "end_line": 180,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 121,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "            return returnJson(objectMap, ErpInfo.ERROR.name, ErpInfo.ERROR.code);\n        }\n    }\n\n    @GetMapping(value = \"/list\")\n    @ApiOperation(value = \"获取信息列表\")\n    public TableDataInfo getList(@RequestParam(value = Constants.SEARCH, required = false) String search,\n                                 HttpServletRequest request)throws Exception {\n        String name = StringUtil.getInfo(search, \"name\");\n        String type = StringUtil.getInfo(search, \"type\");\n        List<FunctionEx> list = functionService.select(name, type);\n        return getDataTable(list);\n    }\n\n    @PostMapping(value = \"/add\")\n    @ApiOperation(value = \"新增\")\n    public String addResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int insert = functionService.insertFunction(obj, request);\n        return returnStr(objectMap, insert);\n    }\n\n    @PutMapping(value = \"/update\")\n    @ApiOperation(value = \"修改\")\n    public String updateResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int update = functionService.updateFunction(obj, request);\n        return returnStr(objectMap, update);\n    }\n\n    @DeleteMapping(value = \"/delete\")\n    @ApiOperation(value = \"删除\")\n    public String deleteResource(@RequestParam(\"id\") Long id, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int delete = functionService.deleteFunction(id, request);\n        return returnStr(objectMap, delete);\n    }\n\n    @DeleteMapping(value = \"/deleteBatch\")\n    @ApiOperation(value = \"批量删除\")\n    public String batchDeleteResource(@RequestParam(\"ids\") String ids, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int delete = functionService.batchDeleteFunction(ids, request);\n        return returnStr(objectMap, delete);\n    }\n\n    @GetMapping(value = \"/checkIsNameExist\")\n    @ApiOperation(value = \"检查名称是否存在\")\n    public String checkIsNameExist(@RequestParam Long id, @RequestParam(value =\"name\", required = false) String name,\n                                   HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int exist = functionService.checkIsNameExist(id, name);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }\n",
+              "kind": "recovered_source_context",
+              "line": 61,
+              "symbol": "",
+              "end_line": 120,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 61,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "public class FunctionController extends BaseController {\n    private Logger logger = LoggerFactory.getLogger(FunctionController.class);\n\n    @Resource\n    private FunctionService functionService;\n\n    @Resource\n    private UserService userService;\n\n    @Resource\n    private UserBusinessService userBusinessService;\n\n    @Resource\n    private SystemConfigService systemConfigService;\n\n    @GetMapping(value = \"/info\")\n    @ApiOperation(value = \"根据id获取信息\")\n    public String getList(@RequestParam(\"id\") Long id,\n                          HttpServletRequest request) throws Exception {\n        Function function = functionService.getFunction(id);\n        Map<String, Object> objectMap = new HashMap<>();\n        if(function != null) {\n            objectMap.put(\"info\", function);\n            return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n        } else {\n            return returnJson(objectMap, ErpInfo.ERROR.name, ErpInfo.ERROR.code);\n        }\n    }\n\n    @GetMapping(value = \"/list\")\n    @ApiOperation(value = \"获取信息列表\")\n    public TableDataInfo getList(@RequestParam(value = Constants.SEARCH, required = false) String search,\n                                 HttpServletRequest request)throws Exception {\n        String name = StringUtil.getInfo(search, \"name\");\n        String type = StringUtil.getInfo(search, \"type\");\n        List<FunctionEx> list = functionService.select(name, type);\n        return getDataTable(list);\n    }\n\n    @PostMapping(value = \"/add\")\n    @ApiOperation(value = \"新增\")\n    public String addResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int insert = functionService.insertFunction(obj, request);\n        return returnStr(objectMap, insert);\n    }\n\n    @PutMapping(value = \"/update\")\n    @ApiOperation(value = \"修改\")\n    public String updateResource(@RequestBody JSONObject obj, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int update = functionService.updateFunction(obj, request);\n        return returnStr(objectMap, update);\n    }\n\n    @DeleteMapping(value = \"/delete\")\n    @ApiOperation(value = \"删除\")\n    public String deleteResource(@RequestParam(\"id\") Long id, HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int delete = functionService.deleteFunction(id, request);",
+              "kind": "recovered_source_context",
+              "line": 36,
+              "symbol": "",
+              "end_line": 95,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 36,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @PostMapping(value = \"/findMenuByPNumber\")\n    @ApiOperation(value = \"根据父编号查询菜单\")\n    public JSONArray findMenuByPNumber(@RequestBody JSONObject jsonObject,\n                              HttpServletRequest request)throws Exception {\n        String pNumber = jsonObject.getString(\"pNumber\");\n        String userId = jsonObject.getString(\"userId\");\n        //存放数据json数组\n        JSONArray dataArray = new JSONArray();\n        try {\n            Long roleId = 0L;\n            String fc = \"\";\n            List<UserBusiness> roleList = userBusinessService.getBasicData(userId, \"UserRole\");\n            if(roleList!=null && roleList.size()>0){\n                String value = roleList.get(0).getValue();\n                if(StringUtil.isNotEmpty(value)){\n                    String roleIdStr = value.replace(\"[\", \"\").replace(\"]\", \"\");\n                    roleId = Long.parseLong(roleIdStr);\n                }\n            }\n            //当前用户所拥有的功能列表，格式如：[1][2][5]\n            List<UserBusiness> funList = userBusinessService.getBasicData(roleId.toString(), \"RoleFunctions\");\n            if(funList!=null && funList.size()>0){\n                fc = funList.get(0).getValue();\n            }\n            //获取系统配置信息-是否开启多级审核\n            String approvalFlag = \"0\";\n            List<SystemConfig> list = systemConfigService.getSystemConfig();\n            if(list.size()>0) {\n                approvalFlag = list.get(0).getMultiLevelApprovalFlag();\n            }\n\n            List<Function> dataList = functionService.getRoleFunction(pNumber);\n            if (dataList.size() != 0) {\n                User userInfo = userService.getCurrentUser();\n                //获取当前用户所属的租户所拥有的功能id的map\n                Map<Long, Long> funIdMap = functionService.getCurrentTenantFunIdMap();\n                dataArray = getMenuByFunction(dataList, fc, approvalFlag, funIdMap, userInfo);\n                //增加首页菜单项\n                JSONObject homeItem = new JSONObject();\n                homeItem.put(\"id\", 0);\n                homeItem.put(\"text\", \"首页\");\n                homeItem.put(\"icon\", \"home\");\n                homeItem.put(\"url\", \"/dashboard/analysis\");\n                homeItem.put(\"component\", \"/layouts/TabLayout\");\n                dataArray.add(0,homeItem);\n            }\n        } catch (DataAccessException e) {\n            logger.error(\">>>>>>>>>>>>>>>>>>>查找异常\", e);\n        }\n        return dataArray;\n    }",
+              "kind": "recovered_source_context",
+              "line": 143,
+              "symbol": "",
+              "end_line": 193,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 143,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "package com.jsh.erp.controller;\n\nimport com.alibaba.fastjson.JSONArray;\nimport com.alibaba.fastjson.JSONObject;\nimport com.jsh.erp.base.BaseController;\nimport com.jsh.erp.base.TableDataInfo;\nimport com.jsh.erp.datasource.entities.*;\nimport com.jsh.erp.service.FunctionService;\nimport com.jsh.erp.service.SystemConfigService;\nimport com.jsh.erp.service.UserBusinessService;\nimport com.jsh.erp.service.UserService;\nimport com.jsh.erp.utils.*;\nimport io.swagger.annotations.Api;\nimport io.swagger.annotations.ApiOperation;\nimport org.slf4j.Logger;\nimport org.slf4j.LoggerFactory;\nimport org.springframework.dao.DataAccessException;\nimport org.springframework.web.bind.annotation.*;\n\nimport javax.annotation.Resource;\nimport javax.servlet.http.HttpServletRequest;\nimport java.util.ArrayList;\nimport java.util.HashMap;\nimport java.util.List;\nimport java.util.Map;\n\nimport static com.jsh.erp.utils.ResponseJsonUtil.returnJson;\nimport static com.jsh.erp.utils.ResponseJsonUtil.returnStr;\n\n/**\n * @author ji-sheng-hua  jshERP\n */\n@RestController\n@RequestMapping(value = \"/function\")\n@Api(tags = {\"功能管理\"})\npublic class FunctionController extends BaseController {\n    private Logger logger = LoggerFactory.getLogger(FunctionController.class);\n\n    @Resource\n    private FunctionService functionService;\n\n    @Resource\n    private UserService userService;\n\n    @Resource\n    private UserBusinessService userBusinessService;\n\n    @Resource\n    private SystemConfigService systemConfigService;\n\n    @GetMapping(value = \"/info\")\n    @ApiOperation(value = \"根据id获取信息\")\n    public String getList(@RequestParam(\"id\") Long id,\n                          HttpServletRequest request) throws Exception {\n        Function function = functionService.getFunction(id);\n        Map<String, Object> objectMap = new HashMap<>();\n        if(function != null) {\n            objectMap.put(\"info\", function);\n            return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n        } else {",
+              "kind": "recovered_source_context",
+              "line": 1,
+              "symbol": "",
+              "end_line": 60,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 1,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @GetMapping(value = \"/findRoleFunction\")\n    @ApiOperation(value = \"角色对应功能显示\")\n    public JSONArray findRoleFunction(@RequestParam(\"UBType\") String type, @RequestParam(\"UBKeyId\") String keyId,\n                                 HttpServletRequest request)throws Exception {\n        JSONArray arr = new JSONArray();\n        try {\n            User userInfo = userService.getCurrentUser();\n            //获取当前用户所拥有的功能id列表\n            List<Long> funIdList = functionService.getCurrentUserFunIdList();\n            if(\"admin\".equals(userInfo.getLoginName())) {\n                funIdList = null;\n            }\n            List<Function> dataListFun = functionService.findRoleFunction(\"0\", null);\n            //开始拼接json数据\n            JSONObject outer = new JSONObject();\n            outer.put(\"id\", 0);\n            outer.put(\"key\", 0);\n            outer.put(\"value\", 0);\n            outer.put(\"title\", \"功能列表\");\n            outer.put(\"attributes\", \"功能列表\");\n            //存放数据json数组\n            JSONArray dataArray = new JSONArray();\n            if (null != dataListFun) {\n                //根据条件从列表里面移除\"系统管理\"\n                List<Function> dataList = new ArrayList<>();\n                for (Function fun : dataListFun) {\n                    String token = request.getHeader(\"X-Access-Token\");\n                    Long tenantId = Tools.getTenantIdByToken(token);\n                    if (tenantId!=0L) {\n                        if(!(\"系统管理\").equals(fun.getName())) {\n                            dataList.add(fun);\n                        }\n                    } else {\n                        //超管\n                        dataList.add(fun);\n                    }\n                }\n                dataArray = getFunctionList(dataList, type, keyId, funIdList);\n                outer.put(\"children\", dataArray);\n            }\n            arr.add(outer);\n        } catch (Exception e) {\n            logger.error(e.getMessage(), e);\n        }\n        return arr;\n    }",
+              "kind": "recovered_source_context",
+              "line": 232,
+              "symbol": "",
+              "end_line": 277,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 232,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    public JSONArray getMenuByFunction(List<Function> dataList, String fc, String approvalFlag, Map<Long, Long> funIdMap, User userInfo) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        for (Function function : dataList) {\n            //如果不是超管也不是租户就需要校验，防止分配下级用户的功能权限，大于租户的权限\n            if(\"admin\".equals(userInfo.getLoginName()) || userInfo.getId().equals(userInfo.getTenantId()) || funIdMap.get(function.getId())!=null) {\n                //如果关闭多级审核，遇到任务审核菜单直接跳过\n                if(\"0\".equals(approvalFlag) && \"/workflow\".equals(function.getUrl())) {\n                    continue;\n                }\n                JSONObject item = new JSONObject();\n                List<Function> newList = functionService.getRoleFunction(function.getNumber());\n                item.put(\"id\", function.getId());\n                item.put(\"text\", function.getName());\n                item.put(\"icon\", function.getIcon());\n                item.put(\"url\", function.getUrl());\n                item.put(\"component\", function.getComponent());\n                if (newList.size()>0) {\n                    JSONArray childrenArr = getMenuByFunction(newList, fc, approvalFlag, funIdMap, userInfo);\n                    if(childrenArr.size()>0) {\n                        item.put(\"children\", childrenArr);\n                        dataArray.add(item);\n                    }\n                } else {\n                    if (fc.indexOf(\"[\" + function.getId().toString() + \"]\") != -1) {\n                        dataArray.add(item);\n                    }\n                }\n            }\n        }\n        return dataArray;\n    }",
+              "kind": "recovered_source_context",
+              "line": 195,
+              "symbol": "",
+              "end_line": 225,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 195,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "// options 所需参数：\n//    参数名         类型            说明\n//    vm             VueComponent    vue实例\n//    event          Object          event对象\n//    jsCode         String          待执行的js代码\n//    errorMessage   String          执行出错后的提示（控制台）\nexport function jsExpand(options = {}) {\n\n  // 绑定到window上的keyName\n  let windowKeyName = 'J_CLICK_EVENT_OPTIONS'\n  if (typeof window[windowKeyName] != 'object') {\n    window[windowKeyName] = {}\n  }\n\n  // 随机生成JS增强的执行id，防止冲突\n  let id = randomString(16, 'qwertyuioplkjhgfdsazxcvbnm'.toUpperCase())\n  // 封装按钮点击事件\n  let code = `\n    (function (o_${id}) {\n      try {\n        (function (globalEvent, vm) {\n          ${options.jsCode}\n        })(o_${id}.event, o_${id}.vm)\n      } catch (e) {\n        o_${id}.error(e)\n      }\n      o_${id}.done()\n    })(window['${windowKeyName}']['EVENT_${id}'])\n  `\n  // 创建script标签\n  const script = document.createElement('script')\n  // 将需要传递的参数挂载到window对象上\n  window[windowKeyName]['EVENT_' + id] = {\n    vm: options.vm,\n    event: options.event,\n    // 当执行完成时，无论如何都会调用的回调事件\n    done() {\n      // 执行完后删除新增的 script 标签不会撤销执行结果（已产生的结果不会被撤销）\n      script.outerHTML = ''\n      delete window[windowKeyName]['EVENT_' + id]\n    },\n    // 当js运行出错的时候调用的事件\n    error(e) {\n      console.group(`${options.errorMessage || '用户自定义JS增强代码运行出错'}（${new Date()}）`)\n      console.error(e)\n      console.groupEnd()\n    }\n  }\n  // 将事件挂载到document中\n  script.innerHTML = code\n  document.body.appendChild(script)\n}",
+              "kind": "business_chain_source",
+              "line": 264,
+              "symbol": "jshERP-master/jshERP-web/src/utils/util.js:264:jsExpand",
+              "end_line": 315,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "applicability": "navigation target; inspect actual call binding and guards"
+            },
+            {
+              "code": "    public JSONArray getFunctionList(List<Function> dataList, String type, String keyId, List<Long> funIdList) throws Exception {\n        JSONArray dataArray = new JSONArray();\n        //获取权限信息\n        String ubValue = userBusinessService.getUBValueByTypeAndKeyId(type, keyId);\n        if (null != dataList) {\n            for (Function function : dataList) {\n                JSONObject item = new JSONObject();\n                item.put(\"id\", function.getId());\n                item.put(\"key\", function.getId());\n                item.put(\"value\", function.getId());\n                item.put(\"title\", function.getName());\n                item.put(\"attributes\", function.getName());\n                List<Function> funList = functionService.findRoleFunction(function.getNumber(), funIdList);\n                if(funList.size()>0) {\n                    JSONArray funArr = getFunctionList(funList, type, keyId, funIdList);\n                    item.put(\"children\", funArr);\n                    dataArray.add(item);\n                } else {\n                    Boolean flag = ubValue.contains(\"[\" + function.getId().toString() + \"]\");\n                    item.put(\"checked\", flag);\n                    dataArray.add(item);\n                }\n            }\n        }\n        return dataArray;\n    }",
+              "kind": "recovered_source_context",
+              "line": 279,
+              "symbol": "",
+              "end_line": 304,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 279,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "//通过post方式导出Excel\nexport function exportXlsPost(fileName, title, head, tip, list) {\n  if(!fileName || typeof fileName != \"string\"){\n    fileName = \"导出文件\"\n  }\n  let paramObj = {'title': title, 'head': head, 'tip': tip, 'list': list}\n  console.log(\"导出参数\", paramObj)\n  downFilePost(paramObj).then((data)=>{\n    if (!data) {\n      this.$message.warning(\"文件下载失败\")\n      return\n    }\n    if (typeof window.navigator.msSaveBlob !== 'undefined') {\n      window.navigator.msSaveBlob(new Blob([data],{type: 'application/vnd.ms-excel'}), fileName+'.xls')\n    }else{\n      let url = window.URL.createObjectURL(new Blob([data],{type: 'application/vnd.ms-excel'}))\n      let link = document.createElement('a')\n      link.style.display = 'none'\n      link.href = url\n      link.setAttribute('download', fileName + '_' + getNowFormatStr()+'.xls')\n      document.body.appendChild(link)\n      link.click()\n      document.body.removeChild(link); //下载完成移除元素\n      window.URL.revokeObjectURL(url); //释放掉blob对象\n    }\n  })\n}",
+              "kind": "business_chain_source",
+              "line": 668,
+              "symbol": "jshERP-master/jshERP-web/src/utils/util.js:668:exportXlsPost",
+              "end_line": 694,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "applicability": "navigation target; inspect actual call binding and guards"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int insertFunction(JSONObject obj, HttpServletRequest request)throws Exception {\n        Function functions = JSONObject.parseObject(obj.toJSONString(), Function.class);\n        int result=0;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                functions.setState(false);\n                functions.setType(\"电脑版\");\n                result = functionsMapper.insertSelective(functions);\n                logService.insertLog(\"功能\",\n                        new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_ADD).append(functions.getName()).toString(), request);\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 92,
+              "symbol": "",
+              "end_line": 108,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+              "focus_line": 92,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @Transactional(value = \"transactionManager\", rollbackFor = Exception.class)\n    public int updateFunction(JSONObject obj, HttpServletRequest request) throws Exception{\n        Function functions = JSONObject.parseObject(obj.toJSONString(), Function.class);\n        int result=0;\n        try{\n            if(BusinessConstants.DEFAULT_MANAGER.equals(userService.getCurrentUser().getLoginName())) {\n                result = functionsMapper.updateByPrimaryKeySelective(functions);\n                logService.insertLog(\"功能\",\n                        new StringBuffer(BusinessConstants.LOG_OPERATION_TYPE_EDIT).append(functions.getName()).toString(), request);\n            }\n        }catch(Exception e){\n            JshException.writeFail(logger, e);\n        }\n        return result;\n    }",
+              "kind": "recovered_source_context",
+              "line": 110,
+              "symbol": "",
+              "end_line": 124,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/service/FunctionService.java",
+              "focus_line": 110,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "export function getNowFormatStr() {\n  let date = new Date();\n  let year = date.getFullYear();\n  let month = date.getMonth() + 1;\n  let strDate = date.getDate();\n  let strHours = date.getHours();\n  let strMinutes = date.getMinutes();\n  let strSeconds = date.getSeconds();\n  if (month >= 1 && month <= 9) {\n    month = \"0\" + month;\n  }\n  if (strDate >= 0 && strDate <= 9) {\n    strDate = \"0\" + strDate;\n  }\n  if (strHours >= 0 && strHours <= 9) {\n    strHours = \"0\" + strHours;\n  }\n  if (strMinutes >= 0 && strMinutes <= 9) {\n    strMinutes = \"0\" + strMinutes;\n  }\n  if (strSeconds >= 0 && strSeconds <= 9) {\n    strSeconds = \"0\" + strSeconds;\n  }\n  return year +''+ month +''+ strDate +''+ strHours +''+ strMinutes +''+ strSeconds;\n}",
+              "kind": "business_chain_source",
+              "line": 505,
+              "symbol": "jshERP-master/jshERP-web/src/utils/util.js:505:getNowFormatStr",
+              "end_line": 529,
+              "file_path": "jshERP-master/jshERP-web/src/utils/util.js",
+              "applicability": "navigation target; inspect actual call binding and guards"
+            },
+            {
+              "code": "    @GetMapping(value = \"/checkIsNumberExist\")\n    @ApiOperation(value = \"检查编号是否存在\")\n    public String checkIsNumberExist(@RequestParam Long id,\n                                     @RequestParam(value =\"number\", required = false) String number,\n                                     HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<String, Object>();\n        int exist = functionService.checkIsNumberExist(id, number);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }",
+              "kind": "recovered_source_context",
+              "line": 121,
+              "symbol": "",
+              "end_line": 134,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 121,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            },
+            {
+              "code": "    @GetMapping(value = \"/checkIsNameExist\")\n    @ApiOperation(value = \"检查名称是否存在\")\n    public String checkIsNameExist(@RequestParam Long id, @RequestParam(value =\"name\", required = false) String name,\n                                   HttpServletRequest request)throws Exception {\n        Map<String, Object> objectMap = new HashMap<>();\n        int exist = functionService.checkIsNameExist(id, name);\n        if(exist > 0) {\n            objectMap.put(\"status\", true);\n        } else {\n            objectMap.put(\"status\", false);\n        }\n        return returnJson(objectMap, ErpInfo.OK.name, ErpInfo.OK.code);\n    }",
+              "kind": "recovered_source_context",
+              "line": 107,
+              "symbol": "",
+              "end_line": 119,
+              "file_path": "jshERP-master/jshERP-boot/src/main/java/com/jsh/erp/controller/FunctionController.java",
+              "focus_line": 107,
+              "applicability": "revalidated exact selected source interval from prior recovery; independently verify invocation, guards and all verdict facets"
+            }
+          ],
+          "gaps": [
+            "frozen exported source windows; repository-wide completeness not established"
+          ]
+        }
+      }
+    }
+  ],
+  "baseline_model": "fast",
+  "treatment_model": "agent",
+  "max_output_tokens": 8192,
+  "context_window": 390000,
+  "repeats": 2,
+  "max_requests": 16,
+  "scope": "Paired first-response verification probe, not an end-to-end scan or reproduction of historical prompts."
+}

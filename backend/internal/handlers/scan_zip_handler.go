@@ -11,7 +11,6 @@ import (
 
 	"github.com/aicr/platform/internal/middleware"
 	"github.com/aicr/platform/internal/models"
-	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
 )
 
@@ -64,11 +63,7 @@ func (h *Handler) UploadZipAndScan(c *gin.Context) {
 		return
 	}
 	taskCopy := *task
-	if err := scan.EnqueueScan(h.DB, &taskCopy, submissionCtx); err != nil {
-		if respondScanSubmissionPaused(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
+	if !h.enqueueScanWithCleanup(c, &taskCopy, submissionCtx, nil) {
 		return
 	}
 	releaseSubmission()
@@ -118,11 +113,7 @@ func (h *Handler) ScanStoredZip(c *gin.Context) {
 		return
 	}
 	taskCopy := *task
-	if err := scan.EnqueueScan(h.DB, &taskCopy, submissionCtx); err != nil {
-		if respondScanSubmissionPaused(c, err) {
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
+	if !h.enqueueScanWithCleanup(c, &taskCopy, submissionCtx, nil) {
 		return
 	}
 	releaseSubmission()

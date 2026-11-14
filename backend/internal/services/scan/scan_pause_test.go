@@ -158,7 +158,7 @@ func TestResumeFromReportingKeepsAllFindings(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "status", "phase", "scan_type"}).AddRow("report-me", "paused", "reporting", "full"))
 	mock.ExpectBegin()
 	mock.ExpectExec(`UPDATE "scan_tasks" SET `).
-		WithArgs(nil, 0, 0, 0, 0, 0, 0, "resume_reporting", sqlmock.AnyArg(), 0, nil, "pending", 0, sqlmock.AnyArg(), "report-me", "paused").
+		WithArgs(nil, 0, 0, 0, 0, 0, 0, "resume_reporting", sqlmock.AnyArg(), nil, "pending", sqlmock.AnyArg(), "report-me", "paused").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 	mock.ExpectQuery(`SELECT \* FROM "system_settings"`).WillReturnRows(sqlmock.NewRows([]string{"key", "value"}))

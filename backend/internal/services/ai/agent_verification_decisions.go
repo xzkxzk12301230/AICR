@@ -386,6 +386,7 @@ func recoveryGapsAllExternal(f FindingInput, decision findingVerificationDecisio
 }
 
 func tightenVerificationDecisionForCoverage(base FindingInput, decision findingVerificationDecision, input AgentInput) (findingVerificationDecision, string) {
+	decision = resolveVerificationEvidenceIDs(base, decision)
 	decision = normalizeFindingVerificationDecision(decision)
 	if base.VerificationMethod == "independent_blind_review" && decision.VerificationStatus == "needs_review" {
 		// Coverage and inherited positive facets cannot override an incomplete
@@ -658,6 +659,7 @@ func normalizeMissingEvidence(values []string) []string {
 }
 
 func applyFindingVerificationDecision(base FindingInput, decision findingVerificationDecision, input AgentInput, allowEnrichment bool) FindingInput {
+	decision = resolveVerificationEvidenceIDs(base, decision)
 	incoming := FindingInput{
 		VerificationStatus: decision.VerificationStatus,
 		VerificationReason: decision.VerificationReason,

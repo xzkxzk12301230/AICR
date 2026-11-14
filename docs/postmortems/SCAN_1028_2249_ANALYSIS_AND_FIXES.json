@@ -1,0 +1,260 @@
+{
+  "batch": "scan-tasks-since-1028-2249",
+  "completed_on": "2026-10-29",
+  "implementation_status": "local_code_and_regressions_complete",
+  "deployed": false,
+  "production_rescan_run": false,
+  "summary": "本批 663 个业务链单元未闭合，较 1027 批次增加 131。主停止原因为无新增源码的单元增加 100，契约失败减少 28。以下修复由代码和回归用例证实；批次趋势不能证明某个缺陷独自造成全部增量，也不能预测修复后闭合数量。",
+  "projects": [
+    {
+      "project": "idurar-erp-crm-master",
+      "previous_incomplete_units": 23,
+      "current_incomplete_units": 37,
+      "primary_stop_reasons": {
+        "no_new_chain_source": 16,
+        "unclosed_business_checks": 7,
+        "chain_request_budget": 7,
+        "invalid_check_contract": 5,
+        "chain_token_budget": 2
+      },
+      "candidate_warning_count": 1,
+      "needs_review_with_blocked_recovery_trace": 1
+    },
+    {
+      "project": "java",
+      "previous_incomplete_units": 3,
+      "current_incomplete_units": 5,
+      "primary_stop_reasons": {
+        "no_new_chain_source": 5
+      },
+      "candidate_warning_count": 0,
+      "needs_review_with_blocked_recovery_trace": 0
+    },
+    {
+      "project": "jshERP-master",
+      "previous_incomplete_units": 235,
+      "current_incomplete_units": 291,
+      "primary_stop_reasons": {
+        "no_new_chain_source": 195,
+        "unclosed_business_checks": 38,
+        "invalid_check_contract": 13,
+        "chain_token_budget": 20,
+        "chain_repair_chain_token_budget": 4,
+        "chain_round_limit": 15,
+        "chain_request_budget": 5,
+        "invalid_chain_response": 1
+      },
+      "candidate_warning_count": 52,
+      "needs_review_with_blocked_recovery_trace": 52
+    },
+    {
+      "project": "monica-main",
+      "previous_incomplete_units": 271,
+      "current_incomplete_units": 330,
+      "primary_stop_reasons": {
+        "no_new_chain_source": 163,
+        "unclosed_business_checks": 87,
+        "chain_round_limit": 21,
+        "invalid_check_contract": 14,
+        "invalid_chain_response": 1,
+        "chain_repair_chain_token_budget": 4,
+        "chain_request_budget": 15,
+        "invalid_discovery_symbol": 1,
+        "chain_source_not_in_scan": 6,
+        "chain_token_budget": 17,
+        "chain_plan_chain_token_budget": 1
+      },
+      "candidate_warning_count": 8,
+      "needs_review_with_blocked_recovery_trace": 7
+    }
+  ],
+  "counting_rules": [
+    "主停止原因每任务只记一类；检索细因允许重叠，不能相加。",
+    "模型物理请求失败、恢复调用失败、最后一个单元结果和最终审计未闭合分别统计。",
+    "monica 的候选告警共 8 个，其中 7 个是 needs_review 且 recovery.blocked，另 1 个属于模型验证未完成或源码覆盖不足；不能把两种口径混用。"
+  ],
+  "trends": {
+    "incomplete_units": {
+      "1027": 532,
+      "1028": 663
+    },
+    "no_new": {
+      "1027": 280,
+      "1028": 380
+    },
+    "contract": {
+      "1027": 62,
+      "1028": 34
+    },
+    "budget": {
+      "1027": 67,
+      "1028": 75
+    },
+    "unclosed": {
+      "1027": 91,
+      "1028": 132
+    },
+    "round_limit": {
+      "1027": 21,
+      "1028": 36
+    },
+    "source_not_in_scan": {
+      "1027": 5,
+      "1028": 6
+    },
+    "chain_request_failure": {
+      "1027": 6,
+      "1028": 0
+    },
+    "unknown_checks": {
+      "1027": 1282,
+      "1028": 1607
+    }
+  },
+  "model_execution": {
+    "physical_requests": 16634,
+    "physical_failures_by_category": {
+      "empty_truncated": 528,
+      "other_request_failure": 15
+    },
+    "latest_unfinished_response_units": [
+      {
+        "task": "c2aadf0b-2ad2-489f-b4c6-3a6f2db41a5e",
+        "stage": "analyzer",
+        "outcome": "request_failed",
+        "count": 1
+      }
+    ],
+    "interpretation": "实际输出上限已随恢复升至 16384/32768，部分调用为 49152；不能仅凭配置 8192 断言全部请求仍被 8192 卡死。528 次空正文截断是物理请求数，最新单元输出口径最终只剩一个 Analyzer 请求失败；正文完整不等于审计证据闭合。"
+  },
+  "gateway_failure": {
+    "task": "c2aadf0b-2ad2-489f-b4c6-3a6f2db41a5e",
+    "stage": "analyzer",
+    "unit": "aicr-135c3bcb1b11749f8de3",
+    "attempts": [
+      {
+        "at": "2026-10-29 01:32:38",
+        "http_status": 502
+      },
+      {
+        "at": "2026-10-29 01:33:50",
+        "http_status": 502
+      },
+      {
+        "at": "2026-10-29 01:35:38",
+        "http_status": 500
+      },
+      {
+        "at": "2026-10-29 01:38:22",
+        "http_status": 502
+      }
+    ],
+    "backoff_seconds": [
+      30,
+      60,
+      120
+    ],
+    "concurrency_reduction_observed": true,
+    "source_log_lines": [
+      46596,
+      46597,
+      46812,
+      46813,
+      47081,
+      47082,
+      47464,
+      47465
+    ],
+    "decision": "现有重试及降并发已生效，本次为四次尝试均失败；保留原有有限重试。需要网关侧核查该请求，单凭扫描日志不能确定上游拒绝/异常响应的更深原因。后来同候选的 confirmer 成功不能自动注销 analyzer 阶段失败。"
+  },
+  "fixes": [
+    {
+      "id": "unread_pages",
+      "problem": "partial 源码/调用方检索的 actual_targets 同时包含已交付片段与待续页，旧自动发现逻辑重读整组目标。",
+      "change": "只有清单发现请求自动扩展目标；普通 partial 请求由确切 continuation 读取未交付页。发现目标已被本轮源码完整覆盖时也不重读。清单不完整、歧义和外部缺口仍保持未完成。",
+      "files": [
+        "backend/internal/services/ai/evidence_discovery.go"
+      ]
+    },
+    {
+      "id": "local_read_accounting",
+      "problem": "同一源码在 References 与 RequestedReferences 中出现时被重复计入本地 48000 token 读取窗口，可能提前阻止后续分页。",
+      "change": "按路径、区间和内容指纹去重后计数。读取次数与大小保护仍生效。",
+      "files": [
+        "backend/internal/services/ai/evidence_page_drain.go"
+      ]
+    },
+    {
+      "id": "input_scope_provenance",
+      "problem": "monica 的 resources/markdown/policy.md 在上传记录中为 present、selected=false，但反馈仍声称上传不含源码，并把 AuthenticationCardLogo.vue 当作本次检索返回的源码。",
+      "change": "区分上传缺失和选择集缺失；已核验排除的文件明确记录输入缺口。请求非 JS 资源时不再补入候选 Vue/JS 的无关导入上下文，避免假进展。",
+      "example_candidate": "39c19029-3bc1-4002-8b03-aa53c8c3fc39",
+      "files": [
+        "backend/internal/services/scan/repository_evidence_lookup.go",
+        "backend/internal/services/scan/repository_javascript_inventory.go"
+      ]
+    },
+    {
+      "id": "renderable_markdown",
+      "problem": "默认文件收集不包含 resources/markdown 下由应用渲染的 Markdown。",
+      "change": "默认纳入 resources/markdown/**/*.md；显式目标、排除规则及读取安全限制继续生效，不扩大为所有 README/文档。若任务明确排除了这些文件，仍需调整任务输入。",
+      "files": [
+        "backend/internal/services/scan/scanner_selection.go"
+      ]
+    },
+    {
+      "id": "overload_caller_selection",
+      "problem": "调用方检索未使用声明坐标区分重载，备选列表前 12 项常被无关方法占满。",
+      "change": "仅在声明文件内按有效行号/区间消歧；优先返回相符方法的完整身份作为 callers 重试目标。跨文件调用范围、跨重载区间与未绑定动态调用不被冒充为确定目标。",
+      "files": [
+        "backend/internal/services/scan/repository_semantic_callers.go",
+        "backend/internal/services/scan/repository_lookup_navigation.go"
+      ]
+    },
+    {
+      "id": "verified_laravel_navigation",
+      "problem": "显式请求不存在的 Kernel 类时，检索缺少指向已核验现代注册入口的可执行导航。",
+      "change": "当同应用 bootstrap/app.php 的真实源码包含 Illuminate Foundation Application::configure 与 withMiddleware 时，将它列为后续源码目标。原 Kernel 请求仍保持未找到，不替换显式类身份，不跨项目或绕过排除。",
+      "evidence": "本批 Kernel.php 的 source_scope 明确为 uploaded_state=absent，并非仍需猜测大小写或扫描文件上限。",
+      "files": [
+        "backend/internal/services/scan/repository_lookup_navigation.go"
+      ]
+    }
+  ],
+  "policies_after_fix": {
+    "business_chain": "business-chain-v18-unread-page-drain",
+    "recovery": "evidence-recovery-v23-unread-page-drain",
+    "lookup": "unread-pages-overload-scope-20261029"
+  },
+  "validation": {
+    "new_regression_tests": 7,
+    "full_packages_passed": [
+      "internal/services/ai",
+      "internal/services/scan"
+    ],
+    "test_files": [
+      "backend/internal/services/ai/scan_1028_paging_test.go",
+      "backend/internal/services/scan/scan_1028_lookup_test.go"
+    ],
+    "ai_full_pass_log": "backend/.go-cache/scan1028-full.log (AI package passed; first scan run exposed legacy feedback text assertion, corrected and scan rerun)",
+    "scan_final_pass_log": "backend/.go-cache/scan1028-scan-final.log",
+    "ai_seconds": 12.565,
+    "scan_seconds": 38.149,
+    "diff_whitespace_check": "passed"
+  },
+  "remaining_work": [
+    "部署当前代码并重扫后才能量化实际告警下降；本次没有调用线上模型或部署服务。",
+    "真实缺少依赖实现、运行时配置、未绑定动态调用与模型未完成的验证字段仍保持未知，不转为安全、不适用或误报。",
+    "75 个预算类和 36 个轮次类单元不能仅靠提高上限判作已解决。本次减少重复取证浪费，保留原有预算和安全校验；重扫后再定位仍有实质证据进展的预算瓶颈。",
+    "保留同模型与其余扫描配置，对比主停止原因、候选风险、实际源码覆盖和调用消耗；Markdown 默认范围扩展会合法改变新扫描源码指纹，比较时应标明输入变化。",
+    "持久的 HTTP 500/502 需结合网关对应请求诊断；不要把最新输出恢复成功率当作最终审计成功率。"
+  ],
+  "evidence_files": [
+    "docs/postmortems/SCAN_1028_2249_COMPLETION_USAGE.json",
+    "docs/postmortems/SCAN_1028_2249_CHAIN_GAPS.json",
+    "docs/postmortems/SCAN_1028_idurar-erp-crm-master_DETAILS.json",
+    "docs/postmortems/SCAN_1028_java_DETAILS.json",
+    "docs/postmortems/SCAN_1028_jshERP-master_DETAILS.json",
+    "docs/postmortems/SCAN_1028_monica-main_DETAILS.json"
+  ]
+}

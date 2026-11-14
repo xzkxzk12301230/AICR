@@ -24,7 +24,50 @@ type analyzerParallelBatchResult struct {
 
 func (a *AnalyzerAgent) Type() AgentType { return AgentAnalyzer }
 
+// Execute wraps the analyzer with candidate-level verdict resume: candidates
+// with a persisted decisive verdict of this stage skip their model call, and
+// every new decisive verdict is persisted for reuse by a resumed execution.
 func (a *AnalyzerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOutput, error) {
+	if len(input.AnalyzerCompletedCandidates) == 0 && input.SaveAnalyzerVerdict == nil {
+		return a.executeAnalyzer(ctx, input)
+	}
+	input.Findings = ensureFindingCandidateIDs(input.Findings)
+	pending, restored := splitAgentResumedFindings(input.Findings, input.AnalyzerCompletedCandidates)
+	if len(pending) == 0 && len(restored) > 0 {
+		return &AgentOutput{
+			Findings:  restored,
+			NextAgent: AgentConfirmer,
+			Summary:   fmt.Sprintf("分析完成，从检查点恢复 %d 个已判定候选（%s），未重复调用模型", len(restored), agentVerificationSummary(restored)),
+			Metadata:  map[string]interface{}{"resumed_candidates": len(restored)},
+		}, nil
+	}
+	if len(restored) > 0 {
+		input.Findings = pending
+	}
+	output, err := a.executeAnalyzer(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if input.SaveAnalyzerVerdict != nil {
+		for _, finding := range output.Findings {
+			if agentVerdictIsDecisive(finding.VerificationStatus) && strings.TrimSpace(finding.CandidateID) != "" {
+				input.SaveAnalyzerVerdict(finding)
+			}
+		}
+	}
+	if len(restored) > 0 {
+		output.Findings = append(output.Findings, restored...)
+		output.Summary = fmt.Sprintf("%s；从检查点恢复 %d 个已判定候选", output.Summary, len(restored))
+		if output.Metadata == nil {
+			output.Metadata = map[string]interface{}{}
+		}
+		output.Metadata["resumed_candidates"] = len(restored)
+	}
+	return output, nil
+}
+
+func (a *AnalyzerAgent) executeAnalyzer(ctx context.Context, input AgentInput) (*AgentOutput, error) {
+	ctx = withAnalyzerTailBudget(ctx)
 	input = prepareRepositoryFindingEvidence(ctx, input)
 	requestMetadata := llmRequestMetadata(ctx)
 	requestMetadata.Stage = string(AgentAnalyzer)
@@ -49,7 +92,7 @@ func (a *AnalyzerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOu
 		}
 		reviewInput := input
 		reviewInput.Findings = reviewable
-		output, err := a.Execute(ctx, reviewInput)
+		output, err := a.executeAnalyzer(ctx, reviewInput)
 		if err != nil {
 			return nil, err
 		}
@@ -122,7 +165,7 @@ func (a *AnalyzerAgent) Execute(ctx context.Context, input AgentInput) (*AgentOu
 	promptFindings := make([]FindingInput, len(input.Findings))
 	perFindingBudget := max(1200, min(6000, AdapterPromptBudget(a.llm).MaxInput/max(2, len(input.Findings)*2)))
 	for index := range input.Findings {
-		promptFindings[index] = compactFindingForBudget(input.Findings[index], perFindingBudget)
+		promptFindings[index] = findingEvidencePromptView(compactFindingForBudget(input.Findings[index], perFindingBudget), input.Findings[index])
 	}
 	findingsJSON, _ := json.Marshal(promptFindings)
 	prompt := fmt.Sprintf(`You are a strict code security chain analyzer.
@@ -191,7 +234,9 @@ Return a JSON array.`, string(findingsJSON))
 	}
 	prompt = appendAgentAuditInfo(prompt, input)
 	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
+	prompt += "\n" + dependencyNavigationForInput(input)
 
+	prompt += evidenceIDInstruction + structuredLookupInstruction
 	messages := []Message{
 		{Role: "system", Content: "你是 AICR 安全审计系统的分析 Agent，负责验证和深度分析漏洞。"},
 		{Role: "user", Content: prompt},
@@ -203,16 +248,16 @@ Return a JSON array.`, string(findingsJSON))
 			leftInput, rightInput := input, input
 			leftInput.Findings = append([]FindingInput(nil), input.Findings[:mid]...)
 			rightInput.Findings = append([]FindingInput(nil), input.Findings[mid:]...)
-			left, leftErr := a.Execute(ctx, leftInput)
+			left, leftErr := a.executeAnalyzer(ctx, leftInput)
 			if leftErr != nil {
 				return nil, leftErr
 			}
-			right, rightErr := a.Execute(ctx, rightInput)
+			right, rightErr := a.executeAnalyzer(ctx, rightInput)
 			if rightErr != nil {
 				return nil, rightErr
 			}
 			confirmed := append(left.Findings, right.Findings...)
-			metadata := mergedAgentPartialMetadata(left, right)
+			metadata := mergedAnalyzerSplitMetadata(left, right)
 			baseSummary := fmt.Sprintf("分析完成，预检后自动分批验证 %d 个发现", len(confirmed))
 			return &AgentOutput{
 				Findings: confirmed, NextAgent: AgentConfirmer,
@@ -223,21 +268,21 @@ Return a JSON array.`, string(findingsJSON))
 		messages = CompactMessagesToBudget(messages, promptBudget.MaxInput*8/10)
 	}
 	resp, err, truncated := chatWithTransientRetryObserved(ctx, a.llm, messages)
-	if (IsContextOverflow(err) || truncated) && len(input.Findings) > 1 {
+	if (IsContextOverflow(err) || truncated || analyzerGatewaySplitEnabled() && IsRetryableGatewayError(err) && (EstimateMessageTokens(messages) > 8000 || len(input.Findings) > 2)) && len(input.Findings) > 1 {
 		mid := len(input.Findings) / 2
 		leftInput, rightInput := input, input
 		leftInput.Findings = append([]FindingInput(nil), input.Findings[:mid]...)
 		rightInput.Findings = append([]FindingInput(nil), input.Findings[mid:]...)
-		left, leftErr := a.Execute(ctx, leftInput)
+		left, leftErr := a.executeAnalyzer(ctx, leftInput)
 		if leftErr != nil {
 			return nil, leftErr
 		}
-		right, rightErr := a.Execute(ctx, rightInput)
+		right, rightErr := a.executeAnalyzer(ctx, rightInput)
 		if rightErr != nil {
 			return nil, rightErr
 		}
 		confirmed := append(left.Findings, right.Findings...)
-		metadata := mergedAgentPartialMetadata(left, right)
+		metadata := mergedAnalyzerSplitMetadata(left, right)
 		baseSummary := fmt.Sprintf("分析完成，溢出后自动分批验证 %d 个发现", len(confirmed))
 		return &AgentOutput{
 			Findings: confirmed, NextAgent: AgentConfirmer,
@@ -257,10 +302,13 @@ Return a JSON array.`, string(findingsJSON))
 			return nil, fmt.Errorf("analyzer LLM request failed: %w", err)
 		}
 		reason := "Analyzer LLM 请求失败：" + err.Error()
+		if IsRetryableGatewayError(err) && analyzerGatewayExperimentEnabled() && ctx.Value(analyzerBatchContextKey{}) != true && ctx.Value(analyzerTailContextKey{}) != true {
+			return a.gatewayTailExecute(ctx, input, reason)
+		}
 		return &AgentOutput{
 			Findings: markAnalyzerRequestFailed(findingsNeedingReview(candidateFindings, reason)), NextAgent: AgentConfirmer,
 			Summary:  reason + "；已保留候选项等待人工复核。",
-			Metadata: map[string]interface{}{"partial": true, "failed_batches": 1, "partial_reasons": []string{reason}},
+			Metadata: map[string]interface{}{"partial": true, "failed_batches": 1, "partial_reasons": []string{reason}, "gateway_retryable": IsRetryableGatewayError(err)},
 		}, nil
 	}
 	if truncated {
@@ -362,13 +410,15 @@ func (a *AnalyzerAgent) executeBatches(ctx context.Context, input AgentInput, ba
 				batchInput.Findings = batches[index]
 				batchInput.WorkerLimit = 1
 				batchCtx := WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: fmt.Sprintf("a%03d", index+1), InputCount: len(batches[index])})
+				batchCtx = context.WithValue(batchCtx, analyzerBatchContextKey{}, true)
 				results[index].output, results[index].err = a.Execute(batchCtx, batchInput)
 				if input.Progress != nil {
 					progressMu.Lock()
 					activeUnits--
 					status := "completed"
 					message := "analyzer candidate batch completed"
-					if results[index].err != nil || results[index].output == nil {
+					partial, _ := agentOutputPartial(results[index].output)
+					if results[index].err != nil || results[index].output == nil || partial {
 						status = "failed"
 						message = "analyzer candidate batch failed"
 						failedInputs += len(batches[index])
@@ -397,10 +447,43 @@ func (a *AnalyzerAgent) executeBatches(ctx context.Context, input AgentInput, ba
 	}
 	close(jobs)
 	wait.Wait()
+	if analyzerGatewayExperimentEnabled() && ctx.Value(analyzerBatchContextKey{}) != true && ctx.Value(analyzerTailContextKey{}) != true {
+		attempted := 0
+		for i := range results {
+			if attempted >= 4 || ctx.Err() != nil {
+				break
+			}
+			out := results[i].output
+			if out == nil || out.Metadata["gateway_retryable"] != true {
+				continue
+			}
+			attempted++
+			batchInput := input
+			batchInput.Findings = batches[i]
+			batchInput.WorkerLimit = 1
+			batchCtx := WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: fmt.Sprintf("a%03d", i+1), InputCount: len(batches[i])})
+			retry, err := a.gatewayTailExecute(batchCtx, batchInput, strings.Join(agentOutputPartialReasons(out), "; "))
+			if err != nil {
+				if ctx.Err() != nil || IsFatalLLMProviderError(err) {
+					return nil, err
+				}
+				continue
+			}
+			results[i].output = retry
+			if partial, _ := agentOutputPartial(retry); !partial && input.Progress != nil {
+				failedInputs -= len(batches[i])
+				completedInputs += len(batches[i])
+				findingsTotal += len(retry.Findings)
+				input.Progress(AgentProgress{Agent: AgentAnalyzer, UnitID: fmt.Sprintf("a%03d", i+1), UnitIndex: i + 1, UnitTotal: len(batches), Status: "completed", PlannedInputs: len(input.Findings), CompletedInputs: completedInputs, FailedInputs: failedInputs, FindingsTotal: findingsTotal, Message: "analyzer gateway tail retry completed"})
+			}
+		}
+	}
 	return results, nil
 }
 
 var analyzerRecoveryMetadataKeys = []string{
+	"gateway_tail_retry_attempted",
+	"gateway_tail_retry_recovered",
 	"batch_contract_expected",
 	"batch_contract_returned",
 	"batch_contract_missing",
@@ -494,7 +577,7 @@ func (a *AnalyzerAgent) executeSingleFindingAnalysis(ctx context.Context, input 
 	unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
 	ctx = WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: unitID, InputCount: 1, BatchLimit: 1})
 	promptFinding := compactFindingForBudget(finding, AdapterPromptBudget(a.llm).MaxInput/2)
-	findingJSON, _ := json.Marshal(promptFinding)
+	findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, finding))
 	prompt := fmt.Sprintf(`You are a strict code-security verifier. Review exactly one existing candidate with the SAFE-first triad:
 1. Reachability: the reported source reaches the sink on a real execution path.
 2. Controllability: attacker/user input influences the dangerous value.
@@ -503,7 +586,7 @@ func (a *AnalyzerAgent) executeSingleFindingAnalysis(ctx context.Context, input 
 Semgrep, Bandit, and gosec results are heuristic candidates. Independently inspect the exact rule and supplied code. Return "confirmed" or "rejected" when the supplied evidence proves or disproves the triad. Use "needs_review" only when required evidence is genuinely absent, and name the missing caller, callee, configuration, or defense precisely.
 
 Return one JSON object only. Do not repeat file_path, line_number, title, description, function_code, or other immutable input fields. The only permitted keys are:
-	{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","data_flow":"source-to-sink statements with original line numbers","suggestion":"concise remediation","confidence":0.0,"chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
+	{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","data_flow":"source-to-sink statements with original line numbers","suggestion":"concise remediation","confidence":0.0,"chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
 
 	Keep verification_reason under 400 characters, data_flow under 1200 characters, suggestion under 500 characters, and chain_nodes to at most 12 nodes. Do not return fix_code, poc, or full source functions. Never invent missing code. %s
 
@@ -532,7 +615,7 @@ Finding:
 	if !strings.Contains(prompt, string(findingJSON)) {
 		prompt += "\n\nImmutable candidate and repository evidence:\n" + string(findingJSON)
 	}
-	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(input)
+	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: input.DependencyFacts})
 	prompt = appendAgentAuditInfo(prompt, input)
 	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
 	messages := []Message{
@@ -553,7 +636,14 @@ Finding:
 			return nil, fmt.Errorf("analyzer LLM request failed: %w", err)
 		}
 		reason := "Analyzer LLM 请求失败：" + err.Error()
-		return singleFindingAnalysisFailure(finding, reason, "request_error"), nil
+		if IsRetryableGatewayError(err) && analyzerGatewayExperimentEnabled() && ctx.Value(analyzerBatchContextKey{}) != true && ctx.Value(analyzerTailContextKey{}) != true {
+			retryInput := input
+			retryInput.Findings = []FindingInput{finding}
+			return a.gatewayTailExecute(ctx, retryInput, reason)
+		}
+		out := singleFindingAnalysisFailure(finding, reason, "request_error")
+		out.Metadata["gateway_retryable"] = IsRetryableGatewayError(err)
+		return out, nil
 	}
 	decision, ok := parseFindingVerificationDecision(resp)
 	decisionRepaired := false
@@ -995,7 +1085,7 @@ func defaultLogicMissingEvidence(finding FindingInput) []string {
 }
 
 func executeMissingEvidenceReverification(ctx context.Context, llm LLMAdapter, input AgentInput, finding FindingInput, first findingVerificationDecision, targeted []string) (findingVerificationDecision, bool, string) {
-	findingJSON, _ := json.Marshal(compactFindingForBudget(finding, AdapterPromptBudget(llm).MaxInput/3))
+	findingJSON, _ := json.Marshal(findingEvidencePromptView(compactFindingForBudget(finding, AdapterPromptBudget(llm).MaxInput/3), finding))
 	firstJSON, _ := json.Marshal(first)
 	prompt := fmt.Sprintf(`Perform the second and final verification pass for exactly one existing security candidate.
 The first pass returned needs_review and explicitly requested missing evidence. Inspect only the supplied targeted source/configuration evidence and the original candidate. Do not infer omitted code.
@@ -1021,7 +1111,7 @@ Targeted evidence:
 	}
 	messages := []Message{
 		{Role: "system", Content: "You are AICR's evidence-closure verifier. Return one JSON object only."},
-		{Role: "user", Content: prompt},
+		{Role: "user", Content: verificationPromptForFinding(prompt, finding)},
 	}
 	if EstimateMessageTokens(messages) > AdapterPromptBudget(llm).MaxInput {
 		messages = CompactMessagesToBudget(messages, AdapterPromptBudget(llm).MaxInput*9/10)

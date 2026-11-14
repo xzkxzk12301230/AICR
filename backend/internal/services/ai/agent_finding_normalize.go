@@ -151,6 +151,34 @@ func cleanValidatedAgentFilePath(filePath string) string {
 	return cleaned
 }
 
+func findingSeverityRank(severity string) int {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "critical", "crit":
+		return 4
+	case "high":
+		return 3
+	case "medium", "moderate":
+		return 2
+	case "low":
+		return 1
+	case "info", "informational":
+		return 0
+	default:
+		return -1
+	}
+}
+
+func isDeterministicScannerFinding(finding FindingInput) bool {
+	if isProtectedToolFindingInput(finding) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(finding.Scanner)) {
+	case "trivy", "osv-scanner", "npm-audit", "pip-audit", "semgrep", "joern", "bandit", "gosec", "gitleaks", "trufflehog":
+		return true
+	}
+	return strings.TrimSpace(finding.ToolRuleID) != ""
+}
+
 func normalizeFindingSeverity(severity string) string {
 	switch strings.ToLower(strings.TrimSpace(severity)) {
 	case "critical", "crit":
@@ -267,7 +295,17 @@ func mergeFindingInput(base, incoming FindingInput) FindingInput {
 		base.EndLine = incoming.EndLine
 	}
 	if strings.TrimSpace(incoming.Severity) != "" {
-		base.Severity = incoming.Severity
+		if strings.TrimSpace(base.Severity) == "" {
+			base.Severity = incoming.Severity
+		} else {
+			incomingRank := findingSeverityRank(incoming.Severity)
+			baseRank := findingSeverityRank(base.Severity)
+			if isDeterministicScannerFinding(base) && incomingRank < baseRank {
+				// keep base deterministic severity when incoming has lower rank
+			} else if incomingRank > baseRank {
+				base.Severity = incoming.Severity
+			}
+		}
 	}
 	if strings.TrimSpace(incoming.Category) != "" {
 		base.Category = incoming.Category

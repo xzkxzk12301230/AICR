@@ -19,6 +19,38 @@ func sourceExecutionRegions(path, source string) string {
 	return vueSourceRegions(path, source, true)
 }
 
+// Template expressions remain available to sink scanners, but must never
+// become function declarations or independent business-chain entries.
+func sourceDeclarationRegions(path, source string) string {
+	if !strings.EqualFold(filepath.Ext(path), ".vue") {
+		return source
+	}
+	result := blankSourceRegion(source)
+	z := html.NewTokenizer(strings.NewReader(source))
+	offset, script := 0, false
+	for {
+		tt := z.Next()
+		raw := string(z.Raw())
+		start := offset
+		offset += len(raw)
+		if tt == html.ErrorToken {
+			return string(result)
+		}
+		switch tt {
+		case html.StartTagToken:
+			script = z.Token().Data == "script" || script
+		case html.EndTagToken:
+			if z.Token().Data == "script" {
+				script = false
+			}
+		case html.TextToken:
+			if script {
+				copy(result[start:offset], raw)
+			}
+		}
+	}
+}
+
 func vueSourceRegions(path, source string, unwrapExpressions bool) string {
 	if !strings.EqualFold(filepath.Ext(path), ".vue") {
 		return source

@@ -128,8 +128,8 @@ var logicDiscoveryCache = struct {
 }{entries: make(map[string]logicDiscoveryCacheEntry)}
 
 var (
-	logicFunctionDeclaration = regexp.MustCompile(`(?i)^\s*(?:func\s+(?:\([^)]*\)\s*)?[A-Za-z_$][\w$]*\s*\(|def\s+[A-Za-z_$][\w$]*\s*\(|(?:public|protected|private|internal|static|final|synchronized|async|export|virtual|override|open|suspend|abstract|\s)+[\w<>,.?\[\]:*$&\s]+\s+[A-Za-z_$][\w$]*\s*\(|(?:export\s+)?(?:async\s+)?function\s+[A-Za-z_$][\w$]*\s*\(|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?\([^)]*\)\s*=>|(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle|use)\s*\(|(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|Route::(?:get|post|put|patch|delete|any|match|group)\s*\()`)
-	logicRoutePattern        = regexp.MustCompile(`(?i)@(Get|Post|Put|Patch|Delete|Request)Mapping\b|@(GET|POST|PUT|PATCH|DELETE)\b|\b(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle)\s*\(|\b(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|\bRoute::(?:get|post|put|patch|delete|any|match|group)\s*\(|HandleFunc\s*\(|Methods\s*\(`)
+	logicFunctionDeclaration = regexp.MustCompile(`(?i)^\s*(?:func\s+(?:\([^)]*\)\s*)?[A-Za-z_$][\w$]*\s*\(|def\s+[A-Za-z_$][\w$]*\s*\(|(?:(?:public|protected|private|internal|static|final|synchronized|async|export|virtual|override|open|suspend|abstract)\s+)+[\w<>,.?\[\]:&$*]+\s+[A-Za-z_$][\w$]*\s*\(|(?:void|int|long|boolean|bool|string|float|double|char|byte|short|auto)\s+[A-Za-z_$][\w$]*\s*\(|(?:export\s+)?(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle|use)\s*\(|(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|Route::(?:get|post|put|patch|delete|any|match|rule|resource|apiresource|resources|apiresources)\s*\()`)
+	logicRoutePattern        = regexp.MustCompile(`(?i)@(Get|Post|Put|Patch|Delete|Request)Mapping\b|@(GET|POST|PUT|PATCH|DELETE)\b|\b(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle)\s*\(|\b(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|\bRoute::(?:get|post|put|patch|delete|any|match|rule|resource|apiresource|resources|apiresources)\s*\(|HandleFunc\s*\(|Methods\s*\(`)
 	logicExternalInput       = regexp.MustCompile(`(?i)@(RequestBody|RequestParam|PathVariable)\b|\b(?:req|request|ctx|context|c)\.(?:body|query|params|param|form|json|bind|shouldbind|getparameter|getquery|getform)|\b(?:ShouldBindJSON|BindJSON|FormValue|QueryParam|PathParam)\s*\(|\b(?:request\.args|request\.form|request\.json|req\.body|req\.query|req\.params)\b|\$request\s*->\s*(?:input|get|post|query|route|all)\s*\(|\brequest\s*\(\s*(?:\)|["'])|\brequest\s*\(\s*\)\s*->`)
 	// IDOR requires an externally controlled object identifier, not merely any
 	// request parameter. Keeping this cue case-sensitive avoids treating words
@@ -502,6 +502,7 @@ func extractLogicMapperFunctions(snapshot logicSourceSnapshot) []logicFunction {
 }
 
 func extractLogicFunctions(snapshot logicSourceSnapshot, mode string) []logicFunction {
+	snapshot.content = sourceDeclarationRegions(snapshot.path, snapshot.content)
 	rawLines := strings.Split(strings.ReplaceAll(snapshot.content, "\r\n", "\n"), "\n")
 	maxLines := 180
 	if mode == "deep" {
@@ -509,6 +510,10 @@ func extractLogicFunctions(snapshot logicSourceSnapshot, mode string) []logicFun
 	}
 	result := make([]logicFunction, 0)
 	for index := 0; index < len(rawLines); index++ {
+		trimmed := strings.TrimSpace(rawLines[index])
+		if strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "--") || strings.HasPrefix(trimmed, ";") {
+			continue
+		}
 		if !logicFunctionDeclaration.MatchString(rawLines[index]) {
 			continue
 		}
@@ -562,14 +567,19 @@ func logicFunctionEnd(lines []string, start, maxLines int) int {
 		}
 		return limit
 	}
-	depth, opened := 0, false
+	depth, parenDepth, opened := 0, 0, false
 	for index := start; index <= limit; index++ {
-		depth += strings.Count(lines[index], "{")
-		if strings.Contains(lines[index], "{") {
+		rawLine := lines[index]
+		depth += strings.Count(rawLine, "{")
+		if strings.Contains(rawLine, "{") {
 			opened = true
 		}
-		depth -= strings.Count(lines[index], "}")
+		depth -= strings.Count(rawLine, "}")
+		parenDepth += strings.Count(rawLine, "(") - strings.Count(rawLine, ")")
 		if opened && depth <= 0 {
+			return index
+		}
+		if !opened && parenDepth <= 0 && strings.HasSuffix(strings.TrimSpace(rawLine), ";") {
 			return index
 		}
 	}
@@ -594,7 +604,10 @@ func logicFunctionName(declaration string) string {
 		fields := strings.Fields(prefix)
 		if len(fields) > 0 {
 			candidate := strings.TrimSpace(fields[len(fields)-1])
-			reserved := map[string]bool{"if": true, "for": true, "while": true, "switch": true, "catch": true}
+			reserved := map[string]bool{
+				"if": true, "for": true, "while": true, "switch": true, "catch": true,
+				"copyright": true, "license": true, "author": true, "version": true, "package": true,
+			}
 			if regexp.MustCompile(`^[A-Za-z_$][\w$]*$`).MatchString(candidate) && !reserved[strings.ToLower(candidate)] {
 				return candidate
 			}

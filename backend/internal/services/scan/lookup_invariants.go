@@ -70,6 +70,19 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 	}
 	var violations []LookupViolation
 	for _, q := range requests {
+		pending := false
+		for _, next := range result.Continuations {
+			pending = pending || next == q
+		}
+		if pending {
+			continue
+		}
+		if isDiscoveryRequest(q.Kind) || symbolReferenceRequested(q) {
+			if !navigationLookupAnswered(q, result, r.allowed) {
+				violations = append(violations, LookupViolation{Kind: LookupSilentEmpty, Anchor: anchor, Request: q, Detail: "导航/调用方请求未返回可核验的目标、源码或结构化缺口"})
+			}
+			continue
+		}
 		if strings.TrimSpace(q.FilePath) == "" {
 			continue
 		}
@@ -84,6 +97,20 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		if continued[path] {
 			continue
 		}
+
+		// Resolve the same qualified/inherited identity as retrieval, before looking
+		// for lexical occurrences in the requested child. A comment/call in that
+		// child is not the declaration. Still check the actual target was delivered.
+		if q.Symbol != "" && !(q.Line > 0 && q.EndLine >= q.Line) {
+			target := r.qualifiedDeclarationRequest(q)
+			if target != q && target.Symbol != "" && target.Line > 0 {
+				actual := normalizeRelativePath(target.FilePath)
+				if !continued[actual] && !referencesCoverLine(delivered, actual, target.Line) {
+					violations = append(violations, LookupViolation{Kind: LookupDeclarationNotDeliver, Anchor: anchor, Request: q, Detail: fmt.Sprintf("实际声明 %s:%d 未返回", actual, target.Line)})
+				}
+				continue
+			}
+		}
 		source := r.source(path)
 		if source.reason != "" {
 			continue
@@ -96,7 +123,8 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		// (bindJavaEvidenceSymbol, qualifiedDeclarationRequest).
 		interval := q.Line > 0 && q.EndLine >= q.Line
 		member := !interval && (strings.Contains(q.Symbol, "#") || strings.Contains(q.Symbol, "::"))
-		if q.Line > 0 && !templateSymbol && !member {
+		symbolTargeted := !interval && strings.TrimSpace(q.Symbol) != ""
+		if q.Line > 0 && !templateSymbol && !symbolTargeted {
 			// A line or interval request is a location: the symbol is only its
 			// label (on 2026-10-16, 12 idurar requests asked for the import
 			// header above a function they already had). Its lines must arrive.
@@ -152,6 +180,29 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 	return violations
 }
 
+func navigationLookupAnswered(q ai.EvidenceRequest, result ai.EvidenceLookupResult, allowed map[string]string) bool {
+	for _, status := range result.RequestStatuses {
+		if status.Request != q {
+			continue
+		}
+		switch status.Status {
+		case "not_found", "ambiguous", "failed", "external":
+			return len(status.Missing) > 0
+		case "inventoried", "supplied", "already_supplied", "partial":
+			if len(status.Targets) == 0 {
+				return false
+			}
+			for _, target := range status.Targets {
+				if _, ok := allowed[normalizeRelativePath(target.FilePath)]; !ok || target.Kind != "source" || target.Line < 1 || target.EndLine < target.Line {
+					return false
+				}
+			}
+			return status.Status != "partial" || len(status.Missing) > 0 || len(result.Continuations) > 0
+		}
+	}
+	return false // arbitrary free-text feedback cannot satisfy the contract
+}
+
 // rootedRequestPath completes a request path that only lacks its leading
 // directories. On 2026-10-16 an idurar audit asked for
 // frontend/src/auth/index.js; the file is
@@ -169,7 +220,7 @@ func (r *repositoryEvidenceResolver) rootedRequestPath(requested string) string 
 
 // uniqueSelectedSuffix finds the one scanned file a missing request path
 // plainly names: the same trailing path (two or more segments, alias prefix
-// removed, JavaScript extensions tried) under another root.
+// removed, supported code extensions tried) under another root.
 func (r *repositoryEvidenceResolver) uniqueSelectedSuffix(path string) string {
 	prefix := strings.TrimSuffix(path, "/") + "/"
 	for p := range r.allowed {
@@ -182,7 +233,7 @@ func (r *repositoryEvidenceResolver) uniqueSelectedSuffix(path string) string {
 		return ""
 	}
 	variants := []string{tail}
-	for _, ext := range []string{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", "/index.js", "/index.jsx", "/index.ts"} {
+	for _, ext := range []string{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".php", ".java", "/index.js", "/index.jsx", "/index.ts"} {
 		variants = append(variants, tail+ext)
 	}
 	var matches []string

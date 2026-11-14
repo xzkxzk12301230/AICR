@@ -1,0 +1,224 @@
+{
+  "policy": "scan-input-review-model-controls-v1",
+  "date": "2026-10-29",
+  "implementation": "complete_local_tools_and_regression_tests",
+  "tasks": [
+    {
+      "project": "idurar-erp-crm-master",
+      "task_id": "d45dc1e4-28a1-4ff6-9736-91bac414ad91",
+      "source_fingerprint": "a72bc6d1f89ba1f9f7e1a43395c7ad9cb2d1e1c41871d968534db653a4f614cb",
+      "selected_files": 367,
+      "enumeration_complete": true,
+      "inventory_entries": 460,
+      "original_upload_independently_checked": false,
+      "lookup_summary": {
+        "requests": 2523,
+        "states": {
+          "path_not_specified": 61,
+          "absent_at_exact_path": 187,
+          "present_directory": 399,
+          "present": 1876
+        }
+      },
+      "matched_fingerprints": 99,
+      "changed_verdicts": 2,
+      "review_samples": 2,
+      "reviewed_samples": 2,
+      "controlled_historical_model_comparison": false,
+      "changed_conditions": [
+        "limits.business_chain_audit_policy",
+        "limits.business_chain_usage_policy",
+        "limits.evidence_lookup_policy",
+        "limits.evidence_recovery_policy",
+        "limits.llm_completion_recovery_policy"
+      ],
+      "artifacts": {
+        "input": "idurar-erp-crm-master-input.json",
+        "review": "idurar-erp-crm-master-review.json",
+        "probe": "idurar-erp-crm-master-probe.json"
+      }
+    },
+    {
+      "project": "java",
+      "task_id": "acd938ce-b4ec-42ea-a39d-5d19434e03cf",
+      "source_fingerprint": "cfd315585284c878d32fe1879ea753af5c362c03dadefb5cd13a3ad4ce1bf95b",
+      "selected_files": 186,
+      "enumeration_complete": true,
+      "inventory_entries": 211,
+      "original_upload_independently_checked": false,
+      "lookup_summary": {
+        "requests": 62,
+        "states": {
+          "present": 39,
+          "present_directory": 20,
+          "absent_at_exact_path": 3
+        }
+      },
+      "matched_fingerprints": 105,
+      "changed_verdicts": 5,
+      "review_samples": 5,
+      "reviewed_samples": 2,
+      "controlled_historical_model_comparison": false,
+      "changed_conditions": [
+        "limits.business_chain_audit_policy",
+        "limits.business_chain_usage_policy",
+        "limits.evidence_lookup_policy",
+        "limits.evidence_recovery_policy",
+        "limits.llm_completion_recovery_policy"
+      ],
+      "artifacts": {
+        "input": "java-input.json",
+        "review": "java-review.json",
+        "probe": "java-probe.json"
+      }
+    },
+    {
+      "project": "jshERP-master",
+      "task_id": "8f9b9ba9-182f-4b96-96cb-e61557b7f963",
+      "source_fingerprint": "ba11e9e9ae5755c9b4234ddf578118c4c0547ce24ba4259922f99dbc6ccead69",
+      "selected_files": 652,
+      "enumeration_complete": true,
+      "inventory_entries": 714,
+      "original_upload_independently_checked": false,
+      "lookup_summary": {
+        "requests": 23826,
+        "states": {
+          "path_not_specified": 1183,
+          "present_directory": 1782,
+          "present": 20694,
+          "absent_at_exact_path": 167
+        }
+      },
+      "matched_fingerprints": 345,
+      "changed_verdicts": 50,
+      "review_samples": 6,
+      "reviewed_samples": 2,
+      "controlled_historical_model_comparison": false,
+      "changed_conditions": [
+        "limits.business_chain_audit_policy",
+        "limits.business_chain_usage_policy",
+        "limits.evidence_lookup_policy",
+        "limits.evidence_recovery_policy",
+        "limits.llm_completion_recovery_policy"
+      ],
+      "artifacts": {
+        "input": "jshERP-master-input.json",
+        "review": "jshERP-master-review.json",
+        "probe": "jshERP-master-probe.json"
+      }
+    },
+    {
+      "project": "monica-main",
+      "task_id": "a8ffcd57-f636-4d3c-9b61-64284ac4d862",
+      "source_fingerprint": "6b9be4ca2e42a6267c484947b069ed71ac1d402eb06a78ea3a28a85e76e1b065",
+      "selected_files": 1445,
+      "enumeration_complete": true,
+      "inventory_entries": 1523,
+      "original_upload_independently_checked": false,
+      "lookup_summary": {
+        "requests": 18710,
+        "states": {
+          "path_not_specified": 846,
+          "absent_at_exact_path": 584,
+          "present_directory": 1987,
+          "present": 15293
+        }
+      },
+      "matched_fingerprints": 382,
+      "changed_verdicts": 8,
+      "review_samples": 6,
+      "reviewed_samples": 2,
+      "controlled_historical_model_comparison": false,
+      "changed_conditions": [
+        "limits.business_chain_audit_policy",
+        "limits.business_chain_usage_policy",
+        "limits.evidence_lookup_policy",
+        "limits.evidence_recovery_policy",
+        "limits.llm_completion_recovery_policy"
+      ],
+      "artifacts": {
+        "input": "monica-main-input.json",
+        "review": "monica-main-review.json",
+        "probe": "monica-main-probe.json"
+      }
+    }
+  ],
+  "totals": {
+    "projects": 4,
+    "selected_files": 2650,
+    "matched_fingerprints": 931,
+    "changed_verdicts": 65,
+    "sampled_transitions": 19,
+    "source_reviewed": 8
+  },
+  "input_findings": [
+    {
+      "project": "monica-main",
+      "path": "monica-main/app/Http/Kernel.php",
+      "finding": "Absent from complete host file inventory; original pre-upload archive unavailable. Do not infer upload filtering or create a replacement file."
+    },
+    {
+      "project": "monica-main",
+      "path": "monica-main/bootstrap/app.php",
+      "finding": "Present and selected; recorded size 1842 bytes; supplied lookup observations available."
+    },
+    {
+      "project": "monica-main",
+      "path": "monica-main/app/Services/BaseService.php",
+      "finding": "Present and selected, 7635 bytes; requests for app/Domains/BaseService.php target the wrong exact path. Cannot categorize all BaseService misses as absent framework dependencies."
+    }
+  ],
+  "spotcheck": {
+    "report": "SPOTCHECK.json",
+    "reviewer": "Codex AI, not independent human labeling",
+    "unsafe_rejection_basis": [
+      "java:c15a3623b985f529",
+      "jshERP-master:02eaeab359fed4fd"
+    ],
+    "candidate_identity_drift": [
+      "java:7191a8384dee218d",
+      "idurar:8cd525c27524629e"
+    ],
+    "security_impact_unproven": [
+      "monica:0029a1d958d409af"
+    ],
+    "live_verdict_changes": 0
+  },
+  "experiment": {
+    "status": "prepared_not_executed",
+    "plan": "ALL_MODELS_PROBE.json",
+    "preflight": "preflight-current/manifest.json",
+    "cases": 8,
+    "planned_requests": 32,
+    "reserved_token_estimate": 1043944,
+    "models": [
+      "fast",
+      "agent"
+    ],
+    "repeats_per_arm": 2,
+    "max_output_tokens": 8192,
+    "scope": "Fixed-source first verification response; analyzer and confirmer; no recovery/retrieval/cache; not a full scan trial.",
+    "real_provider_calls": 0,
+    "missing": [
+      "original upload packages for independent archive reconciliation",
+      "deployment model endpoint and credential configuration location for online execution"
+    ],
+    "note": "Eight-candidate extended per-project plans are also supplied; combined initial pilot selects one transition per project to remain within the default 2M token reservation ceiling."
+  },
+  "validation": {
+    "python_unittests": 15,
+    "go_packages": [
+      "internal/services/ai",
+      "cmd/modelprobe"
+    ],
+    "new_go_tests": 3,
+    "mock_http": "Verified identical messages/max_tokens, alternating fast-agent-agent-fast order, empty-length classification, no retry; not a live model result.",
+    "go_result": "PASS ai package full suite (latest log: backend/.go-cache/modelprobe-final-tests.log); modelprobe compiled"
+  },
+  "usage_guide": "../../../scripts/scan_audit_workbench_README.txt",
+  "limitations": [
+    "Historical runs differ in five engine policies and are not a model-only control.",
+    "Same fingerprint does not guarantee same threat model; source review is required.",
+    "Warning counts, response completeness and guarded verdict agreement do not establish precision or recall."
+  ]
+}

@@ -116,10 +116,15 @@ func Reconcile(db *gorm.DB) {
 	const batch = 1000
 	watermark := loadWatermark(db)
 	start := watermark.Add(-reconcileOverlap)
+	// Fixed cutoff prevents a busy scan from keeping this loop alive forever.
+	// Completion/Backfill handles unobserved scans when they become terminal.
+	cutoff := nowFunc()
 	var lastAt time.Time
 	lastID := ""
 	for {
-		query := db.Model(&models.Finding{}).Select("id, updated_at")
+		query := db.Model(&models.Finding{}).Select("findings.id, findings.updated_at").
+			Where("findings.updated_at <= ?", cutoff).
+			Where("EXISTS (SELECT 1 FROM scan_tasks st WHERE st.id = findings.scan_task_id AND st.deleted_at IS NULL AND st.tracks_synced_at IS NOT NULL AND st.status IN ?)", []string{"completed", "completed_with_warnings", "failed", "cancelled"})
 		if lastID == "" {
 			query = query.Where("updated_at > ?", start)
 		} else {
@@ -134,6 +139,9 @@ func Reconcile(db *gorm.DB) {
 			return
 		}
 		if len(rows) == 0 {
+			if cutoff.After(watermark) {
+				saveWatermark(db, cutoff)
+			}
 			return
 		}
 		ids := make([]string, 0, len(rows))
@@ -150,6 +158,9 @@ func Reconcile(db *gorm.DB) {
 			saveWatermark(db, watermark)
 		}
 		if len(rows) < batch {
+			if cutoff.After(watermark) {
+				saveWatermark(db, cutoff)
+			}
 			return
 		}
 	}

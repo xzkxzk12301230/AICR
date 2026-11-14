@@ -1,0 +1,149 @@
+{
+  "date": "2026-11-03",
+  "scan_baseline": "scan-tasks-since-1102-0952",
+  "status": "implemented_and_locally_verified",
+  "scope": "经核对可采纳的建议已实现；没有部署、调用线上模型或重扫历史任务。",
+  "changes": [
+    {
+      "item": "符号与猜测行号冲突",
+      "implementation": "明确 end_line 的区间保持优先；无 end_line 的真实方法符号通过唯一声明/继承解析定位，不再被猜测行号覆盖。",
+      "files": [
+        "backend/internal/services/scan/repository_evidence_request.go",
+        "backend/internal/services/scan/lookup_invariants.go"
+      ]
+    },
+    {
+      "item": "Vue 模板误抽函数",
+      "implementation": "声明抽取只读取 script 区域并保留原始行号；模板表达式与 v-html 仍进入执行区域和危险调用扫描。",
+      "files": [
+        "backend/internal/services/scan/source_execution_regions.go",
+        "backend/internal/services/scan/scanner_logic.go",
+        "backend/internal/services/scan/business_chain_index.go"
+      ]
+    },
+    {
+      "item": "检索请求和反馈膨胀",
+      "implementation": "单次检索最多 24 个请求，实际选中源码优先；其余原请求完整保留为 continuation，不标记为缺失或完成。限定负面导航建议次数。",
+      "files": [
+        "backend/internal/services/scan/repository_lookup_status.go"
+      ]
+    },
+    {
+      "item": "PHP 调用分类与闭包缺口范围",
+      "implementation": "foreach/elseif 等语言结构不再成为方法调用；裸全局函数不再绑定当前类，保留 global_function_unresolved；嵌套执行范围缺口仅影响所属方法，闭包原文仍交付。",
+      "files": [
+        "backend/internal/services/scan/repository_semantic_syntax.go",
+        "backend/internal/services/scan/repository_semantic_index.go",
+        "backend/internal/services/scan/repository_semantic_evidence.go"
+      ]
+    },
+    {
+      "item": "检索健康检查误报",
+      "implementation": "对继承/trait 请求检查实际解析出的声明文件和行；任意 not_found 状态不能掩盖真实声明未交付。延后批次不误报为交付缺陷。",
+      "files": [
+        "backend/internal/services/scan/lookup_invariants.go"
+      ]
+    },
+    {
+      "item": "逐项外部证据分流",
+      "implementation": "输出模板明确 gap_scope/missing_fact；支持具体 business_rule、runtime_configuration、cross_repository。外部计数必须有宿主验证的源码引用；混合本地缺口按项计数，整个任务仍未闭合。",
+      "files": [
+        "backend/internal/services/ai/business_chain_audit.go",
+        "backend/internal/services/ai/business_chain_contract.go"
+      ]
+    },
+    {
+      "item": "入口分类与工作优先级",
+      "implementation": "补充 frontend_component；提示词按真实入口核查，稳定排序优先敏感操作和入口任务，保留所有审计任务、六维覆盖和声明型任务。共享已供源码指引避免重复请求。",
+      "files": [
+        "backend/internal/services/scan/business_chain_index.go",
+        "backend/internal/services/ai/business_chain_contract.go"
+      ]
+    },
+    {
+      "item": "高危且持续推进的有界补证",
+      "implementation": "常规 4 轮、源码推进 6 轮维持；按候选分配预算的 high/critical 且持续获得新增源码、仍有新本地目标时最多 8 轮、额外 2 次逻辑调用。重复请求、仅反馈和阶段重入不能获得额度。新增额度写入轨迹和快照。",
+      "files": [
+        "backend/internal/services/ai/evidence_recovery.go",
+        "backend/internal/services/ai/evidence_recovery_progress.go",
+        "backend/internal/services/scan/scanner.go"
+      ]
+    },
+    {
+      "item": "注释反证的源码修复",
+      "implementation": "每候选每阶段最多一次重新读取邻近源码并由模型重验；宿主不自动选择反证。引用仍为注释、输出无效或仍需补证时保留 needs_review；最终完整性守卫保留。",
+      "files": [
+        "backend/internal/services/ai/rejection_source_repair.go",
+        "backend/internal/services/scan/evidence_gap_summary.go"
+      ]
+    },
+    {
+      "item": "Jetstream 应用文档导航",
+      "implementation": "依赖清单确认 Jetstream 后，仅为同范围的 PrivacyPolicy/TermsOfService 页面提供已选中的 policy.md/terms.md 与 jetstream 配置；不推定实际路由、渲染或内容可信。",
+      "files": [
+        "backend/internal/services/scan/repository_dependency_facts.go"
+      ]
+    },
+    {
+      "item": "49K 单变量实验支持",
+      "implementation": "AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS 支持 49152，默认关闭，限 sec_llm analyzer/confirmer 大输入并受上下文/路由/超时上限约束。不改变模型、温度、并发或默认学习上限。对照脚本支持该值并拒绝温度等混杂变化。",
+      "files": [
+        "backend/internal/services/ai/analyzer_gateway_tail.go",
+        "backend/internal/services/ai/completion_recovery.go",
+        "scripts/scan_experiment_conditions.py",
+        "scripts/scan_audit_workbench_README.txt"
+      ]
+    },
+    {
+      "item": "健康报告与抽检口径",
+      "implementation": "缺口按代码/请求类型汇总，Markdown 展示前 10 项，完整明细保留在 business_chains.gaps；新增 verdict_families 仅作展示/分层抽检，精确结论身份和缓存不合并。",
+      "files": [
+        "backend/internal/services/scan/scan_health.go"
+      ]
+    }
+  ],
+  "policy_versions": {
+    "business_chain": "business-chain-v20-scoped-navigation-external-checks",
+    "evidence_recovery": "evidence-recovery-v25-risk-progress-integrity-repair",
+    "lookup": "bounded-declaration-document-navigation-20261103",
+    "semantic": "java-php-evidence-v5-scoped-php-global-calls",
+    "completion": "sec-completion-recovery-v11-49k-opt-in-output",
+    "health": "scan-health-v3-grouped-gap-summary",
+    "exact_verdict": "aicr-exact-verdict-v27-source-integrity-repair"
+  },
+  "validation": {
+    "new_go_regression_cases": 13,
+    "full_go_suite": {
+      "command": "go test ./internal/services/ai ./internal/services/scan -count=1",
+      "status": "passed",
+      "ai_seconds": 12.786,
+      "scan_seconds": 45.639,
+      "log": "backend/.go-cache/scan1102-full-2.log"
+    },
+    "final_focused_regression": {
+      "status": "passed",
+      "ai_seconds": 3.728,
+      "scan_seconds": 10.743,
+      "log": "backend/.go-cache/scan1102-final.log"
+    },
+    "python": {
+      "command": "python -B -m unittest test_scan_experiments test_scan_audit_workbench test_export_scan_followups test_summarize_business_chain_gaps",
+      "tests": 24,
+      "status": "passed"
+    },
+    "diff_check": "passed; Git only reported existing LF/CRLF conversion notices"
+  },
+  "deployment": {
+    "backend_rebuild_required": true,
+    "frontend_rebuild_required": false,
+    "deployed": false,
+    "live_model_experiment_executed": false,
+    "rescan_executed": false
+  },
+  "remaining_boundaries": [
+    "缺少依赖实现、部署事实、业务规则或源码仍保持 unknown/needs_review；不能承诺旧告警全部消失。",
+    "PHP 全局函数和未解析闭包保持可见缺口，没有伪造依赖调用绑定。",
+    "49K 选项仅交付实验能力，线上效果需要同版本单变量扫描验证。",
+    "历史扫描日志与结论未改写。"
+  ]
+}

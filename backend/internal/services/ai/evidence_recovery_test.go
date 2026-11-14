@@ -310,6 +310,8 @@ func TestEvidenceRecoveryRoundLimitRetainsUnsearchedGaps(t *testing.T) {
 		`{"verification_status":"needs_review","verification_reason":"需要 context","evidence_requests":[{"kind":"service_callee","symbol":"Context"}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要 policy","evidence_requests":[{"kind":"service_callee","symbol":"Policy"}]}`,
 		`{"verification_status":"needs_review","verification_reason":"需要 config","evidence_requests":[{"kind":"service_callee","symbol":"Config"}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要 auth","evidence_requests":[{"kind":"service_callee","symbol":"Auth"}]}`,
+		`{"verification_status":"needs_review","verification_reason":"需要 router","evidence_requests":[{"kind":"service_callee","symbol":"Router"}]}`,
 	}}
 	input := AgentInput{Context: map[string]string{"verification_source_complete": "true"}, ResolveFindingEvidence: func(_ context.Context, _ FindingInput, r []EvidenceRequest) EvidenceLookupResult {
 		return EvidenceLookupResult{Complete: true, References: []RepositorySourceReference{recoveryRef(r[0].Symbol)}}
@@ -326,7 +328,7 @@ func TestEvidenceRecoveryRoundLimitRetainsUnsearchedGaps(t *testing.T) {
 // and stopped at round 4 while still adding source.
 func TestProgressingRecoveryContinuesPastTheBaseRounds(t *testing.T) {
 	var replies []string
-	for _, hop := range []string{"Module", "Form", "Action", "Route"} {
+	for _, hop := range []string{"Module", "Form", "Action", "Route", "Middleware", "Handler"} {
 		replies = append(replies, `{"verification_status":"needs_review","verification_reason":"继续追踪上传链路","evidence_requests":[{"kind":"service_callee","symbol":"`+hop+`"}]}`)
 	}
 	replies = append(replies, `{"verification_status":"rejected","verification_reason":"服务端按魔数和大小校验上传","dangerous_call":"disproven","defense_effectiveness":"effective"}`)

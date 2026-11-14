@@ -19,10 +19,8 @@ import (
 // (or states that nothing else references the name), without claiming
 // runtime reachability.
 const (
-	symbolReferenceMaxSites   = 40 // more occurrences: too generic to deliver
-	symbolReferenceMaxWindows = 12
-	symbolReferenceMaxFiles   = 8
-	symbolReferenceContext    = 12
+	symbolReferenceMaxSites = 40 // more occurrences: too generic to deliver
+	symbolReferenceContext  = 12
 )
 
 var symbolReferenceIntent = regexp.MustCompile(`(?i)\b(?:callers?|call[ -]?sites?|usages?|used by|referenced by|importers?|imported by|required by|mount(?:ed|s|ing)?|who calls|invocations?)\b|调用方|调用点|调用者|调用位置|调用处|使用方|使用位置|使用处|被调用|引用位置|引用方|引用处|被引用|挂载|导入方|被导入|require 了`)
@@ -39,7 +37,7 @@ var symbolReferenceStopwords = map[string]bool{
 }
 
 func symbolReferenceRequested(q ai.EvidenceRequest) bool {
-	return symbolReferenceIntent.MatchString(q.Symbol)
+	return q.Kind == "callers" || symbolReferenceIntent.MatchString(q.Symbol)
 }
 
 // referenceIdentifier picks the declaration name a request is about: the first
@@ -57,6 +55,13 @@ func (r *repositoryEvidenceResolver) referenceIdentifier(q ai.EvidenceRequest) s
 			continue
 		}
 		if fileCode != "" {
+			// Java callers use a receiver variable, not necessarily the class
+			// name. Bind UnitMapper.updateByExample before searching its uses.
+			for _, m := range r.index.methodsByFile[path] {
+				if evidenceSymbolMatches(token, m) || token == m.class.qualified+"."+m.name {
+					return m.name
+				}
+			}
 			if symbolOccurrence(token).MatchString(fileCode) {
 				return token
 			}
@@ -178,6 +183,12 @@ func (r *repositoryEvidenceResolver) fileSymbolSites(path, name string, occurren
 // does, otherwise the first scanned file that does. Without a declaration it
 // returns the requested file and false.
 func (r *repositoryEvidenceResolver) symbolDeclaration(name, requested string) (string, bool) {
+	// The textual fallback does not recognize Java return-type declarations.
+	for _, m := range r.index.methodsByFile[requested] {
+		if evidenceSymbolMatches(name, m) {
+			return requested, true
+		}
+	}
 	declaration := symbolDeclaration(name)
 	if _, ok := r.allowed[requested]; ok && declaration.MatchString(r.source(requested).code) {
 		return requested, true
@@ -198,9 +209,19 @@ func (r *repositoryEvidenceResolver) symbolDeclaration(name, requested string) (
 
 // symbolReferenceEvidence returns source windows around each literal use of
 // name outside its declaring file, and feedback stating what was searched.
-func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context, name, requested string) ([]ai.RepositorySourceReference, string) {
+func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context, name, requested string) ([]ai.RepositorySourceReference, string, string) {
 	declaring, declared := r.symbolDeclaration(name, normalizeRelativePath(requested))
 	sites := r.symbolReferenceSites(ctx, name, declaring, symbolReferenceMaxSites+1)
+	// A service often calls another method in its own file. Excluding the
+	// entire declaration file hid those callers; only declaration tokens are
+	// excluded here. These are syntactic call sites, not proven dispatch edges.
+	for _, m := range r.index.methodsByFile[declaring] {
+		for _, call := range m.calls {
+			if call.name == name && len(sites) <= symbolReferenceMaxSites {
+				sites = append(sites, symbolReferenceSite{path: declaring, line: call.line})
+			}
+		}
+	}
 	searched := name
 	if len(sites) > symbolReferenceMaxSites && declared && functionDeclaration(name, r.source(declaring).code) {
 		// 2026-10-14 idurar helpers.icon/helpers.image: the bare names recur
@@ -210,17 +231,44 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 		sites, searched = r.symbolSites(ctx, name, symbolCall(name), declaring, symbolReferenceMaxSites+1), name+"("
 	}
 	if len(sites) > symbolReferenceMaxSites {
-		return nil, fmt.Sprintf("%s 在扫描源码中出现超过 %d 处，过于通用，无法逐一提供引用；请指明具体的调用文件或调用表达式。", searched, symbolReferenceMaxSites)
+		return nil, fmt.Sprintf("%s 在扫描源码中出现超过 %d 处，过于通用，无法逐一提供引用；请指明具体的调用文件或调用表达式。", searched, symbolReferenceMaxSites), "reference_search_ambiguous"
 	}
 	if len(sites) == 0 {
 		if searched != name {
-			return nil, fmt.Sprintf("%s 作为名称在扫描源码中出现超过 %d 处（多为同名属性或字符串）；已按调用形式 %s 逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件调用它。作为值传递、动态调用或框架反射引用无法排除；这不等于安全结论。", name, symbolReferenceMaxSites, searched, declaring)
+			return nil, fmt.Sprintf("%s 作为名称在扫描源码中出现超过 %d 处（多为同名属性或字符串）；已按调用形式 %s 逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件调用它。作为值传递、动态调用或框架反射引用无法排除；这不等于安全结论。", name, symbolReferenceMaxSites, searched, declaring), "reference_not_found"
 		}
-		return nil, fmt.Sprintf("已按标识符逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件引用 %s。动态调用、字符串拼接或框架反射引用无法排除；这不等于安全结论。", declaring, name)
+		return nil, fmt.Sprintf("已按标识符逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件引用 %s。动态调用、字符串拼接或框架反射引用无法排除；这不等于安全结论。", declaring, name), "reference_not_found"
 	}
 	refs, locations := r.referenceWindows(name, sites)
-	feedback := fmt.Sprintf("已按标识符逐字检索 %s 在声明文件之外的引用（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"))
-	return refs, feedback
+	feedback := fmt.Sprintf("已按标识符逐字检索 %s 的引用并补充同文件调用点（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"))
+	return refs, feedback, ""
+}
+
+func (r *repositoryEvidenceResolver) uniqueReferenceDeclaration(name, requested string) bool {
+	declaring, declared := r.symbolDeclaration(name, requested)
+	if !declared {
+		return false
+	}
+	declaration := symbolDeclaration(name)
+	classDeclaration := regexp.MustCompile(`\b(?:class|interface|trait|enum)\s+` + regexp.QuoteMeta(name) + `\b`)
+	for p := range r.allowed {
+		if p == declaring {
+			continue
+		}
+		for _, method := range r.index.methodsByFile[p] {
+			if evidenceSymbolMatches(name, method) {
+				return false
+			}
+		}
+		if source := r.source(p); source.reason == "" && declaration.MatchString(source.code) {
+			// An imported binding references the original declaration; only
+			// another callable/class implementation makes this fallback unsafe.
+			if functionDeclaration(name, source.code) || classDeclaration.MatchString(source.code) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // referenceWindows returns source windows around sites, merging nearby sites
@@ -228,12 +276,11 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 func (r *repositoryEvidenceResolver) referenceWindows(name string, sites []symbolReferenceSite) ([]ai.RepositorySourceReference, []string) {
 	var refs []ai.RepositorySourceReference
 	var locations []string
-	files := map[string]bool{}
-	for i := 0; i < len(sites) && len(refs) < symbolReferenceMaxWindows; i++ {
+	// The caller already bounds discovery to symbolReferenceMaxSites. Pass
+	// every discovered interval to the shared 24-reference delivery window so
+	// omitted files get exact continuations instead of disappearing silently.
+	for i := 0; i < len(sites); i++ {
 		site := sites[i]
-		if !files[site.path] && len(files) >= symbolReferenceMaxFiles {
-			continue
-		}
 		lines := strings.Split(r.source(site.path).code, "\n")
 		start, end := max(1, site.line-symbolReferenceContext), min(len(lines), site.line+symbolReferenceContext)
 		// Merge later sites of the same file that fall inside this window.
@@ -241,7 +288,6 @@ func (r *repositoryEvidenceResolver) referenceWindows(name string, sites []symbo
 			i++
 			end = min(len(lines), sites[i].line+symbolReferenceContext)
 		}
-		files[site.path] = true
 		locations = append(locations, fmt.Sprintf("%s:%d", site.path, site.line))
 		refs = append(refs, ai.RepositorySourceReference{
 			Kind: "symbol_reference_source", Symbol: name, FilePath: site.path, Line: start, EndLine: end, FocusLine: site.line,

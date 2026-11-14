@@ -102,6 +102,27 @@ func extractCompleteFunctionSource(filePath, code string, sourceStartLine, line 
 	return FunctionSource{Code: strings.Join(lines[bestStart:bestEnd+1], "\n"), StartLine: sourceStartLine + bestStart, EndLine: sourceStartLine + bestEnd, Name: bestName, Status: "complete"}
 }
 
+func stripEnclosedHeader(s string) string {
+	var b strings.Builder
+	depth := 0
+	for _, r := range s {
+		if r == '(' || r == '[' {
+			depth++
+			continue
+		}
+		if r == ')' || r == ']' {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth == 0 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 func completeFunctionHeader(header string) bool {
 	lower := strings.ToLower(strings.TrimSpace(header))
 	for _, word := range []string{"if", "for", "while", "switch", "catch", "try", "else", "finally", "do", "synchronized", "class", "interface", "struct", "namespace"} {
@@ -109,10 +130,26 @@ func completeFunctionHeader(header string) bool {
 			return false
 		}
 	}
+	if strings.HasPrefix(lower, "return ") || strings.HasPrefix(lower, "new ") {
+		return false
+	}
+	// An invocation passing or returning a closure (e.g. $this->transaction(function ...) or Db::transaction(function ...))
+	// is a statement-level closure expression, not an enclosing top-level function declaration.
+	if open := strings.Index(lower, "("); open > 0 {
+		beforeParen := lower[:open]
+		if strings.Contains(beforeParen, "->") || strings.Contains(beforeParen, "::") {
+			return false
+		}
+	}
 	if strings.Contains(lower, "function ") || strings.HasPrefix(lower, "func ") || strings.HasPrefix(lower, "fn ") || strings.HasPrefix(lower, "fun ") || strings.Contains(header, "=>") {
 		return true
 	}
-	if strings.Contains(header, "=") || strings.HasPrefix(lower, "return ") || strings.HasPrefix(lower, "new ") || strings.Contains(lower, " class ") {
+	// Strip parameter lists and annotations (...) before testing for assignment or class keyword,
+	// so attributes like @Transactional(value = "...", rollbackFor = Exception.class) or default
+	// parameter values foo(int x = 0) do not cause false negative rejections.
+	stripped := stripEnclosedHeader(header)
+	lowerStripped := strings.ToLower(stripped)
+	if strings.Contains(stripped, "=") || strings.Contains(lowerStripped, " class ") {
 		return false
 	}
 	return strings.Contains(header, "(") && strings.Contains(header, ")")

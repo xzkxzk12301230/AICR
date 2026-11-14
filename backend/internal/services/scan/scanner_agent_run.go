@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -13,10 +14,97 @@ import (
 
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
+	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-func runAIAgentScan(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, seedFindings []models.Finding) ([]models.Finding, error) {
+func preAnalysisSeedScopeWithSource(task *models.ScanTask, rootPath, sourceScope string) string {
+	base := preAnalysisSeedScope(task, rootPath)
+	sourceScope = strings.TrimSpace(sourceScope)
+	if base == "" || sourceScope == "" {
+		return base
+	}
+	digest := sha256.Sum256([]byte(base + "\x00" + sourceScope))
+	return fmt.Sprintf("%x", digest)
+}
+
+func scopedPreparedSeedsAgentID(sourceScope string) string {
+	if tag := shortCheckpointScopeTag(sourceScope); tag != "" {
+		return "pre_analysis_prepared_seeds:" + tag
+	}
+	return "pre_analysis_prepared_seeds"
+}
+
+func saveScopedPreAnalysisPreparedSeedsCheckpoint(db *gorm.DB, task *models.ScanTask, scope, sourceScope string, findings []models.Finding) {
+	sourceScope = strings.TrimSpace(sourceScope)
+	if sourceScope == "" {
+		savePreAnalysisPreparedSeedsCheckpoint(db, task, scope, findings)
+		return
+	}
+	if db == nil || task == nil || scope == "" || strings.TrimSpace(task.ID) == "" {
+		return
+	}
+	state := map[string]interface{}{
+		"version":      deterministicSeedCheckpointVersion,
+		"scope":        scope,
+		"source_scope": sourceScope,
+		"findings":     findings,
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return
+	}
+	row := models.AgentCheckpoint{
+		Base:      models.Base{ID: uuid.NewSHA1(uuid.NameSpaceOID, []byte(task.ID+":"+sourceScope+":"+preAnalysisPreparedSeedsPhase)).String()},
+		TaskID:    task.ID,
+		AgentID:   scopedPreparedSeedsAgentID(sourceScope),
+		AgentName: "Pre-Analysis Prepared Seeds",
+		Phase:     preAnalysisPreparedSeedsPhase,
+		Iteration: 1,
+		StateJSON: string(raw),
+	}
+	_ = db.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns([]string{"state_json", "iteration", "updated_at"}),
+	}).Create(&row).Error
+}
+
+func restoreScopedPreAnalysisPreparedSeedsCheckpoint(db *gorm.DB, task *models.ScanTask, scope, sourceScope string) ([]models.Finding, bool) {
+	sourceScope = strings.TrimSpace(sourceScope)
+	if sourceScope == "" {
+		return restorePreAnalysisPreparedSeedsCheckpoint(db, task, scope)
+	}
+	if db == nil || task == nil || scope == "" || strings.TrimSpace(task.ID) == "" {
+		return nil, false
+	}
+	var checkpoints []models.AgentCheckpoint
+	if db.Where("task_id = ? AND phase = ? AND agent_id = ?", task.ID, preAnalysisPreparedSeedsPhase, scopedPreparedSeedsAgentID(sourceScope)).
+		Order("created_at DESC, id DESC").Find(&checkpoints).Error != nil || len(checkpoints) == 0 {
+		return nil, false
+	}
+	var state struct {
+		Version     string           `json:"version"`
+		Scope       string           `json:"scope"`
+		SourceScope string           `json:"source_scope"`
+		Findings    []models.Finding `json:"findings"`
+	}
+	if json.Unmarshal([]byte(checkpoints[0].StateJSON), &state) != nil {
+		return nil, false
+	}
+	if state.Scope != scope || state.SourceScope != sourceScope || len(state.Findings) == 0 {
+		return nil, false
+	}
+	restored := make([]models.Finding, 0, len(state.Findings))
+	for _, finding := range state.Findings {
+		finding.ScanTaskID = task.ID
+		finding.ProjectID = task.ProjectID
+		restored = append(restored, finding)
+	}
+	return restored, true
+}
+
+func runAIAgentScan(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, seedFindings []models.Finding, sourceScopes ...string) ([]models.Finding, error) {
 	llmRuntime := ai.EffectiveRuntimeConfig(db, task.UserID)
 	if !ai.RuntimeConfigAvailable(llmRuntime) {
 		return nil, fmt.Errorf("LLM is not configured")
@@ -24,48 +112,73 @@ func runAIAgentScan(db *gorm.DB, task *models.ScanTask, rootPath string, files [
 
 	agentRuntime := ai.AgentRuntimeConfig(llmRuntime)
 	adapter := ai.NewAdapterWithRuntimeConfig(agentRuntime)
-	return runAIAgentScanWithActiveConfig(db, task, rootPath, files, seedFindings, adapter, agentRuntime)
+	return runAIAgentScanWithActiveConfig(db, task, rootPath, files, seedFindings, adapter, agentRuntime, sourceScopes...)
 }
 
-func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, seedFindings []models.Finding, adapter ai.LLMAdapter, runtime ai.RuntimeConfig) ([]models.Finding, error) {
+func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, seedFindings []models.Finding, adapter ai.LLMAdapter, runtime ai.RuntimeConfig, sourceScopes ...string) ([]models.Finding, error) {
 	baseCtx, stop := scanExecutionContext(db, task.ID)
 	defer stop()
 	runtime = ai.AgentRuntimeConfig(runtime)
 	executionMode := scanLLMExecutionMode(task)
-	resumeAgent, resumeFindings := restoreAgentCheckpoint(db, task.ID)
+	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
+	resumeAgent, resumeFindings := restoreAgentCheckpoint(db, task.ID, srcScope)
 	semanticCtx, stopSemanticIndex := context.WithTimeout(baseCtx, codeSagTimeout())
 	_, finishIndex := startPreparationProgress(db, task, "semantic_index", "跨文件语义索引", -1)
 	semanticIndex := buildRepositorySemanticIndex(semanticCtx, rootPath, files)
 	finishIndex()
 	stopSemanticIndex()
-	recordAgentCheckpoint(db, task.ID, "repository_semantics", "Java/PHP Cross-File Evidence", "repository_semantic_index", len(semanticIndex.methods), semanticIndex.stats())
+	semanticAgentID := "repository_semantics"
+	semanticStats := semanticIndex.stats()
+	if srcScope != "" {
+		semanticAgentID = "repository_semantics:" + shortCheckpointScopeTag(srcScope)
+		semanticStats["source_scope"] = srcScope
+	}
+	recordAgentCheckpoint(db, task.ID, semanticAgentID, "Java/PHP Cross-File Evidence", "repository_semantic_index", len(semanticIndex.methods), semanticStats)
 	if !semanticIndex.coverage.complete() {
 		recordScanNotice(db, task, fmt.Sprintf("Java/PHP 跨文件索引覆盖不完整：文件=%d/%d，原因=%v；未知调用或未覆盖路径不能视为安全", semanticIndex.coverage.ProcessedFiles, semanticIndex.coverage.EligibleFiles, semanticIndex.coverage.SkipReasons))
 	}
 	if !semanticIndex.resolutionComplete {
 		recordScanNotice(db, task, "Java/PHP 跨文件调用或框架绑定未完成；已保留部分源码证据及具体缺口，文件读取完成不代表关系分析完成。")
 	}
-	_, finishLogic := startPreparationProgress(db, task, "logic_discovery", "逻辑候选与业务关系分析", -1)
-	logicFindings, logicContext, logicGraph := discoverBusinessLogicCandidates(rootPath, files, task, semanticIndex)
-	finishLogic()
 	var chainIndex *businessChainIndex
-	chainCompleted := restoreBusinessChainResults(db, task.ID)
+	chainCompleted := restoreBusinessChainResults(db, task.ID, srcScope)
+	var chainStates map[string]ai.BusinessChainState
 	if selectedScanDimensions(task.Config)["security"] && parseScanSelection(task.Config).LogicScanMode != "off" {
+		var stateErr error
+		chainStates, stateErr = restoreBusinessChainStates(db, task.ID, srcScope)
+		if stateErr != nil {
+			return nil, stateErr
+		}
 		chainCtx, stopChainIndex := context.WithTimeout(baseCtx, codeSagTimeout())
 		_, finishChains := startPreparationProgress(db, task, "business_chain_index", "独立业务链与函数安全摘要", -1)
 		chainIndex = buildBusinessChainIndex(chainCtx, rootPath, files, semanticIndex)
 		finishChains()
 		stopChainIndex()
-		if err := persistBusinessChainIndex(db, task, chainIndex); err != nil {
+		if err := persistBusinessChainIndex(db, task, chainIndex, srcScope); err != nil {
 			recordScanWarning(db, task, fmt.Sprintf("函数安全摘要外部持久化失败：%v；本次仍使用本地索引审计，重启后需要重建", err))
 		}
 		if len(chainIndex.gaps) > 0 {
 			recordScanWarning(db, task, fmt.Sprintf("独立业务链清点存在 %d 个源码缺口；摘要不是安全结论，请查看 business_chain_plan 检查点", len(chainIndex.gaps)))
 		}
 	}
-	if resumeAgent != "" {
+	var logicContext string
+	seedScope := preAnalysisSeedScopeWithSource(task, rootPath, srcScope)
+	preparedSeeds, preparedRestored := restoreScopedPreAnalysisPreparedSeedsCheckpoint(db, task, seedScope, srcScope)
+	if preparedRestored {
+		if resumeAgent != "" {
+			seedFindings = resumeFindings
+		} else {
+			seedFindings = preparedSeeds
+		}
+		recordAgentToolEvent(db, task, "verification", "code_sag", "resumed", len(seedFindings), "已从检查点恢复前置图谱与逻辑候选，跳过重复 Code-SAG 图构建")
+	} else if resumeAgent != "" {
 		seedFindings = resumeFindings
 	} else {
+		_, finishLogic := startPreparationProgress(db, task, "logic_discovery", "逻辑候选与业务关系分析", -1)
+		var logicFindings []models.Finding
+		var logicGraph businessSemanticGraph
+		logicFindings, logicContext, logicGraph = discoverBusinessLogicCandidates(rootPath, files, task, semanticIndex)
+		finishLogic()
 		if len(logicFindings) > 0 {
 			seedFindings = mergeScanFindings(append(seedFindings, logicFindings...))
 		}
@@ -112,6 +225,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			"completed":          true,
 		})
 		recordAgentFindingSetCheckpoint(db, task, "verification", "pre_analysis_code_sag", seedFindings)
+		saveScopedPreAnalysisPreparedSeedsCheckpoint(db, task, seedScope, srcScope, seedFindings)
 	}
 	if executionMode != "stability" {
 		if cachedSeeds, cacheStats, cacheErr := applyExactAutomatedVerdictKnowledge(db, task, seedFindings); cacheErr != nil {
@@ -315,10 +429,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 	if plan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode); plan != nil {
 		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(plan)
-		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis", len(plan.Inputs), perspectivePlanSummary(plan))
+		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis_telemetry", len(plan.Inputs), perspectivePlanSummary(plan))
 	}
 	if entryReport.Entries > 0 {
-		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
+		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis_telemetry", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
 		if entryReport.SkippedBudget > 0 || entryReport.Unresolved > 0 {
 			recordScanNotice(db, task, fmt.Sprintf("入口切片：共 %d 个入口，已打包 %d 个；超出切片预算 %d 个、处理函数未解析 %d 个（这些入口仍通过文件分片审计）。", entryReport.Entries, entryReport.Sliced, entryReport.SkippedBudget, entryReport.Unresolved))
 		}
@@ -365,16 +479,25 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		}
 		agentContext["resume_agent"] = resumeAgent
 	}
-	scannerCompletedInputs, scannerResumeFindings := restoreScannerBatchCheckpoints(db, task.ID)
+	scannerCompletedInputs, scannerResumeFindings := restoreScannerBatchCheckpoints(db, task.ID, srcScope)
 
 	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
 	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
+	evidenceResolver.selectionConfig = task.Config
+	selectionInventory := buildSourceSelectionInventory(baseCtx, rootPath, files, task.Config)
+	recordAgentCheckpoint(db, task.ID, "source_selection", "Source Selection Inventory", "preparation", 0, map[string]interface{}{"selection": selectionInventory, "semantic_read_coverage": semanticIndex.coverage})
 	lookups := newLookupAudit(evidenceResolver, func(violation LookupViolation) {
 		recordAgentCheckpoint(db, task.ID, "verification", lookupAuditAgent, "lookup_audit", 0, map[string]interface{}{"violation": violation})
 	})
 	defer recordLookupAuditTotals(db, task, lookups)
 	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile).withCalleeSummaries(securityModels)
+	chainLimits, _ := businessChainLimitsForTask(task)
+	if !taskHasExplicitBusinessChainBudget(task.Config) && runtime.ContextWindow > 32768 && chainLimits.MaxReservedTokens < 2048000 {
+		chainLimits.MaxReservedTokens = 2048000
+	}
 	input := ai.AgentInput{
+		BusinessChainLimits: chainLimits,
+		DependencyFacts:     evidenceResolver.dependencyFacts(""),
 		// The physical workspace contains the task UUID. It is not usable by the
 		// remote model and made otherwise identical paired scans receive
 		// different prompts (and therefore different seeded generations).
@@ -389,9 +512,9 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		WorkerLimit:            runtime.PerTaskBurst,
 		// Index-owned evidence first (it rebuilds RepositoryEvidence), then the
 		// deterministic prefetch merges predictable references on top.
-		PrepareFindingEvidence: composeFindingEvidencePreparers(semanticIndex.prepareFindingsObserved(db, task), prefetcher.prefetch),
+		PrepareFindingEvidence: composeFindingEvidencePreparers(semanticIndex.prepareFindingsObserved(db, task), prefetcher.prefetch, evidenceResolver.prepareDependencyFacts),
 		ResolveFindingEvidence: lookups.resolve,
-		EvidenceRecoveryBudget: ai.NewCandidateEvidenceRecoveryBudget(6),
+		EvidenceRecoveryBudget: ai.NewCandidateEvidenceRecoveryBudget(10),
 		EvidenceRecoveryProgress: func(event ai.EvidenceRecoveryEvent) {
 			recordAgentCheckpoint(db, task.ID, "verification", "Evidence Recovery", "evidence_recovery", len(event.Trace.Steps), map[string]interface{}{"finding_id": event.CandidateID, "file_path": event.FilePath, "trace": event.Trace})
 		},
@@ -400,11 +523,20 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		input.BusinessChainJobs = chainIndex.jobs
 		input.PrepareBusinessChain = chainIndex.prepare
 		input.CompletedBusinessChains = chainCompleted
-		input.BusinessChainProgress = func(progress ai.BusinessChainProgress) { recordBusinessChainProgress(db, task, progress) }
+		input.BusinessChainStates = chainStates
+		input.SaveBusinessChainState = func(state ai.BusinessChainState) error {
+			return persistBusinessChainState(db, task.ID, state, srcScope)
+		}
+		input.BusinessChainProgress = func(progress ai.BusinessChainProgress) {
+			recordBusinessChainProgress(db, task, progress, srcScope)
+		}
 		if len(chainIndex.jobs) > 0 {
-			recordBusinessChainProgress(db, task, ai.BusinessChainProgress{Planned: len(chainIndex.jobs), Result: ai.BusinessChainResult{Status: "planned"}})
+			recordBusinessChainProgress(db, task, ai.BusinessChainProgress{Planned: len(chainIndex.jobs), Result: ai.BusinessChainResult{Status: "planned"}}, srcScope)
 		}
 	}
+	// Candidate-level verdict resume: decisive Analyzer/Confirmer verdicts of a
+	// paused scan are restored instead of re-spending their model calls.
+	wireAgentVerdictResume(db, task, &input, srcScope)
 	originalScannerContextTokens, scopedScannerContextTokens := ai.ScannerPromptContextTokenCounts(trackedScanner, input)
 	plannedScannerBatches := ai.ScannerPlannedBatchCount(trackedScanner, input, runtime.ScannerBatchMax)
 	agentTimeoutSecondsValue := agentTimeoutSeconds(runtime.Timeout, plannedScannerBatches+len(input.BusinessChainJobs)*3, selectedReviewFindings, input.WorkerLimit)
@@ -432,7 +564,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	var agentProgressMu sync.Mutex
 	input.Progress = func(progress ai.AgentProgress) {
 		agentProgressMu.Lock()
-		recordAgentWorkProgress(db, task, progress)
+		recordAgentWorkProgress(db, task, progress, srcScope)
 		agentProgressMu.Unlock()
 	}
 
@@ -448,20 +580,24 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			"analysis", "", agentEventStatus(event.Type), eventMessage, mergeAgentEventMetadata(event.Metadata, map[string]interface{}{"findings": event.Findings}))
 		if shouldRecordAgentResumeCheckpoint(event) {
 			snapshot := compactAgentCheckpointSnapshot(event.Snapshot)
-			recordAgentCheckpoint(db, task.ID, firstNonEmpty(event.Agent, "orchestrator"), firstNonEmpty(event.Agent, "Agent Orchestrator"), "analysis", event.Iter, map[string]interface{}{"event_type": event.Type, "message": eventMessage, "findings": event.Findings, "agent_iteration": event.Iter, "next_agent": event.NextAgent, "snapshot": snapshot})
+			resumeState := map[string]interface{}{"event_type": event.Type, "message": eventMessage, "findings": event.Findings, "agent_iteration": event.Iter, "next_agent": event.NextAgent, "snapshot": snapshot}
+			if srcScope != "" {
+				resumeState["source_scope"] = srcScope
+			}
+			recordAgentCheckpoint(db, task.ID, firstNonEmpty(event.Agent, "orchestrator"), firstNonEmpty(event.Agent, "Agent Orchestrator"), "agent_stage_resume", event.Iter, resumeState)
 		}
 	})
 	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
 	if err == nil {
 		recordEntryCoverage(db, task, entryReport)
 		if continuation := scheduleCoverageContinuation(db, task, sourceCoverage.UncoveredFiles, sourceCoverage.UncoveredReasons); continuation.Files > 0 {
-			recordAgentCheckpoint(db, task.ID, "coverage_continuation", "Coverage Continuation", "analysis", continuation.Files, map[string]interface{}{"decision": continuation})
+			recordAgentCheckpoint(db, task.ID, "coverage_continuation", "Coverage Continuation", "analysis_telemetry", continuation.Files, map[string]interface{}{"decision": continuation})
 		}
 	}
 	responseReuse := responseReuseObserver.Snapshot()
 	log.Printf("[Scan %s] Scanner exact-response reuse enabled=%t cache_hits=%d coalesced_waiters=%d truncated_reuses=%d",
 		task.ID, responseReuseEnabled, responseReuse.CacheHits, responseReuse.CoalescedWaiters, responseReuse.TruncatedReuses)
-	recordAgentCheckpoint(db, task.ID, "scanner_response_reuse", "Scanner Exact Response Reuse", "analysis", int(responseReuse.CacheHits+responseReuse.CoalescedWaiters), map[string]interface{}{
+	recordAgentCheckpoint(db, task.ID, "scanner_response_reuse", "Scanner Exact Response Reuse", "analysis_telemetry", int(responseReuse.CacheHits+responseReuse.CoalescedWaiters), map[string]interface{}{
 		"enabled": responseReuseEnabled, "execution_mode": executionMode,
 		"cache_hits": responseReuse.CacheHits, "coalesced_waiters": responseReuse.CoalescedWaiters,
 		"truncated_reuses": responseReuse.TruncatedReuses,
@@ -524,10 +660,11 @@ func scannerResponseReuseEnabled(executionMode string) bool {
 	return !strings.EqualFold(strings.TrimSpace(executionMode), "stability")
 }
 
-func recordAgentWorkProgress(db *gorm.DB, task *models.ScanTask, progress ai.AgentProgress) {
+func recordAgentWorkProgress(db *gorm.DB, task *models.ScanTask, progress ai.AgentProgress, sourceScopes ...string) {
 	if db == nil || task == nil || strings.TrimSpace(string(progress.Agent)) == "" || strings.TrimSpace(progress.Status) == "" {
 		return
 	}
+	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
 	processed := progress.CompletedInputs + progress.FailedInputs
 	provider := ai.CurrentLLMTaskConcurrency(task.ID)
 	progress.ProviderActive = provider.Active
@@ -556,6 +693,9 @@ func recordAgentWorkProgress(db *gorm.DB, task *models.ScanTask, progress ai.Age
 		state := map[string]interface{}{
 			"unit_id": progress.UnitID, "completed_inputs": progress.InputFingerprints,
 			"findings": progress.Findings, "completed_at": time.Now().UTC(),
+		}
+		if srcScope != "" {
+			state["source_scope"] = srcScope
 		}
 		recordAgentCheckpoint(db, task.ID, "scanner", "Scan Agent", "scanner_batch", len(progress.InputFingerprints), state)
 	}
@@ -631,11 +771,12 @@ func perspectiveProgress(progress ai.AgentProgress) bool {
 	return progress.Agent == ai.AgentScanner && strings.HasPrefix(progress.UnitID, ai.PerspectiveUnitPrefix)
 }
 
-func restoreScannerBatchCheckpoints(db *gorm.DB, taskID string) (map[string]bool, []ai.FindingInput) {
+func restoreScannerBatchCheckpoints(db *gorm.DB, taskID string, sourceScopes ...string) (map[string]bool, []ai.FindingInput) {
 	completed := make(map[string]bool)
 	if db == nil || strings.TrimSpace(taskID) == "" {
 		return completed, nil
 	}
+	srcScope := resolveCheckpointSourceScope(nil, sourceScopes...)
 	var checkpoints []models.AgentCheckpoint
 	if db.Where("task_id = ? AND phase = ?", taskID, "scanner_batch").Order("created_at ASC, id ASC").Find(&checkpoints).Error != nil {
 		return completed, nil
@@ -644,10 +785,14 @@ func restoreScannerBatchCheckpoints(db *gorm.DB, taskID string) (map[string]bool
 	seenFindings := make(map[string]bool)
 	for _, checkpoint := range checkpoints {
 		var state struct {
+			SourceScope     string            `json:"source_scope"`
 			CompletedInputs []string          `json:"completed_inputs"`
 			Findings        []ai.FindingInput `json:"findings"`
 		}
 		if json.Unmarshal([]byte(checkpoint.StateJSON), &state) != nil {
+			continue
+		}
+		if srcScope != "" && state.SourceScope != srcScope {
 			continue
 		}
 		for _, fingerprint := range state.CompletedInputs {
@@ -716,20 +861,53 @@ func agentStageChineseName(agent string) string {
 	}
 }
 
-func restoreAgentCheckpoint(db *gorm.DB, taskID string) (string, []models.Finding) {
+func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) (string, []models.Finding) {
 	if db == nil || strings.TrimSpace(taskID) == "" {
 		return "", nil
 	}
-	var checkpoint models.AgentCheckpoint
-	if db.Where("task_id = ? AND phase = ?", taskID, "analysis").Order("created_at DESC").First(&checkpoint).Error != nil {
-		return "", nil
+	srcScope := resolveCheckpointSourceScope(nil, sourceScopes...)
+	type agentResumeCheckpointState struct {
+		SourceScope string            `json:"source_scope"`
+		NextAgent   string            `json:"next_agent"`
+		Snapshot    []ai.FindingInput `json:"snapshot"`
 	}
-	var state struct {
-		NextAgent string            `json:"next_agent"`
-		Snapshot  []ai.FindingInput `json:"snapshot"`
+	pickState := func(checkpoints []models.AgentCheckpoint) (agentResumeCheckpointState, bool) {
+		for _, cp := range checkpoints {
+			var candidate agentResumeCheckpointState
+			if json.Unmarshal([]byte(cp.StateJSON), &candidate) != nil || candidate.NextAgent == "" || len(candidate.Snapshot) == 0 {
+				continue
+			}
+			if srcScope != "" && candidate.SourceScope != srcScope {
+				continue
+			}
+			return candidate, true
+		}
+		return agentResumeCheckpointState{}, false
 	}
-	if json.Unmarshal([]byte(checkpoint.StateJSON), &state) != nil || state.NextAgent == "" || len(state.Snapshot) == 0 {
-		return "", nil
+
+	var checkpoints []models.AgentCheckpoint
+	stageQuery := db.Where("task_id = ? AND phase = ?", taskID, "agent_stage_resume").Order("created_at DESC, id DESC")
+	if srcScope == "" {
+		stageQuery = db.Where("task_id = ? AND phase = ?", taskID, "agent_stage_resume").Order("created_at DESC").Limit(1)
+	}
+	var state agentResumeCheckpointState
+	matched := false
+	if stageQuery.Find(&checkpoints).Error == nil && len(checkpoints) > 0 {
+		state, matched = pickState(checkpoints)
+	}
+	if !matched {
+		checkpoints = nil
+		analysisQuery := db.Where("task_id = ? AND phase = ? AND state_json LIKE ? AND state_json LIKE ?", taskID, "analysis", "%next_agent%", "%snapshot%").Order("created_at DESC, id DESC")
+		if srcScope == "" {
+			analysisQuery = db.Where("task_id = ? AND phase = ? AND state_json LIKE ? AND state_json LIKE ?", taskID, "analysis", "%next_agent%", "%snapshot%").Order("created_at DESC").Limit(1)
+		}
+		if analysisQuery.Find(&checkpoints).Error != nil || len(checkpoints) == 0 {
+			return "", nil
+		}
+		state, matched = pickState(checkpoints)
+		if !matched {
+			return "", nil
+		}
 	}
 	var task models.ScanTask
 	if db.Select("id", "project_id").First(&task, "id = ?", taskID).Error != nil {
@@ -786,7 +964,7 @@ func compactAIEventMessage(event ai.Event) string {
 
 func partialAIStageWarning(event ai.Event, eventMessage string) string {
 	message := fmt.Sprintf(
-		"AI %s仅部分完成（%d 个审计单元的结论或证据尚未闭合）；请在重新执行未完成阶段后再比较扫描结果。",
+		"AI %s仅部分完成（%d 个审计单元的结论或证据尚未闭合）；请按原因补齐源码/外部证据或修复执行失败后重新扫描，再比较扫描结果。",
 		agentStageChineseName(event.Agent), max(1, event.Failed),
 	)
 	var reasons []string
