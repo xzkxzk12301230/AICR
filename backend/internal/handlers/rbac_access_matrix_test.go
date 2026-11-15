@@ -69,8 +69,49 @@ func TestRBACRoleGrantRules(t *testing.T) {
 	}
 }
 
+func TestRBACRoleManageRules(t *testing.T) {
+	for _, target := range allRoles {
+		if !roleManageableBy(models.RoleSuperAdmin, target) {
+			t.Errorf("super_admin must manage %s", target)
+		}
+		wantDept := target == models.RoleMember || target == models.RoleAuditor
+		if got := roleManageableBy(models.RoleDeptAdmin, target); got != wantDept {
+			t.Errorf("dept_admin manage %s = %v, want %v", target, got, wantDept)
+		}
+		for _, actor := range []string{models.RoleMember, models.RoleSecurityOfficer, models.RoleAuditor} {
+			if roleManageableBy(actor, target) {
+				t.Errorf("%s must not manage %s", actor, target)
+			}
+		}
+	}
+	// Managing an auditor does not mean granting it.
+	if roleGrantableBy(models.RoleDeptAdmin, models.RoleAuditor) {
+		t.Error("dept_admin must not grant auditor")
+	}
+}
+
+func TestRBACProjectNameListRole(t *testing.T) {
+	for _, role := range append(allRoles, "unknown", "") {
+		if got := roleListsProjectNamesOnly(role); got != (role == models.RoleAuditor) {
+			t.Errorf("roleListsProjectNamesOnly(%q) = %v", role, got)
+		}
+	}
+	// The minimal DTO must not grow sensitive fields.
+	raw, _ := json.Marshal(projectNameItem{ID: "p", Name: "n", DepartmentName: "d", CreatedAt: time.Unix(0, 0)})
+	var keys map[string]interface{}
+	_ = json.Unmarshal(raw, &keys)
+	var got []string
+	for key := range keys {
+		got = append(got, key)
+	}
+	sort.Strings(got)
+	if strings.Join(got, ",") != "created_at,department_name,id,name" {
+		t.Errorf("projectNameItem fields = %v", got)
+	}
+}
+
 func TestRBACSecurityOfficerAuditFields(t *testing.T) {
-	if denied := restrictedAuditFields(models.RoleSecurityOfficer, []string{"status", "review_comment", "confidence"}); len(denied) != 0 {
+	if denied := restrictedAuditFields(models.RoleSecurityOfficer, []string{"status", "review_comment", "confidence", "severity"}); len(denied) != 0 {
 		t.Fatalf("verdict fields must be allowed: %v", denied)
 	}
 	denied := restrictedAuditFields(models.RoleSecurityOfficer, []string{"status", "title", "code_snippet"})
@@ -219,9 +260,10 @@ func newRBACFixture(t *testing.T) *rbacFixture {
 	addUser("memberA", models.RoleMember, &deptA)
 	addUser("security", models.RoleSecurityOfficer, &deptB)
 	addUser("auditor", models.RoleAuditor, &deptB)
+	addUser("auditorA", models.RoleAuditor, &deptA)
 
 	project := func(name, owner string, dept *models.Department) models.Project {
-		p := models.Project{Name: name, RepoType: "upload", RepoBranch: "main", OwnerID: f.users[owner].ID, Status: "active"}
+		p := models.Project{Name: name, Description: "内部描述-" + name, RepoType: "upload", RepoURL: "https://git.example.com/secret/" + name + ".git", RepoBranch: "main", OwnerID: f.users[owner].ID, Status: "active", Language: "go"}
 		if dept != nil {
 			id := dept.ID
 			p.DepartmentID = &id
@@ -322,6 +364,9 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 				{"/api/v1/findings?page_size=100", "project_id"},
 			}
 			for _, check := range checks {
+				if user == "auditor" && strings.HasPrefix(check.path, "/api/v1/projects") {
+					continue // auditor gets the minimal name list, checked below
+				}
 				code, payload := f.call(user, http.MethodGet, check.path, "")
 				if want == "-" {
 					if code != http.StatusForbidden {
@@ -343,6 +388,54 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 			}
 		})
 	}
+
+	// auditor: GET /projects is the global minimal name list (id, name,
+	// department name, created time) and leaks nothing else.
+	t.Run("list/auditor-project-names", func(t *testing.T) {
+		code, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?page_size=100", "")
+		if code != http.StatusOK {
+			t.Fatalf("auditor project names: want 200, got %d %v", code, payload)
+		}
+		if got := f.names(projectIDsOf(payload, "id")); got != "deptA,deptB,member,own" {
+			t.Errorf("auditor project names must be global, got %q", got)
+		}
+		allowed := map[string]bool{"id": true, "name": true, "department_name": true, "created_at": true}
+		items, _ := payload["items"].([]interface{})
+		for _, item := range items {
+			row, _ := item.(map[string]interface{})
+			for key := range row {
+				if !allowed[key] {
+					t.Errorf("auditor project list leaked field %q", key)
+				}
+			}
+			if row["id"] == f.pDeptA.ID && (row["name"] != "dept-a" || row["department_name"] != "A") {
+				t.Errorf("auditor project row = %v", row)
+			}
+		}
+		raw, _ := json.Marshal(payload)
+		for _, secret := range []string{"git.example.com", "内部描述", "repo_url", "ssh_cred", "description", "owner", "\"go\"", "repo_branch"} {
+			if strings.Contains(string(raw), secret) {
+				t.Errorf("auditor project list leaked %q: %s", secret, raw)
+			}
+		}
+		// search matches names only, include_deleted is ignored.
+		if _, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?search=dept-a", ""); f.names(projectIDsOf(payload, "id")) != "deptA" {
+			t.Errorf("auditor name search: %v", payload)
+		}
+		if _, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?search=内部描述", ""); len(projectIDsOf(payload, "id")) != 0 {
+			t.Errorf("auditor search must not match descriptions: %v", payload)
+		}
+		gone := models.Project{Name: "gone", RepoType: "upload", RepoBranch: "main", OwnerID: f.users["super"].ID, Status: "active"}
+		f.mustCreate(&gone)
+		f.db.Delete(&gone)
+		if _, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?include_deleted=true&page_size=100", ""); projectIDsOf(payload, "id")[gone.ID] {
+			t.Errorf("auditor must not see deleted projects")
+		}
+		// project-level members list is not part of the name list.
+		if code, _ := f.call("auditor", http.MethodGet, "/api/v1/projects/"+f.pDeptB.ID+"/members", ""); code != http.StatusForbidden {
+			t.Errorf("auditor project members: want 403, got %d", code)
+		}
+	})
 
 	// Single-object reads on the cross-department project pDeptB and the
 	// same-department project pDeptA.
@@ -408,8 +501,68 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 	if code, _ := f.call("security", http.MethodPut, "/api/v1/findings/"+f.findings["deptB"].ID, `{"title":"改写标题"}`); code != 403 {
 		t.Errorf("security must not edit finding content, got %d", code)
 	}
-	if code, _ := f.call("security", http.MethodPatch, "/api/v1/agent-tasks/"+f.scans["deptB"].ID+"/findings/"+f.findings["deptB"].ID, `{"status":"open"}`); code == 403 {
-		t.Errorf("security must be able to set finding status via agent-task endpoint")
+	if code, _ := f.call("security", http.MethodPut, "/api/v1/findings/"+f.findings["deptB"].ID, `{"severity":"critical","title":"改写标题"}`); code != 403 {
+		t.Errorf("security must not slip content edits in with severity, got %d", code)
+	}
+	// Agent-task finding endpoints only load scans of type "agent".
+	agentDone := time.Now()
+	agentTask := models.ScanTask{ProjectID: f.pDeptB.ID, UserID: f.pDeptB.OwnerID, Status: "completed", ScanType: "agent", Config: "{}", CompletedAt: &agentDone}
+	f.mustCreate(&agentTask)
+	agentFinding := models.Finding{
+		ScanTaskID: agentTask.ID, ProjectID: f.pDeptB.ID, FilePath: "app/auth.go", LineNumber: 5, EndLine: 6,
+		Severity: "high", Scanner: "agent", Title: "越权访问", Description: "缺少鉴权",
+		Status: "open", VerificationStatus: "confirmed", Confidence: 0.8,
+	}
+	f.mustCreate(&agentFinding)
+	agentPath := "/api/v1/agent-tasks/" + agentTask.ID + "/findings/" + agentFinding.ID
+	if code, payload := f.call("security", http.MethodPatch, agentPath, `{"status":"open"}`); code != 200 {
+		t.Errorf("security must be able to set finding status via agent-task endpoint: %d %v", code, payload)
+	}
+	// security_officer may re-rate severity through both audit endpoints.
+	if code, payload := f.call("security", http.MethodPut, "/api/v1/findings/"+f.findings["deptB"].ID, `{"severity":"critical","review_comment":"影响面扩大"}`); code != 200 {
+		t.Errorf("security change severity via PUT: %d %v", code, payload)
+	}
+	var rerated models.Finding
+	f.db.First(&rerated, "id = ?", f.findings["deptB"].ID)
+	if rerated.Severity != "critical" || rerated.Title != f.findings["deptB"].Title {
+		t.Errorf("PUT severity not applied or content changed: %s %q", rerated.Severity, rerated.Title)
+	}
+	var rescan models.ScanTask
+	f.db.First(&rescan, "id = ?", f.scans["deptB"].ID)
+	if rescan.Critical != 1 {
+		t.Errorf("scan severity counts must follow the new rating: critical=%d", rescan.Critical)
+	}
+	if code, payload := f.call("security", http.MethodPatch, agentPath, `{"severity":"low"}`); code != 200 {
+		t.Errorf("security change severity via agent-task PATCH: %d %v", code, payload)
+	}
+	var patched models.Finding
+	f.db.First(&patched, "id = ?", agentFinding.ID)
+	if patched.Severity != "low" || patched.Title != agentFinding.Title {
+		t.Errorf("PATCH severity not applied or content changed: %s %q", patched.Severity, patched.Title)
+	}
+	var rescanAgent models.ScanTask
+	f.db.First(&rescanAgent, "id = ?", agentTask.ID)
+	if rescanAgent.Low != 1 || rescanAgent.High != 0 {
+		t.Errorf("agent scan severity counts must follow the new rating: low=%d high=%d", rescanAgent.Low, rescanAgent.High)
+	}
+	if code, _ := f.call("security", http.MethodPatch, agentPath+"/status", `{"severity":"medium","status":"confirmed"}`); code != 200 {
+		t.Errorf("security change severity via agent-task status PATCH: %d", code)
+	}
+	f.db.First(&patched, "id = ?", agentFinding.ID)
+	if patched.Severity != "medium" || patched.Status != "confirmed" {
+		t.Errorf("status PATCH severity/status not applied: %s %s", patched.Severity, patched.Status)
+	}
+	if code, _ := f.call("security", http.MethodPatch, agentPath, `{"severity":"urgent"}`); code != 400 {
+		t.Errorf("invalid severity must be 400, got %d", code)
+	}
+	if code, _ := f.call("security", http.MethodPatch, agentPath, `{"suggestion":"改写建议"}`); code != 403 {
+		t.Errorf("security must not edit suggestion, got %d", code)
+	}
+	if code, _ := f.call("auditor", http.MethodPatch, agentPath, `{"severity":"low"}`); code != 403 {
+		t.Errorf("auditor must not change severity, got %d", code)
+	}
+	if code, _ := f.call("memberA", http.MethodPatch, agentPath, `{"severity":"low"}`); code != 403 {
+		t.Errorf("memberA must not change severity outside its projects, got %d", code)
 	}
 	if code, _ := f.call("security", http.MethodPost, "/api/v1/findings/"+f.findings["deptB"].ID+"/false-positive-feedback", `{"reason":"business_intent"}`); code == 403 {
 		t.Errorf("security must be able to submit false-positive feedback")
@@ -535,6 +688,96 @@ func TestRBACRoleGrantPG(t *testing.T) {
 	}
 	if code, _ := f.call("security", http.MethodPost, "/api/v1/members", `{}`); code != 403 {
 		t.Errorf("security_officer must not manage members: %d", code)
+	}
+}
+
+// dept_admin manages the auditor accounts of its own department with the
+// existing member operations, but cannot grant auditor or turn an auditor
+// into another privileged role; super_admin manages every auditor.
+func TestRBACDeptAdminManagesAuditorsPG(t *testing.T) {
+	f := newRBACFixture(t)
+	own := f.users["auditorA"].ID  // department A
+	other := f.users["auditor"].ID // department B
+	ops := func(id string) []struct{ name, method, path, body string } {
+		return []struct{ name, method, path, body string }{
+			{"get", http.MethodGet, "/api/v1/members/" + id, ""},
+			{"edit", http.MethodPut, "/api/v1/members/" + id, `{"full_name":"审计员甲"}`},
+			{"reset-password", http.MethodPost, "/api/v1/members/" + id + "/reset-password", `{}`},
+			{"disable", http.MethodPut, "/api/v1/members/" + id + "/status", `{"is_active":false}`},
+			{"enable", http.MethodPut, "/api/v1/members/" + id + "/status", `{"is_active":true}`},
+		}
+	}
+	for _, op := range ops(own) {
+		if code, payload := f.call("deptadminA", op.method, op.path, op.body); code != 200 {
+			t.Errorf("dept_admin %s own-department auditor: %d %v", op.name, code, payload)
+		}
+	}
+	var stored models.User
+	f.db.First(&stored, "id = ?", own)
+	if stored.FullName != "审计员甲" || !stored.IsActive {
+		t.Errorf("own-department auditor edits not applied: %+v", stored.FullName)
+	}
+	_, payload := f.call("deptadminA", http.MethodGet, "/api/v1/members?page_size=100", "")
+	listed := projectIDsOf(payload, "id")
+	if !listed[own] || listed[other] {
+		t.Errorf("dept_admin member list must include own-department auditor only: %v", listed)
+	}
+	for _, op := range ops(other) {
+		if code, _ := f.call("deptadminA", op.method, op.path, op.body); code != 403 {
+			t.Errorf("dept_admin %s other-department auditor: want 403, got %d", op.name, code)
+		}
+	}
+	for _, op := range ops(own) {
+		if code, _ := f.call("deptadminB", op.method, op.path, op.body); code != 403 {
+			t.Errorf("dept_admin B %s department-A auditor: want 403, got %d", op.name, code)
+		}
+	}
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+other+"/role", `{"role":"member"}`); code != 403 {
+		t.Errorf("dept_admin changed other-department auditor role: %d", code)
+	}
+	// Not a path to a privileged role, and not a way to grant auditor.
+	for _, role := range []string{models.RoleSuperAdmin, models.RoleDeptAdmin, models.RoleSecurityOfficer, models.RoleAuditor} {
+		if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"`+role+`"}`); code != 403 {
+			t.Errorf("dept_admin set own-department auditor to %s: %d", role, code)
+		}
+	}
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+f.users["memberA"].ID+"/role", `{"role":"auditor"}`); code != 403 {
+		t.Errorf("dept_admin promoted member to auditor: %d", code)
+	}
+	body := `{"email":"au9@example.com","username":"au9","password":"Passw0rd!x","full_name":"N","role":"auditor"}`
+	if code, _ := f.call("deptadminA", http.MethodPost, "/api/v1/members", body); code != 403 {
+		t.Errorf("dept_admin created an auditor: %d", code)
+	}
+	// dept_admin cannot move its auditor into another department.
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own, `{"department_id":"`+*f.users["auditor"].DepartmentID+`"}`); code != 403 {
+		t.Errorf("dept_admin moved auditor to another department: %d", code)
+	}
+	f.db.First(&stored, "id = ?", own)
+	if stored.Role != models.RoleAuditor {
+		t.Errorf("own-department auditor role changed to %s", stored.Role)
+	}
+	// super_admin manages every auditor.
+	for _, id := range []string{own, other} {
+		for _, op := range ops(id) {
+			if code, _ := f.call("super", op.method, op.path, op.body); code != 200 {
+				t.Errorf("super_admin %s auditor %s: %d", op.name, id, code)
+			}
+		}
+	}
+	// Lowering an own-department auditor to member stays within
+	// roleGrantableBy (dept_admin grants member).
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"member"}`); code != 200 {
+		t.Errorf("dept_admin demote own-department auditor to member: %d", code)
+	}
+	// Deleting an auditor follows the same department rule.
+	deptA := *f.users["deptadminA"].DepartmentID
+	spare := models.User{Email: "au-spare@example.com", Username: "au-spare", Role: models.RoleAuditor, IsActive: true, DepartmentID: &deptA}
+	f.mustCreate(&spare)
+	if code, _ := f.call("deptadminB", http.MethodDelete, "/api/v1/members/"+spare.ID, ""); code != 403 {
+		t.Errorf("dept_admin B deleted department-A auditor: %d", code)
+	}
+	if code, _ := f.call("deptadminA", http.MethodDelete, "/api/v1/members/"+spare.ID, ""); code != 200 {
+		t.Errorf("dept_admin delete own-department auditor: %d", code)
 	}
 }
 

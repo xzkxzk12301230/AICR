@@ -391,6 +391,7 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 	}
 	var req struct {
 		Status        string   `json:"status"`
+		Severity      string   `json:"severity"`
 		Confidence    *float64 `json:"confidence"`
 		Suggestion    string   `json:"suggestion"`
 		ReviewComment string   `json:"review_comment"`
@@ -400,11 +401,15 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 		return
 	}
 	if req.Suggestion != "" && middleware.GetUserRole(c) == models.RoleSecurityOfficer {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "安全运营只能修改漏洞状态、置信度和复核意见"})
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": securityOfficerFieldsMessage})
 		return
 	}
 	if req.Status != "" && !isAllowedFindingStatus(req.Status) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_status"})
+		return
+	}
+	if req.Severity != "" && !validFindingSeverity(req.Severity) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_severity"})
 		return
 	}
 
@@ -419,6 +424,9 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 		for key, value := range findingStatusMutation(req.Status) {
 			updates[key] = value
 		}
+	}
+	if req.Severity != "" {
+		updates["severity"] = req.Severity
 	}
 	if req.Confidence != nil {
 		updates["confidence"] = *req.Confidence
@@ -440,6 +448,9 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 		if req.Suggestion != "" {
 			finding.Suggestion = req.Suggestion
 		}
+		if req.Severity != "" {
+			finding.Severity = req.Severity
+		}
 		if req.Status != "" {
 			if err := h.recordFindingReviewKnowledge(c, finding, finding.Status); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "knowledge_update_failed"})
@@ -448,6 +459,10 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 			h.refreshScanFindingCounts(task.ID)
 			h.syncFindingReview(c, []string{finding.ID}, req.ReviewComment)
 		} else {
+			if req.Severity != "" {
+				// severity counts on the scan follow the new rating
+				h.refreshScanFindingCounts(task.ID)
+			}
 			h.syncFindingRows(finding.ID)
 		}
 	}

@@ -13,12 +13,15 @@ package handlers
 //   - member           only projects it owns or is a project member of.
 //   - security_officer read every project, scan, finding and report; may run
 //                      the finding audit (review/confirm/reject, close false
-//                      positives, status, review comments) on any project;
+//                      positives, status, severity, review comments) on
+//                      any project;
 //                      may not create/modify projects, start scans, manage
 //                      people or change system configuration.
-//   - auditor          operation/audit logs (global, read only) and finding
-//                      counts (global); no project, finding or report content
-//                      and no writes.
+//   - auditor          operation/audit logs (global, read only), finding
+//                      counts (global) and the global project name list
+//                      (id, name, department name, created time only, via
+//                      projectNameItem); no project detail, scan, finding or
+//                      report content and no writes.
 // Unknown or empty roles fall back to the member scope for reads and are
 // never granted the global or audit capabilities.
 
@@ -52,6 +55,13 @@ func roleSeesAllProjects(role string) bool {
 // finding or report content at all (subject to the project scope).
 func roleCanReadProjectData(role string) bool {
 	return role != models.RoleAuditor
+}
+
+// roleListsProjectNamesOnly reports whether GET /projects returns only the
+// minimal project name list (projectNameItem) for role, globally, instead of
+// scoped Project models. Every other project read stays closed to that role.
+func roleListsProjectNamesOnly(role string) bool {
+	return role == models.RoleAuditor
 }
 
 // roleCanViewFindingDetail reports whether role may open finding details,
@@ -98,9 +108,11 @@ func roleFindingStatsGlobal(role string) bool {
 	return role == models.RoleSuperAdmin || role == models.RoleSecurityOfficer || role == models.RoleAuditor
 }
 
-// roleGrantableBy reports whether actorRole may assign targetRole to a user.
-// Only super_admin grants dept_admin, security_officer and auditor;
-// dept_admin may only grant member.
+// roleGrantableBy reports whether actorRole may assign targetRole to a user
+// (create an account with it or change a user's role to it). Only
+// super_admin grants dept_admin, security_officer and auditor; dept_admin may
+// only grant member. auditor stays super_admin-only because it reads the
+// global operation log.
 func roleGrantableBy(actorRole, targetRole string) bool {
 	if !models.IsValidRole(targetRole) {
 		return false
@@ -110,6 +122,22 @@ func roleGrantableBy(actorRole, targetRole string) bool {
 		return true
 	case models.RoleDeptAdmin:
 		return targetRole == models.RoleMember
+	}
+	return false
+}
+
+// roleManageableBy reports whether actorRole may manage (view, edit, reset
+// password, enable/disable, change role within roleGrantableBy, delete) an
+// existing account whose current role is targetRole. The department check
+// for dept_admin is done by the caller (canManageMember). dept_admin manages
+// member and auditor accounts of its own department; security_officer,
+// dept_admin and super_admin accounts are managed by super_admin only.
+func roleManageableBy(actorRole, targetRole string) bool {
+	switch actorRole {
+	case models.RoleSuperAdmin:
+		return true
+	case models.RoleDeptAdmin:
+		return targetRole == models.RoleMember || targetRole == models.RoleAuditor
 	}
 	return false
 }
@@ -249,9 +277,13 @@ func (h *Handler) canAuditFindingProject(c *gin.Context, project *models.Project
 }
 
 // securityOfficerFindingFields are the finding fields security_officer may
-// change through the audit endpoints: the verdict and its reasoning, not the
-// finding's content.
-var securityOfficerFindingFields = map[string]bool{"status": true, "confidence": true, "review_comment": true}
+// change through the audit endpoints: the verdict, its severity rating and
+// its reasoning, not the finding's content.
+var securityOfficerFindingFields = map[string]bool{"status": true, "severity": true, "confidence": true, "review_comment": true}
+
+// securityOfficerFieldsMessage is the 403 message when security_officer
+// sends a field outside securityOfficerFindingFields.
+const securityOfficerFieldsMessage = "安全运营只能修改漏洞状态、严重级别、置信度和复核意见"
 
 // restrictedAuditFields returns the payload keys role may not change through
 // a finding audit endpoint (empty when everything is allowed).

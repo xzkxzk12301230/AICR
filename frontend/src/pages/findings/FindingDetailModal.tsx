@@ -6,6 +6,7 @@ import {
   Divider,
   Dropdown,
   Modal,
+  Select,
   Skeleton,
   Tag,
   Tooltip,
@@ -62,6 +63,8 @@ type FindingDetailModalProps = {
   onCreateFixProposal: (finding: any) => void | Promise<void>
   // false 时只保留漏洞审计操作（确认、标记误报），隐藏编辑、抑制、修复与评估样本（安全运营）
   canEditFinding?: boolean
+  // 提供时在底部显示严重级别下拉（安全运营：不能编辑漏洞内容，但可以改严重级别）
+  onSeverityChange?: (finding: any, severity: string) => void | Promise<void>
 }
 
 const severityMap: Record<string, { color: string; text: string }> = {
@@ -839,6 +842,7 @@ export default function FindingDetailModal({
   onStatusChange,
   onCreateFixProposal,
   canEditFinding = true,
+  onSeverityChange,
 }: FindingDetailModalProps) {
   const { t } = useTranslation()
   const [remoteFinding, setRemoteFinding] = useState<any | null>(null)
@@ -1431,6 +1435,22 @@ export default function FindingDetailModal({
                 <Button icon={<EditOutlined />} onClick={() => onEdit(finding)}>
                   {isConfigurationIssue ? '编辑配置问题' : '编辑漏洞'}
                 </Button>
+              ) : onSeverityChange && finding.id ? (
+                <span className="flex items-center gap-2 text-sm text-slate-600">
+                  严重级别
+                  <Select
+                    size="small"
+                    style={{ width: 110 }}
+                    value={String(finding.severity || 'info').toLowerCase()}
+                    loading={action === 'severity'}
+                    disabled={action === 'severity'}
+                    onChange={(value) => void runAction('severity', async () => {
+                      await onSeverityChange(finding, value)
+                      setRemoteFinding((current: any) => ({ ...(current || {}), severity: value }))
+                    }, '严重级别已更新')}
+                    options={Object.entries(severityMap).map(([value, meta]) => ({ value, label: meta.text }))}
+                  />
+                </span>
               ) : <span />}
               <div className="flex flex-wrap justify-end gap-2">
                 {canEditFinding && finding.project_id && <Dropdown menu={{ items: [

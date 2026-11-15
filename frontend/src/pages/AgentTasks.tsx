@@ -33,7 +33,7 @@ import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
 import { agentTaskAPI, consumeSSEStream, projectAPI, refreshAccessTokenSingleFlight } from '@/lib/api'
 import { scanOverallProgress, scanProgressStatus } from '@/lib/scanProgress'
 import { scanHealthReport } from '@/lib/scanHealth'
-import { useAuthStore, canModifyProjects } from '@/store/auth'
+import { useAuthStore, canModifyProjects, canEditFindingSeverity } from '@/store/auth'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
 
 const statusColor: Record<string, string> = {
@@ -145,7 +145,10 @@ async function consumeAgentStream(id: string, onEvent: (event: any) => void, sig
 
 export default function AgentTasks() {
   // 安全运营只读：隐藏新建、暂停、继续、取消扫描
-  const writer = canModifyProjects(useAuthStore((s) => s.user?.role))
+  const role = useAuthStore((s) => s.user?.role)
+  const writer = canModifyProjects(role)
+  // 漏洞审计角色（含安全运营）可以在发现列表里改严重级别
+  const severityEditable = canEditFindingSeverity(role)
   const { t, i18n } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const linkedTaskID = searchParams.get('task_id') || ''
@@ -347,6 +350,13 @@ export default function AgentTasks() {
     if (!detail?.id) return
     await agentTaskAPI.updateFinding(detail.id, findingId, { status })
     message.success(t('agentTasks.findingStatusUpdated', '发现状态已更新'))
+    viewDetail(detail.id)
+  }
+
+  const updateFindingSeverity = async (findingId: string, severity: string) => {
+    if (!detail?.id) return
+    await agentTaskAPI.updateFinding(detail.id, findingId, { severity })
+    message.success(t('agentTasks.findingSeverityUpdated', '严重级别已更新'))
     viewDetail(detail.id)
   }
 
@@ -775,7 +785,9 @@ export default function AgentTasks() {
                         <span className="agent-detail-panel-meta">{findings.length} {t('agentTasks.findingUnit', '个发现')}</span>
                       </div>
                       <Table className="agent-detail-table" size="middle" pagination={{ pageSize: 7, showSizeChanger: false }} scroll={{ x: 1040 }} rowKey="id" dataSource={findings} columns={[
-                        { title: t('agentTasks.findings.severity', '严重程度'), dataIndex: 'severity', key: 'severity', width: 105, render: (v: string) => <Tag color={severityColor[String(v || '').toLowerCase()] || 'default'} bordered={false}>{v || '-'}</Tag> },
+                        { title: t('agentTasks.findings.severity', '严重程度'), dataIndex: 'severity', key: 'severity', width: 105, render: (v: string, record: any) => severityEditable
+                          ? <Select size="small" style={{ width: 92 }} value={String(v || 'info').toLowerCase()} onChange={(value) => void updateFindingSeverity(record.id, value)} options={['critical', 'high', 'medium', 'low', 'info'].map((value) => ({ value, label: value }))} />
+                          : <Tag color={severityColor[String(v || '').toLowerCase()] || 'default'} bordered={false}>{v || '-'}</Tag> },
                         { title: t('agentTasks.findings.title', '标题'), dataIndex: 'title', key: 'title', width: 230, render: (v: string) => <strong className="agent-detail-finding-title">{v || '-'}</strong> },
                         { title: t('agentTasks.findings.file', '文件位置'), dataIndex: 'file_path', key: 'file_path', width: 260, render: (v: string, r: any) => <span className="agent-detail-file-path">{v || '-'}{r.line_number ? `:${r.line_number}` : ''}</span> },
                         {

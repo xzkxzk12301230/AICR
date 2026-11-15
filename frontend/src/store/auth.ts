@@ -81,3 +81,7 @@ export const canAuditFindings = (role?: string) => hasPermission(role, FINDING_A
 // 审计员只能看漏洞统计，不能看漏洞列表、详情、代码片段和报告
 export const canViewFindingDetail = (role?: string) => !!role && role !== 'auditor'
 export const canReadAuditLogs = (role?: string) => hasPermission(role, ['super_admin', 'auditor'])
+// 审计员只拿到全局项目名精简列表（id、名称、部门、创建时间），不能进入项目详情
+export const canListProjectNamesOnly = (role?: string) => role === 'auditor'
+// 能通过审计接口改严重级别的角色（安全运营只能改状态、严重级别、置信度、复核意见）
+export const canEditFindingSeverity = (role?: string) => canAuditFindings(role)
