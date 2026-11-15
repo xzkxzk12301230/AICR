@@ -11,6 +11,9 @@ import (
 	"gorm.io/gorm"
 )
 
+// ldapAuthenticate is a seam for tests; production uses authenticateLDAP.
+var ldapAuthenticate = authenticateLDAP
+
 type ldapLoginRequest struct {
 	Email    string `json:"email"`
 	Username string `json:"username"`
@@ -40,7 +43,7 @@ func (h *Handler) LDAPLogin(c *gin.Context) {
 	if !h.admitLogin(c, identifier) {
 		return
 	}
-	if !authenticateLDAP(identifier, req.Password) {
+	if !ldapAuthenticate(identifier, req.Password) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid_credentials", "message": "LDAP 认证失败"})
 		return
 	}
@@ -63,6 +66,12 @@ func (h *Handler) LDAPLogin(c *gin.Context) {
 		}
 	} else if result.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
+		return
+	} else if !user.IsLDAP {
+		// A successful LDAP bind only proves control of the directory account.
+		// It must never be used to sign in as a same-named local account
+		// (e.g. a local super admin), so refuse instead of issuing tokens.
+		c.JSON(http.StatusConflict, gin.H{"error": "local_account_conflict", "message": "该账号为本地账号，不能通过 LDAP 登录"})
 		return
 	}
 

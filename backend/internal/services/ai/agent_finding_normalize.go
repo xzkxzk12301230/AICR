@@ -277,12 +277,75 @@ func findingHasContent(finding FindingInput) bool {
 		strings.TrimSpace(finding.VerificationReason) != ""
 }
 
+// findingVerdictRank orders verification verdicts for duplicate merging:
+// confirmed > needs_review > rejected > not_required > unverified/unknown.
+func findingVerdictRank(status string) int {
+	switch normalizeVerificationStatus(status) {
+	case "confirmed":
+		return 4
+	case "needs_review":
+		return 3
+	case "rejected":
+		return 2
+	case "not_required":
+		return 1
+	default:
+		return 0
+	}
+}
+
+// mergeFindingVerdict merges the verdict of a duplicate finding without
+// letting whichever copy arrives last silently overwrite a stronger one.
+// The higher-priority verdict wins (with its status, reason and method); a
+// confirmed-vs-rejected conflict is downgraded to needs_review so a human
+// decides instead of the merge order. Equal ranks keep the previous
+// "incoming refines base" behaviour.
+func mergeFindingVerdict(base *FindingInput, incoming FindingInput) {
+	baseVerdict := normalizeVerificationStatus(base.VerificationStatus)
+	incomingVerdict := normalizeVerificationStatus(incoming.VerificationStatus)
+	if strings.TrimSpace(incoming.VerificationStatus) == "" {
+		// No verdict on the incoming copy: only fill in missing fields.
+		if strings.TrimSpace(base.Status) == "" && strings.TrimSpace(incoming.Status) != "" {
+			base.Status = incoming.Status
+		}
+		if strings.TrimSpace(base.VerificationReason) == "" && strings.TrimSpace(incoming.VerificationReason) != "" {
+			base.VerificationReason = incoming.VerificationReason
+		}
+		if strings.TrimSpace(base.VerificationMethod) == "" && strings.TrimSpace(incoming.VerificationMethod) != "" {
+			base.VerificationMethod = incoming.VerificationMethod
+		}
+		return
+	}
+	if (baseVerdict == "confirmed" && incomingVerdict == "rejected") || (baseVerdict == "rejected" && incomingVerdict == "confirmed") {
+		reasons := mergeUniqueFindingStrings([]string{base.VerificationReason, incoming.VerificationReason})
+		base.VerificationStatus = "needs_review"
+		base.Status = "open"
+		base.VerificationReason = "重复发现的验证结论冲突（confirmed 与 rejected），需人工复核。" + strings.Join(reasons, " | ")
+		return
+	}
+	if findingVerdictRank(incoming.VerificationStatus) < findingVerdictRank(base.VerificationStatus) {
+		return
+	}
+	base.VerificationStatus = incoming.VerificationStatus
+	if strings.TrimSpace(incoming.Status) != "" {
+		base.Status = incoming.Status
+	}
+	if strings.TrimSpace(incoming.VerificationReason) != "" {
+		base.VerificationReason = incoming.VerificationReason
+	}
+	if strings.TrimSpace(incoming.VerificationMethod) != "" {
+		base.VerificationMethod = incoming.VerificationMethod
+	}
+}
+
 func mergeFindingInput(base, incoming FindingInput) FindingInput {
 	protectedToolFinding := isProtectedToolFindingInput(base)
 	category, title, description := base.Category, base.Title, base.Description
 	suggestion, scanner, toolRuleID, toolFindingType := base.Suggestion, base.Scanner, base.ToolRuleID, base.ToolFindingType
 	cwe, cve := base.CWE, base.CVE
-	if strings.TrimSpace(incoming.CandidateID) != "" {
+	// Keep the first finding's candidate ID so later duplicates cannot
+	// re-key a merged finding away from the candidate it was planned under.
+	if strings.TrimSpace(base.CandidateID) == "" && strings.TrimSpace(incoming.CandidateID) != "" {
 		base.CandidateID = strings.ToLower(strings.TrimSpace(incoming.CandidateID))
 	}
 	if strings.TrimSpace(incoming.FilePath) != "" {
@@ -385,18 +448,7 @@ func mergeFindingInput(base, incoming FindingInput) FindingInput {
 	if incoming.Confidence > 0 {
 		base.Confidence = incoming.Confidence
 	}
-	if strings.TrimSpace(incoming.Status) != "" {
-		base.Status = incoming.Status
-	}
-	if strings.TrimSpace(incoming.VerificationStatus) != "" {
-		base.VerificationStatus = incoming.VerificationStatus
-	}
-	if strings.TrimSpace(incoming.VerificationReason) != "" {
-		base.VerificationReason = incoming.VerificationReason
-	}
-	if strings.TrimSpace(incoming.VerificationMethod) != "" {
-		base.VerificationMethod = incoming.VerificationMethod
-	}
+	mergeFindingVerdict(&base, incoming)
 	if len(strings.TrimSpace(incoming.AIExplanation)) > len(strings.TrimSpace(base.AIExplanation)) {
 		base.AIExplanation = incoming.AIExplanation
 	}

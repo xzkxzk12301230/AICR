@@ -563,6 +563,29 @@ func (h *Handler) ListFindings(c *gin.Context) {
 	})
 }
 
+// findingScopeDepartmentID returns the department used to widen the
+// cross-scan findings list; only dept_admin gets department-wide visibility.
+func (h *Handler) findingScopeDepartmentID(role, userID string) string {
+	if role != models.RoleDeptAdmin {
+		return ""
+	}
+	return h.userDepartmentID(userID)
+}
+
+// scopeAllFindingsToUser limits findings to projects the user owns or is a
+// member of; dept_admin additionally sees its department's projects (same
+// condition as ListProjects). Only super_admin is unscoped.
+func scopeAllFindingsToUser(query *gorm.DB, role, userID, deptID string) *gorm.DB {
+	if role == models.RoleSuperAdmin {
+		return query
+	}
+	query = query.Joins("LEFT JOIN projects ON projects.id = findings.project_id")
+	if role == models.RoleDeptAdmin && deptID != "" {
+		return query.Where("projects.department_id = ? OR projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", deptID, userID, userID)
+	}
+	return query.Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
+}
+
 // ListAllFindings 获取所有发现（跨扫描任务）
 func (h *Handler) ListAllFindings(c *gin.Context) {
 	userID := middleware.GetUserID(c)
@@ -584,11 +607,8 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 
 	query := h.DB.Model(&models.Finding{}).Preload("ScanTask").Preload("ScanTask.Project")
 
-	// 权限过滤
-	if role == models.RoleMember || role == models.RoleAuditor {
-		query = query.Joins("LEFT JOIN projects ON projects.id = findings.project_id").
-			Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
-	}
+	// 权限过滤：除超级管理员外所有角色都必须限定范围（含 dept_admin 及未知角色）
+	query = scopeAllFindingsToUser(query, role, userID, h.findingScopeDepartmentID(role, userID))
 
 	if severity != "" {
 		query = query.Where("findings.severity = ?", severity)

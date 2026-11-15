@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
 )
 
@@ -193,6 +194,13 @@ func buildCICDScanConfig(req CICDTriggerScanRequest) (string, error) {
 	}
 	if req.HeadSHA != "" {
 		cfg["head_sha"] = req.HeadSHA
+	}
+	for _, key := range []string{"base_ref", "base", "base_sha", "head_ref", "head", "head_sha"} {
+		if value, ok := cfg[key].(string); ok {
+			if err := scan.ValidateGitRef(value); err != nil {
+				return "", err
+			}
+		}
 	}
 
 	raw, err := json.Marshal(cfg)
