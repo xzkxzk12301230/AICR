@@ -44,7 +44,7 @@ type ToolFinding struct {
 	// SecretProof records that this candidate passed the line-bound local proof
 	// at scan time. Checkpoints persist it because SecretRaw is never stored,
 	// so a restored result cannot re-run the proof and must reuse the verdict.
-	SecretProof   bool `json:"secret_proof,omitempty"`
+	SecretProof    bool `json:"secret_proof,omitempty"`
 	SecretVerified bool `json:"secret_verified,omitempty"`
 	// DataFlow is a tool-reported Source -> Sink path (Joern), rendered in the
 	// Source/Propagation/Sink format the verification stages expect.
@@ -65,7 +65,7 @@ type ToolScanResult struct {
 }
 
 type ToolRunEvent struct {
-	Tool   string
+	Tool string
 	// Target is the scan target the tool ran against; it pairs with Tool to
 	// identify the persisted result a resumed execution can reuse.
 	Target   string
