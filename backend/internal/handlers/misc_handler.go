@@ -19,6 +19,7 @@ import (
 	"github.com/aicr/platform/internal/services/scan"
 	"github.com/aicr/platform/pkg/crypto"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // ==================== License ====================
@@ -846,14 +847,30 @@ func (h *Handler) GetDashboardStats(c *gin.Context) {
 		TotalUsers    int64 `json:"total_users"`
 	}
 
-	h.DB.Model(&models.Project{}).Count(&stats.TotalProjects)
-	h.DB.Model(&models.ScanTask{}).Count(&stats.TotalScans)
-	applyFormalFindingScope(h.DB.Model(&models.Finding{}), "").Count(&stats.TotalFindings)
-	applyFormalFindingScope(h.DB.Model(&models.Finding{}), "").Where("severity = ?", "critical").Count(&stats.CriticalCount)
-	applyFormalFindingScope(h.DB.Model(&models.Finding{}), "").Where("severity = ?", "high").Count(&stats.HighCount)
-	applyFormalFindingScope(h.DB.Model(&models.Finding{}), "").Where("severity = ?", "medium").Count(&stats.MediumCount)
-	applyFormalFindingScope(h.DB.Model(&models.Finding{}), "").Where("severity = ?", "low").Count(&stats.LowCount)
-	h.DB.Model(&models.ScanTask{}).Where("status = ?", "running").Count(&stats.RunningScans)
+	// Counts only. super_admin/security_officer/auditor see global counts;
+	// other roles count over their visible projects (access_scope.go).
+	role := middleware.GetUserRole(c)
+	userID := middleware.GetUserID(c)
+	scoped := func(query *gorm.DB, column string) *gorm.DB {
+		if roleFindingStatsGlobal(role) {
+			return query
+		}
+		return h.scopeByProjectColumn(query, role, userID, column)
+	}
+	projects := func() *gorm.DB { return scoped(h.DB.Model(&models.Project{}), "projects.id") }
+	scans := func() *gorm.DB { return scoped(h.DB.Model(&models.ScanTask{}), "scan_tasks.project_id") }
+	findings := func() *gorm.DB {
+		return applyFormalFindingScope(scoped(h.DB.Model(&models.Finding{}), "findings.project_id"), "findings")
+	}
+
+	projects().Count(&stats.TotalProjects)
+	scans().Count(&stats.TotalScans)
+	findings().Count(&stats.TotalFindings)
+	findings().Where("findings.severity = ?", "critical").Count(&stats.CriticalCount)
+	findings().Where("findings.severity = ?", "high").Count(&stats.HighCount)
+	findings().Where("findings.severity = ?", "medium").Count(&stats.MediumCount)
+	findings().Where("findings.severity = ?", "low").Count(&stats.LowCount)
+	scans().Where("scan_tasks.status = ?", "running").Count(&stats.RunningScans)
 	h.DB.Model(&models.User{}).Count(&stats.TotalUsers)
 
 	// 最近7天扫描趋势
@@ -863,10 +880,10 @@ func (h *Handler) GetDashboardStats(c *gin.Context) {
 		Findings int    `json:"findings"`
 	}
 	var dailyStats []DailyStat
-	h.DB.Model(&models.ScanTask{}).
-		Select("DATE(created_at) as date, COUNT(*) as scans, COALESCE(SUM(findings), 0) as findings").
-		Where("created_at > ?", time.Now().AddDate(0, 0, -7)).
-		Group("DATE(created_at)").
+	scans().
+		Select("DATE(scan_tasks.created_at) as date, COUNT(*) as scans, COALESCE(SUM(scan_tasks.findings), 0) as findings").
+		Where("scan_tasks.created_at > ?", time.Now().AddDate(0, 0, -7)).
+		Group("DATE(scan_tasks.created_at)").
 		Order("date DESC").
 		Scan(&dailyStats)
 
@@ -880,6 +897,10 @@ func (h *Handler) GetDashboardStats(c *gin.Context) {
 
 // ListAuditLogs 获取审计日志列表
 func (h *Handler) ListAuditLogs(c *gin.Context) {
+	if !roleCanReadAuditLogs(middleware.GetUserRole(c)) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
 	page := getIntQuery(c, "page", 1)
 	pageSize := getIntQuery(c, "page_size", 50)
 	action := strings.TrimSpace(c.Query("action"))

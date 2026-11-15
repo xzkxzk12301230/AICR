@@ -27,6 +27,7 @@ const Settings = lazy(() => import('@/pages/Settings'))
 const Sandbox = lazy(() => import('@/pages/Sandbox'))
 const Maintenance = lazy(() => import('@/pages/Maintenance'))
 const Profile = lazy(() => import('@/pages/Profile'))
+const AuditLogs = lazy(() => import('@/pages/AuditLogs'))
 
 function AuthBootstrap({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false)
@@ -117,6 +118,7 @@ export default function App() {
             <Route path="sandbox" element={<Sandbox />} />
             <Route path="maintenance" element={<Maintenance />} />
             <Route path="profile" element={<Profile />} />
+            <Route path="audit-logs" element={<AuditLogs />} />
           </Route>
           <Route path="*" element={<Navigate to="/dashboard" replace />} />
         </Routes>

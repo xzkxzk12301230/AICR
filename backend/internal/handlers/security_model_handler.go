@@ -23,7 +23,7 @@ func (h *Handler) SubmitFalsePositiveFeedback(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if finding.ScanTask == nil || finding.ScanTask.Project == nil || !h.canWriteProject(c, finding.ScanTask.Project) {
+	if finding.ScanTask == nil || finding.ScanTask.Project == nil || !h.canAuditFindingProject(c, finding.ScanTask.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}

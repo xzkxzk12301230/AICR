@@ -9,6 +9,7 @@ import { projectAPI, scanAPI } from '@/lib/api'
 import { useTranslation } from 'react-i18next'
 import { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
+import { useAuthStore, canModifyProjects } from '@/store/auth'
 
 const inactiveFindingStatuses = new Set(['false_positive', 'ignored', 'fixed'])
 
@@ -61,6 +62,8 @@ function countBy(items: any[], getter: (item: any) => string) {
 
 export default function ProjectDetail() {
   const { t } = useTranslation()
+  // 安全运营只读项目：隐藏上传、扫描、规则、仓库、成员、计划和评估等写操作入口
+  const writer = canModifyProjects(useAuthStore((s) => s.user?.role))
   const { id = '' } = useParams()
   const navigate = useNavigate()
   const [project, setProject] = useState<any>(null)
@@ -348,13 +351,17 @@ export default function ProjectDetail() {
           <Space>
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/projects')}>{t('common.back', '返回')}</Button>
             <Button icon={<ReloadOutlined />} onClick={load}>{t('common.refresh', '刷新')}</Button>
-            <Upload beforeUpload={uploadZip} showUploadList={false} accept=".zip,.gz,.tgz">
-              <Button icon={<UploadOutlined />}>{t('projectDetail.uploadZip', '上传 ZIP')}</Button>
-            </Upload>
-            <Upload beforeUpload={uploadZipAndScan} showUploadList={false} accept=".zip,.gz,.tgz">
-              <Button icon={<PlayCircleOutlined />}>{t('projectDetail.uploadAndScan', '上传并扫描')}</Button>
-            </Upload>
-            <Button icon={<PlayCircleOutlined />} onClick={scanStoredZip}>{t('projectDetail.scanStored', '扫描已保存源码')}</Button>
+            {writer && (
+              <>
+                <Upload beforeUpload={uploadZip} showUploadList={false} accept=".zip,.gz,.tgz">
+                  <Button icon={<UploadOutlined />}>{t('projectDetail.uploadZip', '上传 ZIP')}</Button>
+                </Upload>
+                <Upload beforeUpload={uploadZipAndScan} showUploadList={false} accept=".zip,.gz,.tgz">
+                  <Button icon={<PlayCircleOutlined />}>{t('projectDetail.uploadAndScan', '上传并扫描')}</Button>
+                </Upload>
+                <Button icon={<PlayCircleOutlined />} onClick={scanStoredZip}>{t('projectDetail.scanStored', '扫描已保存源码')}</Button>
+              </>
+            )}
           </Space>
         }
       />
@@ -531,7 +538,7 @@ export default function ProjectDetail() {
             children: (
               <Card
                 className="page-card"
-                extra={<Button type="primary" icon={<SaveOutlined />} onClick={saveRules}>{t('projectDetail.saveRules', '保存规则')}</Button>}
+                extra={writer ? <Button type="primary" icon={<SaveOutlined />} onClick={saveRules}>{t('projectDetail.saveRules', '保存规则')}</Button> : undefined}
               >
                 <Table
                   rowKey="id"
@@ -562,7 +569,7 @@ export default function ProjectDetail() {
             key: 'repos',
             label: t('projectDetail.repository', '仓库'),
             children: (
-              <Card className="page-card" extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setRepoModalOpen(true)}>{t('projectDetail.addRepo', '添加仓库')}</Button>}>
+              <Card className="page-card" extra={writer ? <Button type="primary" icon={<PlusOutlined />} onClick={() => setRepoModalOpen(true)}>{t('projectDetail.addRepo', '添加仓库')}</Button> : undefined}>
                 <Table rowKey="id" dataSource={repos} columns={[
                   { title: t('common.name', '名称'), dataIndex: 'name', key: 'name' },
                   { title: t('common.type', '类型'), dataIndex: 'repo_type', key: 'repo_type', width: 100 },
@@ -598,11 +605,11 @@ export default function ProjectDetail() {
                           label: `${scan.scan_type || 'scan'} · ${scan.created_at ? new Date(scan.created_at).toLocaleString('zh-CN') : scan.id.slice(0, 8)}`,
                         }))}
                     />
-                    <Button icon={<ExperimentOutlined />} onClick={evaluateBenchmark}>{t('projectDetail.runEval', '运行评估')}</Button>
+                    {writer && <Button icon={<ExperimentOutlined />} onClick={evaluateBenchmark}>{t('projectDetail.runEval', '运行评估')}</Button>}
                     <Button icon={<DownloadOutlined />} disabled={!selectedQualityRunId} onClick={() => downloadBenchmark('html')}>HTML</Button>
                     <Button icon={<DownloadOutlined />} disabled={!selectedQualityRunId} onClick={() => downloadBenchmark('pdf')}>PDF</Button>
-                    <Button icon={<UploadOutlined />} onClick={() => setBenchmarkImportOpen(true)}>导入标注集</Button>
-                    <Button type="primary" icon={<PlusOutlined />} onClick={() => setBenchmarkModalOpen(true)}>{t('projectDetail.addBenchmark', '添加样本')}</Button>
+                    {writer && <Button icon={<UploadOutlined />} onClick={() => setBenchmarkImportOpen(true)}>导入标注集</Button>}
+                    {writer && <Button type="primary" icon={<PlusOutlined />} onClick={() => setBenchmarkModalOpen(true)}>{t('projectDetail.addBenchmark', '添加样本')}</Button>}
                   </Space>
                 }
               >
@@ -648,13 +655,13 @@ export default function ProjectDetail() {
             key: 'collaboration',
             label: 'Members & Automation',
             children: <Space direction="vertical" size="large" style={{ width: '100%' }}>
-              <Card className="page-card" title="Project members" extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setMemberModalOpen(true)}>Add member</Button>}>
+              <Card className="page-card" title="Project members" extra={writer ? <Button type="primary" icon={<PlusOutlined />} onClick={() => setMemberModalOpen(true)}>Add member</Button> : undefined}>
                 <Table rowKey="id" dataSource={projectMembers} columns={[{title:'User',render:(_:any,r:any)=>r.user?.email||r.user_id},{title:'Role',dataIndex:'role'},{title:'Action',render:(_:any,r:any)=><Popconfirm title="Remove member?" onConfirm={()=>deleteProjectMember(r.id)}><Button danger size="small" icon={<DeleteOutlined />}/></Popconfirm>}]} />
               </Card>
-              <Card className="page-card" title="Scheduled scans" extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setScheduleModalOpen(true)}>New schedule</Button>}>
+              <Card className="page-card" title="Scheduled scans" extra={writer ? <Button type="primary" icon={<PlusOutlined />} onClick={() => setScheduleModalOpen(true)}>New schedule</Button> : undefined}>
                 <Table rowKey="id" dataSource={schedules} columns={[{title:'Name',dataIndex:'name'},{title:'Cron',dataIndex:'cron'},{title:'Type',dataIndex:'scan_type'},{title:'Next run',dataIndex:'next_run_at',render:(v:string)=>formatDateTime(v)},{title:'Action',render:(_:any,r:any)=><Popconfirm title="Delete schedule?" onConfirm={()=>deleteSchedule(r.id)}><Button danger size="small" icon={<DeleteOutlined />}/></Popconfirm>}]} />
               </Card>
-              <Card className="page-card" title="PR / Push webhooks" extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setWebhookModalOpen(true)}>New webhook</Button>}>
+              <Card className="page-card" title="PR / Push webhooks" extra={writer ? <Button type="primary" icon={<PlusOutlined />} onClick={() => setWebhookModalOpen(true)}>New webhook</Button> : undefined}>
                 <Table rowKey="id" dataSource={webhooks} columns={[{title:'Provider',dataIndex:'provider'},{title:'Scan type',dataIndex:'scan_type'},{title:'Last trigger',dataIndex:'last_triggered_at',render:(v:string)=>formatDateTime(v)},{title:'Action',render:(_:any,r:any)=><Popconfirm title="Delete webhook?" onConfirm={()=>deleteWebhook(r.id)}><Button danger size="small" icon={<DeleteOutlined />}/></Popconfirm>}]} />
               </Card>
             </Space>,

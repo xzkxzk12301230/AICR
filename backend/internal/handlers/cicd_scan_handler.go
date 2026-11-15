@@ -38,7 +38,7 @@ func (h *Handler) CICDTriggerScan(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "project_not_found"})
 		return
 	}
-	if !h.principalCanAccessProject(principal, &project) {
+	if !h.principalCanAccessProject(principal, &project) || !roleCanModifyProjects(principal.User.Role) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}

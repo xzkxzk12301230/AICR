@@ -18,7 +18,9 @@ func (h *Handler) canWriteProject(c *gin.Context, project *models.Project) bool 
 	if role == models.RoleSuperAdmin {
 		return true
 	}
-	if role == models.RoleAuditor || strings.TrimSpace(userID) == "" {
+	// Only project writer roles (access_scope.go) may modify a project;
+	// security_officer and auditor never do, even as a project member.
+	if !roleCanModifyProjects(role) || strings.TrimSpace(userID) == "" {
 		return false
 	}
 	if project.OwnerID == userID {

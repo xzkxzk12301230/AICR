@@ -33,7 +33,7 @@ import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
 import { agentTaskAPI, consumeSSEStream, projectAPI, refreshAccessTokenSingleFlight } from '@/lib/api'
 import { scanOverallProgress, scanProgressStatus } from '@/lib/scanProgress'
 import { scanHealthReport } from '@/lib/scanHealth'
-import { useAuthStore } from '@/store/auth'
+import { useAuthStore, canModifyProjects } from '@/store/auth'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
 
 const statusColor: Record<string, string> = {
@@ -144,6 +144,8 @@ async function consumeAgentStream(id: string, onEvent: (event: any) => void, sig
 }
 
 export default function AgentTasks() {
+  // 安全运营只读：隐藏新建、暂停、继续、取消扫描
+  const writer = canModifyProjects(useAuthStore((s) => s.user?.role))
   const { t, i18n } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const linkedTaskID = searchParams.get('task_id') || ''
@@ -413,7 +415,7 @@ export default function AgentTasks() {
         extra={
           <Space>
             <Button icon={<DownloadOutlined />} disabled={!selectedRowKeys.length} onClick={() => downloadMultiRepoReport('html')}>{t('agentTasks.multiRepoReport', '多仓报告')}</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>{t('agentTasks.newTask', '新建 Agent 任务')}</Button>
+            {writer && <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>{t('agentTasks.newTask', '新建 Agent 任务')}</Button>}
           </Space>
         }
       />
@@ -486,13 +488,13 @@ export default function AgentTasks() {
                   <Button size="small" icon={<EyeOutlined />} onClick={() => viewDetail(r.id)}>{t('common.details', '详情')}</Button>
                   <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(r.id, 'html')}>HTML</Button>
                   <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(r.id, 'pdf')}>PDF</Button>
-                  {['pending', 'running'].includes(r.status) && (
+                  {writer && ['pending', 'running'].includes(r.status) && (
                     <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(r.id)} />
                   )}
-                  {r.status === 'paused' && (
+                  {writer && r.status === 'paused' && (
                     <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(r.id)} />
                   )}
-                  {['pending', 'running', 'paused'].includes(r.status) && (
+                  {writer && ['pending', 'running', 'paused'].includes(r.status) && (
                     <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(r.id)} />
                   )}
                 </Space>
@@ -560,13 +562,13 @@ export default function AgentTasks() {
                   <Space size={6} wrap>
                     <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(detail.id, 'html')}>HTML</Button>
                     <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(detail.id, 'pdf')}>PDF</Button>
-                    {['pending', 'running'].includes(detail.status) && (
+                    {writer && ['pending', 'running'].includes(detail.status) && (
                       <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(detail.id)}>{t('agentTasks.pause', '暂停')}</Button>
                     )}
-                    {detail.status === 'paused' && (
+                    {writer && detail.status === 'paused' && (
                       <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(detail.id)}>{t('agentTasks.resume', '继续')}</Button>
                     )}
-                    {['pending', 'running', 'paused'].includes(detail.status) && (
+                    {writer && ['pending', 'running', 'paused'].includes(detail.status) && (
                       <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(detail.id)}>{t('common.cancel', '取消')}</Button>
                     )}
                   </Space>

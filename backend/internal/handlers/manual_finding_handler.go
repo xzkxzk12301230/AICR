@@ -101,13 +101,23 @@ func (h *Handler) UpdateFinding(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
 		return
 	}
-	if finding.ScanTask == nil || finding.ScanTask.Project == nil || !h.canWriteProject(c, finding.ScanTask.Project) {
+	if finding.ScanTask == nil || finding.ScanTask.Project == nil || !h.canAuditFindingProject(c, finding.ScanTask.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
 		return
 	}
 	var payload map[string]interface{}
 	if c.ShouldBindJSON(&payload) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+		return
+	}
+	// security_officer audits the verdict only; editing the finding's content
+	// stays with project writers.
+	payloadKeys := make([]string, 0, len(payload))
+	for key := range payload {
+		payloadKeys = append(payloadKeys, key)
+	}
+	if denied := restrictedAuditFields(middleware.GetUserRole(c), payloadKeys); len(denied) > 0 {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "安全运营只能修改漏洞状态、置信度和复核意见", "fields": denied})
 		return
 	}
 	allowed := map[string]bool{"file_path": true, "line_number": true, "end_line": true, "severity": true, "dimension": true, "category": true, "title": true, "description": true, "data_flow": true, "code_snippet": true, "function_code": true, "suggestion": true, "fix_code": true, "poc": true, "cwe": true, "cve": true, "status": true, "confidence": true}

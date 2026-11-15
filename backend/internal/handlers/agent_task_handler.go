@@ -76,16 +76,11 @@ func (h *Handler) ListAgentTasks(c *gin.Context) {
 	status := c.Query("status")
 
 	query := h.DB.Model(&models.ScanTask{}).Preload("Project").Preload("User").Where("scan_type = ?", "agent")
-	if role != models.RoleSuperAdmin {
-		query = query.Joins("LEFT JOIN projects ON projects.id = scan_tasks.project_id")
-		var user models.User
-		h.DB.Select("department_id").First(&user, "id = ?", userID)
-		if user.DepartmentID != nil {
-			query = query.Where("scan_tasks.user_id = ? OR projects.owner_id = ? OR projects.department_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID, *user.DepartmentID, userID)
-		} else {
-			query = query.Where("scan_tasks.user_id = ? OR projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID, userID)
-		}
+	if !roleCanReadProjectData(role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
 	}
+	query = h.scopeByProjectColumn(query, role, userID, "scan_tasks.project_id")
 	if strings.TrimSpace(status) != "" {
 		if status == "completed" {
 			query = query.Where("scan_tasks.status IN ?", []string{"completed", "completed_with_warnings"})
@@ -390,7 +385,7 @@ func (h *Handler) GetAgentTaskCheckpoint(c *gin.Context) {
 }
 
 func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
-	task, ok := h.loadAgentTaskForWrite(c)
+	task, ok := h.loadAgentTaskForFindingAudit(c)
 	if !ok {
 		return
 	}
@@ -402,6 +397,10 @@ func (h *Handler) UpdateAgentTaskFinding(c *gin.Context) {
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
+		return
+	}
+	if req.Suggestion != "" && middleware.GetUserRole(c) == models.RoleSecurityOfficer {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "安全运营只能修改漏洞状态、置信度和复核意见"})
 		return
 	}
 	if req.Status != "" && !isAllowedFindingStatus(req.Status) {
@@ -691,6 +690,20 @@ func (h *Handler) loadAgentTaskForAccess(c *gin.Context) (*models.ScanTask, bool
 	}
 	if !h.canAccessProject(c, task.Project) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return nil, false
+	}
+	return task, true
+}
+
+// loadAgentTaskForFindingAudit loads the task for a finding audit action
+// (status/confidence/review comment), which security_officer may perform.
+func (h *Handler) loadAgentTaskForFindingAudit(c *gin.Context) (*models.ScanTask, bool) {
+	task, ok := h.loadAgentTask(c)
+	if !ok {
+		return nil, false
+	}
+	if !h.canAuditFindingProject(c, task.Project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "project_write_forbidden"})
 		return nil, false
 	}
 	return task, true

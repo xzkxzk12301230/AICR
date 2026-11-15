@@ -68,8 +68,8 @@ func (h *Handler) CreateMember(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员未绑定部门"})
 			return
 		}
-		if req.Role != models.RoleMember && req.Role != models.RoleAuditor {
-			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员只能创建普通成员或审计员"})
+		if !roleGrantableBy(currentRole, req.Role) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员只能创建普通成员；安全运营、审计员仅超级管理员可授予"})
 			return
 		}
 		if req.DepartmentID != nil && *req.DepartmentID != *admin.DepartmentID {
@@ -204,8 +204,8 @@ func (h *Handler) UpdateMemberRole(c *gin.Context) {
 	}
 
 	currentRole := middleware.GetUserRole(c)
-	if currentRole == models.RoleDeptAdmin && req.Role != models.RoleMember && req.Role != models.RoleAuditor {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员只能设置普通成员或审计员角色"})
+	if !roleGrantableBy(currentRole, req.Role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员只能设置普通成员角色；安全运营、审计员仅超级管理员可授予"})
 		return
 	}
 
@@ -381,7 +381,10 @@ func (h *Handler) canManageMember(c *gin.Context, target *models.User) bool {
 	if *admin.DepartmentID != *target.DepartmentID {
 		return false
 	}
-	return target.Role == models.RoleMember || target.Role == models.RoleAuditor
+	// dept_admin manages only plain members of its department; roles that
+	// only super_admin can grant (security_officer, auditor) are managed by
+	// super_admin.
+	return target.Role == models.RoleMember
 }
 
 func (h *Handler) currentMemberAdmin(c *gin.Context, userID string) (*models.User, bool) {

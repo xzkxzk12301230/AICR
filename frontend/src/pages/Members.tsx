@@ -231,6 +231,7 @@ export default function Members() {
                             dept_admin: 'orange',
                             member: 'blue',
                             auditor: 'purple',
+                            security_officer: 'cyan',
                           }
                           return <Tag color={colors[v]}>{ROLE_LABELS[v] || v}</Tag>
                         },
@@ -351,9 +352,11 @@ export default function Members() {
             <Select
               options={[
                 { value: 'super_admin', label: t('members.roleSuperAdmin', '超级管理员'), disabled: !isSuperAdmin },
-                { value: 'dept_admin', label: t('members.roleDeptAdmin', '部门管理员') },
+                { value: 'dept_admin', label: t('members.roleDeptAdmin', '部门管理员'), disabled: !isSuperAdmin },
                 { value: 'member', label: t('members.roleMember', '普通成员') },
-                { value: 'auditor', label: t('members.roleAuditor', '审计员') },
+                // 安全运营、审计员只能由超级管理员授予
+                { value: 'security_officer', label: t('members.roleSecurityOfficer', '安全运营'), disabled: !isSuperAdmin },
+                { value: 'auditor', label: t('members.roleAuditor', '审计员'), disabled: !isSuperAdmin },
               ]}
             />
           </Form.Item>

@@ -16,6 +16,8 @@ import { SeverityPill, TableToolbar } from '@/components/Pills'
 import FindingDetailModal, { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
 import { CONFIDENCE_TIER_FILTERS, REVIEW_TAG_LABELS, confidenceTierMeta, findingTags } from '@/lib/confidenceTier'
 import FalsePositiveFeedbackModal from '@/components/FalsePositiveFeedbackModal'
+import FindingStatsView from '@/pages/findings/FindingStatsView'
+import { useAuthStore, canModifyProjects, canViewFindingDetail } from '@/store/auth'
 
 const SEVERITY_MAP: any = {
   critical: { color: 'red', text: i18n.t('findings.sev.critical', '严重'), bg: '#fff1f0', border: '#ff4d4f', softBorder: '#ffccc7' },
@@ -160,6 +162,13 @@ function downloadBlob(blob: Blob, filename: string) {
 }
 
 export default function Findings() {
+  const role = useAuthStore((s) => s.user?.role)
+  // 审计员只能看漏洞统计，不能看漏洞列表/详情/代码片段
+  if (role && !canViewFindingDetail(role)) return <FindingStatsView />
+  return <FindingsWorkbench canEditFinding={canModifyProjects(role)} />
+}
+
+function FindingsWorkbench({ canEditFinding }: { canEditFinding: boolean }) {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const scanTaskId = searchParams.get('scan_task_id') || ''
@@ -404,7 +413,7 @@ export default function Findings() {
             <Button icon={<DownloadOutlined />} disabled={!scanTaskId} onClick={handleDownloadSARIF}>
               SARIF
             </Button>
-            <Button type="primary" disabled={!scanTaskId} onClick={() => openManualFinding()}>New manual finding</Button>
+            {canEditFinding && <Button type="primary" disabled={!scanTaskId} onClick={() => openManualFinding()}>New manual finding</Button>}
           </Space>
         )}
       />
@@ -713,6 +722,7 @@ export default function Findings() {
         onSuppress={handleCreateSuppression}
         onStatusChange={handleUpdateStatus}
         onCreateFixProposal={downloadFixProposal}
+        canEditFinding={canEditFinding}
       />
     </div>
   )

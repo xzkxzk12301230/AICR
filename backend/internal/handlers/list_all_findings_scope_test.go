@@ -20,24 +20,29 @@ func dryRunFindingScopeSQL(t *testing.T, role, deptID string) string {
 	return stmt.SQL.String()
 }
 
-func TestListAllFindingsScopesEveryNonSuperAdminRole(t *testing.T) {
-	for _, role := range []string{models.RoleDeptAdmin, models.RoleMember, models.RoleAuditor, "", "unknown_role"} {
+func TestListAllFindingsScopesEveryNonGlobalRole(t *testing.T) {
+	for _, role := range []string{models.RoleDeptAdmin, models.RoleMember, "", "unknown_role"} {
 		sql := dryRunFindingScopeSQL(t, role, "")
-		if !strings.Contains(sql, "projects.owner_id") || !strings.Contains(sql, "project_members") {
+		if !strings.Contains(sql, "sp.owner_id") || !strings.Contains(sql, "project_members") {
 			t.Fatalf("role %q received unscoped findings query: %s", role, sql)
 		}
 	}
-	if sql := dryRunFindingScopeSQL(t, models.RoleSuperAdmin, "dept-1"); strings.Contains(sql, "projects.owner_id") {
-		t.Fatalf("super_admin should stay unscoped: %s", sql)
+	for _, role := range []string{models.RoleSuperAdmin, models.RoleSecurityOfficer} {
+		if sql := dryRunFindingScopeSQL(t, role, "dept-1"); strings.Contains(sql, "sp.owner_id") || strings.Contains(sql, "1 = 0") {
+			t.Fatalf("%s should stay unscoped: %s", role, sql)
+		}
+	}
+	if sql := dryRunFindingScopeSQL(t, models.RoleAuditor, "dept-1"); !strings.Contains(sql, "1 = 0") {
+		t.Fatalf("auditor must not list findings: %s", sql)
 	}
 }
 
 func TestListAllFindingsDeptAdminSeesOwnDepartmentOnly(t *testing.T) {
 	sql := dryRunFindingScopeSQL(t, models.RoleDeptAdmin, "dept-1")
-	if !strings.Contains(sql, "projects.department_id") {
+	if !strings.Contains(sql, "sp.department_id") {
 		t.Fatalf("dept_admin should be scoped to its department: %s", sql)
 	}
-	if sql := dryRunFindingScopeSQL(t, models.RoleMember, "dept-1"); strings.Contains(sql, "projects.department_id") {
+	if sql := dryRunFindingScopeSQL(t, models.RoleMember, "dept-1"); strings.Contains(sql, "department_id") {
 		t.Fatalf("member scope must not be widened to department: %s", sql)
 	}
 }

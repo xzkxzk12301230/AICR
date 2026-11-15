@@ -86,14 +86,13 @@ func (h *Handler) ListProjects(c *gin.Context) {
 		query = query.Unscoped()
 	}
 
-	// 非超级管理员只能看到自己部门、自己创建或作为项目成员加入的项目
-	if role != models.RoleSuperAdmin {
-		if deptID := h.userDepartmentID(userID); deptID != "" {
-			query = query.Where("department_id = ? OR owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", deptID, userID, userID)
-		} else {
-			query = query.Where("owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
-		}
+	// 项目可见范围统一由 access_scope.go 决定：
+	// super_admin/security_officer 全部；dept_admin 本部门+自己创建/参与；member 仅自己创建/参与；auditor 无
+	if !roleCanReadProjectData(role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
 	}
+	query = h.scopeByProjectColumn(query, role, userID, "projects.id")
 
 	if search != "" {
 		query = query.Where("name ILIKE ? OR description ILIKE ?", "%"+search+"%", "%"+search+"%")
@@ -254,16 +253,12 @@ func (h *Handler) ListDeletedProjects(c *gin.Context) {
 	userID := middleware.GetUserID(c)
 	role := middleware.GetUserRole(c)
 	var projects []models.Project
-	query := h.DB.Unscoped().Where("deleted_at IS NOT NULL")
-	if role == models.RoleDeptAdmin {
-		if deptID := h.userDepartmentID(userID); deptID != "" {
-			query = query.Where("department_id = ? OR owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", deptID, userID, userID)
-		} else {
-			query = query.Where("owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
-		}
-	} else if role != models.RoleSuperAdmin {
-		query = query.Where("owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
+	if !roleCanReadProjectData(role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
 	}
+	query := h.DB.Unscoped().Model(&models.Project{}).Where("projects.deleted_at IS NOT NULL")
+	query = h.scopeByProjectColumn(query, role, userID, "projects.id")
 	query.Order("deleted_at DESC").Find(&projects)
 	c.JSON(http.StatusOK, gin.H{"items": projects, "total": len(projects)})
 }

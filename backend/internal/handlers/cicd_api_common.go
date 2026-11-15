@@ -169,19 +169,15 @@ func (h *Handler) scopeToPrincipalProjects(query *gorm.DB, principal *cicdPrinci
 	if len(principal.ProjectIDs) > 0 {
 		query = query.Where(column+" IN ?", principal.ProjectIDs)
 	}
-	if principal.User.Role == models.RoleSuperAdmin {
+	deptID := ""
+	if principal.User.Role == models.RoleDeptAdmin && principal.User.DepartmentID != nil {
+		deptID = strings.TrimSpace(*principal.User.DepartmentID)
+	}
+	sub, unrestricted := projectScopeSubquery(h.DB, principal.User.Role, principal.User.ID, deptID, !includeDeleted)
+	if unrestricted {
 		return query
 	}
-	projects := h.DB.Model(&models.Project{})
-	if includeDeleted {
-		projects = projects.Unscoped()
-	}
-	members := h.DB.Model(&models.ProjectMember{}).Select("project_id").Where("user_id = ?", principal.User.ID)
-	condition := h.DB.Where("owner_id = ?", principal.User.ID).Or("id IN (?)", members)
-	if principal.User.DepartmentID != nil && strings.TrimSpace(*principal.User.DepartmentID) != "" {
-		condition = condition.Or("department_id = ?", *principal.User.DepartmentID)
-	}
-	return query.Where(column+" IN (?)", projects.Select("id").Where(condition))
+	return query.Where(column+" IN (?)", sub)
 }
 
 // respondAPIError writes the integration error envelope

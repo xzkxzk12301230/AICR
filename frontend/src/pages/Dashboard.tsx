@@ -17,7 +17,7 @@ import { PieChart, Pie, Cell, ResponsiveContainer, XAxis, YAxis, Tooltip, Cartes
 import { systemAPI, scanAPI } from '@/lib/api'
 import { StatusPill } from '@/components/Pills'
 import { formatMTokens, tokensToMillions } from '@/components/LLMUsageSummary'
-import { useAuthStore } from '@/store/auth'
+import { useAuthStore, canViewFindingDetail } from '@/store/auth'
 import { scanOverallProgress, scanProgressStatus } from '@/lib/scanProgress'
 
 const SEVERITY_COLORS = {
@@ -113,9 +113,10 @@ export default function Dashboard() {
 
   const loadData = async () => {
     try {
+      // 审计员不能看扫描列表，只取统计
       const [dashRes, scanRes]: any = await Promise.all([
         systemAPI.getDashboard(),
-        scanAPI.list({ page: 1, page_size: 5 }),
+        canViewFindingDetail(useAuthStore.getState().user?.role) ? scanAPI.list({ page: 1, page_size: 5 }) : Promise.resolve({ items: [] }),
       ])
       setStats(dashRes)
       setRecentScans(scanRes?.items || [])
