@@ -108,11 +108,12 @@ func roleFindingStatsGlobal(role string) bool {
 	return role == models.RoleSuperAdmin || role == models.RoleSecurityOfficer || role == models.RoleAuditor
 }
 
-// roleGrantableBy reports whether actorRole may assign targetRole to a user
-// (create an account with it or change a user's role to it). Only
-// super_admin grants dept_admin, security_officer and auditor; dept_admin may
-// only grant member. auditor stays super_admin-only because it reads the
-// global operation log.
+// roleGrantableBy reports whether actorRole may change an existing user's
+// role to targetRole. Only super_admin grants dept_admin, security_officer
+// and auditor through a role change; dept_admin may only set member, and
+// roleChangeableBy further limits which current roles it may change.
+// auditor is never granted to an existing account by dept_admin because it
+// reads the global operation log.
 func roleGrantableBy(actorRole, targetRole string) bool {
 	if !models.IsValidRole(targetRole) {
 		return false
@@ -126,18 +127,62 @@ func roleGrantableBy(actorRole, targetRole string) bool {
 	return false
 }
 
+// roleCreatableBy reports whether actorRole may create a new account with
+// targetRole. dept_admin may create member and auditor accounts; the new
+// account is always placed in the dept_admin's own department by the caller
+// (CreateMember). Everything else follows roleGrantableBy.
+func roleCreatableBy(actorRole, targetRole string) bool {
+	if actorRole == models.RoleDeptAdmin && targetRole == models.RoleAuditor {
+		return true
+	}
+	return roleGrantableBy(actorRole, targetRole)
+}
+
+// roleChangeableBy reports whether actorRole may change an account whose
+// current role is currentRole to targetRole. super_admin may change any role.
+// dept_admin may only set member on a member account (a no-op kept for
+// form round-trips): it may not promote a member to auditor or any other
+// role, and it may not change an auditor (not even back to member).
+func roleChangeableBy(actorRole, currentRole, targetRole string) bool {
+	if !roleGrantableBy(actorRole, targetRole) {
+		return false
+	}
+	switch actorRole {
+	case models.RoleSuperAdmin:
+		return true
+	case models.RoleDeptAdmin:
+		return currentRole == models.RoleMember
+	}
+	return false
+}
+
 // roleManageableBy reports whether actorRole may manage (view, edit, reset
-// password, enable/disable, change role within roleGrantableBy, delete) an
-// existing account whose current role is targetRole. The department check
-// for dept_admin is done by the caller (canManageMember). dept_admin manages
-// member and auditor accounts of its own department; security_officer,
-// dept_admin and super_admin accounts are managed by super_admin only.
+// password, enable/disable) an existing account whose current role is
+// targetRole. Role changes are further limited by roleChangeableBy and
+// deletion by roleDeletableBy. The department check for dept_admin is done
+// by the caller (canManageMember). dept_admin manages member and auditor
+// accounts of its own department; security_officer, dept_admin and
+// super_admin accounts are managed by super_admin only.
 func roleManageableBy(actorRole, targetRole string) bool {
 	switch actorRole {
 	case models.RoleSuperAdmin:
 		return true
 	case models.RoleDeptAdmin:
 		return targetRole == models.RoleMember || targetRole == models.RoleAuditor
+	}
+	return false
+}
+
+// roleDeletableBy reports whether actorRole may delete an account whose
+// current role is targetRole (on top of roleManageableBy and the department
+// check). dept_admin may delete member accounts only; an auditor it can only
+// disable and enable.
+func roleDeletableBy(actorRole, targetRole string) bool {
+	switch actorRole {
+	case models.RoleSuperAdmin:
+		return true
+	case models.RoleDeptAdmin:
+		return targetRole == models.RoleMember
 	}
 	return false
 }

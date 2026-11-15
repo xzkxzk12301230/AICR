@@ -828,6 +828,14 @@
     }
   },
   "members": {
+    "enable": "Enable",
+    "disable": "Disable",
+    "enableTitle": "Enable account",
+    "disableTitle": "Disable account",
+    "enableConfirm": "Enable the account of {{name}}? The user will be able to sign in.",
+    "disableConfirm": "Disable the account of {{name}}? The user can no longer sign in and existing sessions stop working immediately.",
+    "enableSuccess": "Enabled",
+    "disableSuccess": "Disabled",
     "deleteSuccess": "Deleted successfully",
     "resetPassword": "Reset Password",
     "generateTempPassword": "Generate a temporary password for {{name}}?",

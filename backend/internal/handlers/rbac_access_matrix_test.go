@@ -90,6 +90,41 @@ func TestRBACRoleManageRules(t *testing.T) {
 	}
 }
 
+// dept_admin creates auditors (in its own department, enforced by
+// CreateMember) but never changes an auditor's role, never turns a member
+// into an auditor and never deletes an auditor; super_admin is unaffected.
+func TestRBACRoleCreateChangeDeleteRules(t *testing.T) {
+	for _, target := range allRoles {
+		if !roleCreatableBy(models.RoleSuperAdmin, target) || !roleDeletableBy(models.RoleSuperAdmin, target) {
+			t.Errorf("super_admin must create and delete %s", target)
+		}
+		wantCreate := target == models.RoleMember || target == models.RoleAuditor
+		if got := roleCreatableBy(models.RoleDeptAdmin, target); got != wantCreate {
+			t.Errorf("dept_admin create %s = %v, want %v", target, got, wantCreate)
+		}
+		if got := roleDeletableBy(models.RoleDeptAdmin, target); got != (target == models.RoleMember) {
+			t.Errorf("dept_admin delete %s = %v", target, got)
+		}
+		for _, current := range allRoles {
+			if !roleChangeableBy(models.RoleSuperAdmin, current, target) {
+				t.Errorf("super_admin must change %s to %s", current, target)
+			}
+			want := current == models.RoleMember && target == models.RoleMember
+			if got := roleChangeableBy(models.RoleDeptAdmin, current, target); got != want {
+				t.Errorf("dept_admin change %s to %s = %v, want %v", current, target, got, want)
+			}
+		}
+		for _, actor := range []string{models.RoleMember, models.RoleSecurityOfficer, models.RoleAuditor} {
+			if roleCreatableBy(actor, target) || roleDeletableBy(actor, target) || roleChangeableBy(actor, models.RoleMember, target) {
+				t.Errorf("%s must not create, delete or change to %s", actor, target)
+			}
+		}
+	}
+	if roleCreatableBy(models.RoleSuperAdmin, "root") || roleChangeableBy(models.RoleSuperAdmin, models.RoleMember, "root") {
+		t.Error("unknown roles must never be creatable or assignable")
+	}
+}
+
 func TestRBACProjectNameListRole(t *testing.T) {
 	for _, role := range append(allRoles, "unknown", "") {
 		if got := roleListsProjectNamesOnly(role); got != (role == models.RoleAuditor) {
@@ -661,8 +696,8 @@ func TestRBACRoleGrantPG(t *testing.T) {
 	if code := create("deptadminA", models.RoleSecurityOfficer, "so1"); code != 403 {
 		t.Errorf("dept_admin granted security_officer: %d", code)
 	}
-	if code := create("deptadminA", models.RoleAuditor, "au1"); code != 403 {
-		t.Errorf("dept_admin granted auditor: %d", code)
+	if code := create("deptadminA", models.RoleAuditor, "au1"); code != 201 {
+		t.Errorf("dept_admin must create an auditor in its department: %d", code)
 	}
 	if code := create("deptadminA", models.RoleMember, "mb1"); code != 201 {
 		t.Errorf("dept_admin must create member: %d", code)
@@ -692,12 +727,15 @@ func TestRBACRoleGrantPG(t *testing.T) {
 }
 
 // dept_admin manages the auditor accounts of its own department with the
-// existing member operations, but cannot grant auditor or turn an auditor
-// into another privileged role; super_admin manages every auditor.
+// existing member operations and may create new auditors there, but cannot
+// turn a member into an auditor, change an auditor's role (not even back to
+// member) or delete an auditor; super_admin manages every auditor.
 func TestRBACDeptAdminManagesAuditorsPG(t *testing.T) {
 	f := newRBACFixture(t)
 	own := f.users["auditorA"].ID  // department A
 	other := f.users["auditor"].ID // department B
+	deptA := *f.users["deptadminA"].DepartmentID
+	deptB := *f.users["deptadminB"].DepartmentID
 	ops := func(id string) []struct{ name, method, path, body string } {
 		return []struct{ name, method, path, body string }{
 			{"get", http.MethodGet, "/api/v1/members/" + id, ""},
@@ -735,28 +773,88 @@ func TestRBACDeptAdminManagesAuditorsPG(t *testing.T) {
 	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+other+"/role", `{"role":"member"}`); code != 403 {
 		t.Errorf("dept_admin changed other-department auditor role: %d", code)
 	}
-	// Not a path to a privileged role, and not a way to grant auditor.
-	for _, role := range []string{models.RoleSuperAdmin, models.RoleDeptAdmin, models.RoleSecurityOfficer, models.RoleAuditor} {
+	// An auditor's role is not changeable by dept_admin, not even to member.
+	for _, role := range []string{models.RoleMember, models.RoleSuperAdmin, models.RoleDeptAdmin, models.RoleSecurityOfficer, models.RoleAuditor} {
 		if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"`+role+`"}`); code != 403 {
 			t.Errorf("dept_admin set own-department auditor to %s: %d", role, code)
 		}
 	}
+	// Creating auditors is allowed; turning an existing member into one is not.
 	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+f.users["memberA"].ID+"/role", `{"role":"auditor"}`); code != 403 {
 		t.Errorf("dept_admin promoted member to auditor: %d", code)
 	}
-	body := `{"email":"au9@example.com","username":"au9","password":"Passw0rd!x","full_name":"N","role":"auditor"}`
-	if code, _ := f.call("deptadminA", http.MethodPost, "/api/v1/members", body); code != 403 {
-		t.Errorf("dept_admin created an auditor: %d", code)
+	var memberA models.User
+	f.db.First(&memberA, "id = ?", f.users["memberA"].ID)
+	if memberA.Role != models.RoleMember {
+		t.Errorf("memberA role changed to %s", memberA.Role)
+	}
+	// dept_admin creates an auditor in its own department; the department is
+	// forced to the dept_admin's own even when omitted.
+	created := func(name, extra string) (int, map[string]interface{}) {
+		body := `{"email":"` + name + `@example.com","username":"` + name + `","password":"Passw0rd!x","full_name":"N","role":"auditor"` + extra + `}`
+		return f.call("deptadminA", http.MethodPost, "/api/v1/members", body)
+	}
+	code, payload := created("au9", "")
+	if code != 201 {
+		t.Fatalf("dept_admin create own-department auditor: %d %v", code, payload)
+	}
+	var newAuditor models.User
+	f.db.First(&newAuditor, "username = ?", "au9")
+	if newAuditor.Role != models.RoleAuditor || newAuditor.DepartmentID == nil || *newAuditor.DepartmentID != deptA || !newAuditor.IsActive {
+		t.Errorf("created auditor = role %s dept %v active %v, want auditor in department A", newAuditor.Role, newAuditor.DepartmentID, newAuditor.IsActive)
+	}
+	if code, _ := created("au10", `,"department_id":"`+deptA+`"`); code != 201 {
+		t.Errorf("dept_admin create auditor with explicit own department: %d", code)
+	}
+	if code, _ := created("au11", `,"department_id":"`+deptB+`"`); code != 403 {
+		t.Errorf("dept_admin created an auditor in another department: %d", code)
+	}
+	var leaked int64
+	f.db.Model(&models.User{}).Where("username = ?", "au11").Count(&leaked)
+	if leaked != 0 {
+		t.Error("other-department auditor was persisted")
+	}
+	// dept_admin disables and enables the auditor it created.
+	for _, active := range []bool{false, true} {
+		body := fmt.Sprintf(`{"is_active":%v}`, active)
+		if code, payload := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+newAuditor.ID+"/status", body); code != 200 {
+			t.Errorf("dept_admin set new auditor active=%v: %d %v", active, code, payload)
+		}
+		var current models.User
+		f.db.First(&current, "id = ?", newAuditor.ID)
+		if current.IsActive != active {
+			t.Errorf("new auditor is_active = %v, want %v", current.IsActive, active)
+		}
 	}
 	// dept_admin cannot move its auditor into another department.
-	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own, `{"department_id":"`+*f.users["auditor"].DepartmentID+`"}`); code != 403 {
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own, `{"department_id":"`+deptB+`"}`); code != 403 {
 		t.Errorf("dept_admin moved auditor to another department: %d", code)
 	}
 	f.db.First(&stored, "id = ?", own)
 	if stored.Role != models.RoleAuditor {
 		t.Errorf("own-department auditor role changed to %s", stored.Role)
 	}
-	// super_admin manages every auditor.
+	// dept_admin cannot delete an auditor, in or out of its department.
+	for _, id := range []string{own, newAuditor.ID} {
+		if code, _ := f.call("deptadminA", http.MethodDelete, "/api/v1/members/"+id, ""); code != 403 {
+			t.Errorf("dept_admin deleted own-department auditor %s: %d", id, code)
+		}
+		var count int64
+		f.db.Model(&models.User{}).Where("id = ?", id).Count(&count)
+		if count != 1 {
+			t.Errorf("auditor %s was deleted", id)
+		}
+	}
+	if code, _ := f.call("deptadminB", http.MethodDelete, "/api/v1/members/"+own, ""); code != 403 {
+		t.Errorf("dept_admin B deleted department-A auditor: %d", code)
+	}
+	// dept_admin still deletes members of its department.
+	spareMember := models.User{Email: "mb-spare@example.com", Username: "mb-spare", Role: models.RoleMember, IsActive: true, DepartmentID: &deptA}
+	f.mustCreate(&spareMember)
+	if code, _ := f.call("deptadminA", http.MethodDelete, "/api/v1/members/"+spareMember.ID, ""); code != 200 {
+		t.Errorf("dept_admin delete own-department member: %d", code)
+	}
+	// super_admin manages, re-roles and deletes every auditor.
 	for _, id := range []string{own, other} {
 		for _, op := range ops(id) {
 			if code, _ := f.call("super", op.method, op.path, op.body); code != 200 {
@@ -764,20 +862,40 @@ func TestRBACDeptAdminManagesAuditorsPG(t *testing.T) {
 			}
 		}
 	}
-	// Lowering an own-department auditor to member stays within
-	// roleGrantableBy (dept_admin grants member).
-	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"member"}`); code != 200 {
-		t.Errorf("dept_admin demote own-department auditor to member: %d", code)
+	if code, _ := f.call("super", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"member"}`); code != 200 {
+		t.Errorf("super_admin demote auditor to member: %d", code)
 	}
-	// Deleting an auditor follows the same department rule.
-	deptA := *f.users["deptadminA"].DepartmentID
-	spare := models.User{Email: "au-spare@example.com", Username: "au-spare", Role: models.RoleAuditor, IsActive: true, DepartmentID: &deptA}
-	f.mustCreate(&spare)
-	if code, _ := f.call("deptadminB", http.MethodDelete, "/api/v1/members/"+spare.ID, ""); code != 403 {
-		t.Errorf("dept_admin B deleted department-A auditor: %d", code)
+	if code, _ := f.call("super", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"auditor"}`); code != 200 {
+		t.Errorf("super_admin promote member to auditor: %d", code)
 	}
-	if code, _ := f.call("deptadminA", http.MethodDelete, "/api/v1/members/"+spare.ID, ""); code != 200 {
-		t.Errorf("dept_admin delete own-department auditor: %d", code)
+	if code, _ := f.call("super", http.MethodDelete, "/api/v1/members/"+newAuditor.ID, ""); code != 200 {
+		t.Errorf("super_admin delete auditor: %d", code)
+	}
+}
+
+// Disabling an account invalidates its existing sessions: JWTAuth reloads
+// the user on every request and rejects inactive accounts, so a token issued
+// before the disable stops working at once and works again after enabling.
+func TestRBACDisableInvalidatesSessionPG(t *testing.T) {
+	f := newRBACFixture(t)
+	target := f.users["auditorA"].ID
+	if code, _ := f.call("auditorA", http.MethodGet, "/api/v1/audit-logs", ""); code != 200 {
+		t.Fatalf("auditor session before disable: %d", code)
+	}
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+target+"/status", `{"is_active":false}`); code != 200 {
+		t.Fatalf("disable auditor: %d", code)
+	}
+	if code, payload := f.call("auditorA", http.MethodGet, "/api/v1/audit-logs", ""); code != 401 || payload["error"] != "account_disabled" {
+		t.Errorf("disabled auditor session still accepted: %d %v", code, payload)
+	}
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+f.users["deptadminA"].ID+"/status", `{"is_active":false}`); code != 400 {
+		t.Errorf("dept_admin disabled itself: %d", code)
+	}
+	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+target+"/status", `{"is_active":true}`); code != 200 {
+		t.Fatalf("enable auditor: %d", code)
+	}
+	if code, _ := f.call("auditorA", http.MethodGet, "/api/v1/audit-logs", ""); code != 200 {
+		t.Errorf("re-enabled auditor session: %d", code)
 	}
 }
 
