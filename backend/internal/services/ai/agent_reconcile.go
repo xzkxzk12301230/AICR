@@ -142,17 +142,33 @@ func agentFindingCandidateID(finding FindingInput) string {
 
 func ensureFindingCandidateIDs(findings []FindingInput) []FindingInput {
 	result := append([]FindingInput(nil), findings...)
-	used := make(map[string]int, len(result))
+	// assigned holds every final ID; suffixes keep incrementing until unused
+	// so a generated "<id>-2" can never collide with an input that already
+	// carried that exact ID.
+	assigned := make(map[string]bool, len(result))
+	nextSuffix := make(map[string]int, len(result))
 	for index := range result {
 		candidateID := strings.ToLower(strings.TrimSpace(result[index].CandidateID))
 		if candidateID == "" || !strings.HasPrefix(candidateID, "aicr-") || len(candidateID) > 64 {
 			candidateID = agentFindingCandidateID(result[index])
 		}
-		used[candidateID]++
-		if used[candidateID] > 1 {
-			candidateID = fmt.Sprintf("%s-%d", candidateID, used[candidateID])
+		finalID := candidateID
+		if assigned[finalID] {
+			suffix := nextSuffix[candidateID]
+			if suffix < 2 {
+				suffix = 2
+			}
+			for {
+				finalID = fmt.Sprintf("%s-%d", candidateID, suffix)
+				if !assigned[finalID] {
+					break
+				}
+				suffix++
+			}
+			nextSuffix[candidateID] = suffix + 1
 		}
-		result[index].CandidateID = candidateID
+		assigned[finalID] = true
+		result[index].CandidateID = finalID
 	}
 	return result
 }
@@ -336,6 +352,16 @@ func mergeVerificationUpdate(base, incoming FindingInput) FindingInput {
 		verification = "needs_review"
 	}
 	merged.VerificationStatus = verification
+	// A verification update supersedes the earlier verdict (unlike a
+	// duplicate merge), so reason/method follow the incoming update and
+	// otherwise fall back to the base, as before.
+	merged.VerificationReason, merged.VerificationMethod = base.VerificationReason, base.VerificationMethod
+	if strings.TrimSpace(incoming.VerificationReason) != "" {
+		merged.VerificationReason = incoming.VerificationReason
+	}
+	if strings.TrimSpace(incoming.VerificationMethod) != "" {
+		merged.VerificationMethod = incoming.VerificationMethod
+	}
 	switch verification {
 	case "confirmed":
 		merged.Status = "confirmed"

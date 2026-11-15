@@ -533,6 +533,9 @@ func (h *Handler) ldapLoginLegacy(c *gin.Context) {
 	} else if result.Error != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "db_error"})
 		return
+	} else if !user.IsLDAP {
+		c.JSON(http.StatusConflict, gin.H{"error": "local_account_conflict", "message": "该账号为本地账号，不能通过 LDAP 登录"})
+		return
 	}
 
 	if !user.IsActive {

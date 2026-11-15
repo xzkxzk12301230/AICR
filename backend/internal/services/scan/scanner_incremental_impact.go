@@ -16,6 +16,9 @@ var incrementalDefinitionPattern = regexp.MustCompile(`(?m)\b(?:func|function|de
 // runGitChangedPaths preserves both sides of renames and deleted paths so
 // impact analysis can still find callers when the changed file no longer exists.
 func runGitChangedPaths(rootPath string, refs ...string) ([]string, error) {
+	if err := validateGitRefs(refs...); err != nil {
+		return nil, err
+	}
 	args := []string{"diff", "--name-status", "--find-renames", "--diff-filter=ACMRDTUXB"}
 	args = append(args, refs...)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -108,6 +111,9 @@ func expandIncrementalImpactFiles(rootPath string, allFiles, changedPaths []stri
 
 func incrementalBaselineFile(rootPath, baseRef, rel string) string {
 	if strings.TrimSpace(baseRef) == "" || strings.TrimSpace(rel) == "" {
+		return ""
+	}
+	if ValidateGitRef(baseRef) != nil {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)

@@ -321,6 +321,10 @@ func parseIncrementalConfig(configJSON string) ([]string, bool, string, string, 
 		configString(raw["head_sha"]),
 	)
 
+	if err := validateGitRefs(baseRef, headRef); err != nil {
+		return nil, false, "", "", fmt.Errorf("invalid incremental config: %w", err)
+	}
+
 	return uniqueStrings(paths), hasExplicitPaths, baseRef, headRef, nil
 }
 

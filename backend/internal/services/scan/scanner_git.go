@@ -460,6 +460,9 @@ func isGitRepository(rootPath string) bool {
 }
 
 func gitDiffChangedFiles(rootPath, baseRef, headRef string) ([]string, error) {
+	if err := validateGitRefs(baseRef, headRef); err != nil {
+		return nil, err
+	}
 	paths, err := runGitChangedPaths(rootPath, baseRef+"..."+headRef)
 	if err == nil {
 		return paths, nil

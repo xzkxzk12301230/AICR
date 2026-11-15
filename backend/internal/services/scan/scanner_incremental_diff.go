@@ -35,6 +35,9 @@ func collectIncrementalChangedLineMap(task *models.ScanTask, project *models.Pro
 }
 
 func gitChangedLineMap(rootPath, baseRef, headRef string) map[string]map[int]bool {
+	if validateGitRefs(baseRef, headRef) != nil {
+		return nil
+	}
 	args := []string{"-C", rootPath, "diff", "--unified=0"}
 	if strings.TrimSpace(headRef) != "" {
 		args = append(args, baseRef+"..."+headRef)

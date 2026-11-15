@@ -14,8 +14,8 @@ import (
 
 func TestSandboxToolCheckpointScopeBindsSourceLanguageAndConfig(t *testing.T) {
 	task := &models.ScanTask{
-		Base:   models.Base{ID: "scope-task"},
-		Config: `{"dimensions":["security"]}`,
+		Base:         models.Base{ID: "scope-task"},
+		Config:       `{"dimensions":["security"]}`,
 		SnapshotJSON: `{"source":{"fingerprint":"` + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + `"}}`,
 	}
 	scope := sandboxToolCheckpointScope(task, "Go")

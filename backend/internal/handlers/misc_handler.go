@@ -5,6 +5,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -266,6 +267,17 @@ func (h *Handler) TestLLMConnection(c *gin.Context) {
 		c.JSON(http.StatusOK, ai.TestConnectionResult{Success: false, Message: "切换到其他提供方时请填写目标服务密钥，不能沿用内部 LLM API Key"})
 		return
 	}
+	callerSuppliedKey := strings.TrimSpace(req.APIKey) != ""
+	savedProvider, savedBase := config.Config.LLMProvider, config.Config.LLMBaseURL
+	if effective != nil {
+		savedProvider = firstNonEmptyString(effective.Provider, savedProvider)
+		savedBase = firstNonEmptyString(effective.BaseURL, savedBase)
+	}
+	if strings.TrimSpace(savedBase) == "" {
+		if info := ai.GetProviderInfo(strings.ToLower(strings.TrimSpace(firstNonEmptyString(savedProvider, "openai")))); info != nil {
+			savedBase = info.BaseURL
+		}
+	}
 	if effective != nil {
 		if strings.TrimSpace(req.Provider) == "" {
 			req.Provider = effective.Provider
@@ -312,6 +324,16 @@ func (h *Handler) TestLLMConnection(c *gin.Context) {
 			req.BaseURL = info.BaseURL
 		}
 	}
+	// Never send a saved/global API key to an endpoint other than the one
+	// it was saved for: the caller must supply the key for a new base URL.
+	if !callerSuppliedKey && req.APIKey != "" && !sameConnectionBaseURL(req.BaseURL, savedBase) {
+		if req.Provider == "ollama" {
+			req.APIKey = ""
+		} else {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "api_key_required", "message": "测试地址已改变，请显式填写该地址的 API Key，不能沿用已保存的密钥"})
+			return
+		}
+	}
 	if req.Model == "" {
 		c.JSON(http.StatusOK, ai.TestConnectionResult{Success: false, Message: "模型名称不能为空"})
 		return
@@ -343,8 +365,19 @@ func (h *Handler) TestEmbeddingConnection(c *gin.Context) {
 		return
 	}
 
+	callerSuppliedKey := strings.TrimSpace(req.EmbeddingAPIKey) != ""
+	effective := h.effectiveLLMConfigForRequestScope(c, req.Scope)
+	savedBase := firstNonEmptyString(config.Config.EmbeddingBaseURL, config.Config.LLMBaseURL)
+	if effective != nil {
+		savedBase = firstNonEmptyString(effective.EmbeddingBaseURL, savedBase)
+	}
+	if !callerSuppliedKey && strings.TrimSpace(req.EmbeddingBaseURL) != "" && !sameConnectionBaseURL(req.EmbeddingBaseURL, savedBase) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "api_key_required", "message": "测试地址已改变，请显式填写该地址的 Embedding API Key，不能沿用已保存的密钥"})
+		return
+	}
+
 	// 从已保存的配置中补全缺失参数
-	if effective := h.effectiveLLMConfigForRequestScope(c, req.Scope); effective != nil {
+	if effective != nil {
 		if strings.TrimSpace(req.EmbeddingModel) == "" {
 			req.EmbeddingModel = effective.EmbeddingModel
 		}
@@ -943,4 +976,29 @@ func writeAuditLogsCSV(c *gin.Context, logs []models.AuditLog) {
 		})
 	}
 	writer.Flush()
+}
+
+func firstNonEmptyString(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// sameConnectionBaseURL compares two endpoint base URLs ignoring surrounding
+// whitespace, trailing slashes and scheme/host case.
+func sameConnectionBaseURL(a, b string) bool {
+	return normalizeConnectionBaseURL(a) == normalizeConnectionBaseURL(b)
+}
+
+func normalizeConnectionBaseURL(raw string) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if parsed, err := url.Parse(raw); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		parsed.Host = strings.ToLower(parsed.Host)
+		return strings.TrimRight(parsed.String(), "/")
+	}
+	return raw
 }

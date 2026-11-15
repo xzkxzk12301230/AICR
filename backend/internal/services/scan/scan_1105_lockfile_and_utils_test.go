@@ -72,7 +72,7 @@ func TestScan1105LockFileFirewallBlocksPagingAndExtractsJSONTree(t *testing.T) {
 
 func TestScan1105UtilityCallerAffinityConvergence(t *testing.T) {
 	sources := map[string]string{
-		"app/util/FileUtil.java": "package app.util; public class FileUtil { public static void read(String path) {} }",
+		"app/util/FileUtil.java":   "package app.util; public class FileUtil { public static void read(String path) {} }",
 		"app/OrderController.java": "package app; import app.util.FileUtil; public class OrderController { public void handleOrder(String f) { FileUtil.read(f); } }",
 	}
 	for i := 0; i < 15; i++ {

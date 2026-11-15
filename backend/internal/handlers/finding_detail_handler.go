@@ -9,6 +9,7 @@ import (
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // GetFindingDetail returns the complete structured audit record. The list
@@ -103,6 +104,11 @@ func parseFindingDetailJSON(raw string, fallback interface{}) interface{} {
 	return value
 }
 
+const (
+	reopenVerificationStatusSQL = "CASE WHEN LOWER(COALESCE(verification_status, '')) = 'rejected' THEN 'needs_review' ELSE verification_status END"
+	reopenVerificationMethodSQL = "CASE WHEN LOWER(COALESCE(verification_status, '')) = 'rejected' THEN '' ELSE verification_method END"
+)
+
 func findingStatusMutation(status string) map[string]interface{} {
 	updates := map[string]interface{}{"status": status}
 	switch status {
@@ -122,7 +128,15 @@ func findingStatusMutation(status string) map[string]interface{} {
 		updates["verification_method"] = scan.HumanReviewVerificationMethod
 		updates["confidence_tier"] = scan.ConfidenceTierRejected
 	case "open":
+		// Reopening must also clear a previous rejection; otherwise the
+		// finding keeps verification_status=rejected and stays hidden from
+		// the active list and the review queue. Only a rejected verdict is
+		// reset (to needs_review, which the active scope and review queue
+		// accept); a confirmed verdict, e.g. a fixed finding that regressed,
+		// is kept so it stays in the formal list.
 		updates["is_verified"] = false
+		updates["verification_status"] = gorm.Expr(reopenVerificationStatusSQL)
+		updates["verification_method"] = gorm.Expr(reopenVerificationMethodSQL)
 		updates["confidence_tier"] = ""
 	}
 	return updates

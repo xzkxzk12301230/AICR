@@ -3,6 +3,7 @@ package handlers
 import (
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/aicr/platform/internal/models"
 )
 
@@ -45,5 +46,24 @@ func TestFindingStatusMutationSynchronizesVerificationState(t *testing.T) {
 	rejected := findingStatusMutation("false_positive")
 	if rejected["is_verified"] != false || rejected["verification_status"] != "rejected" {
 		t.Fatalf("false-positive mutation is incomplete: %#v", rejected)
+	}
+}
+
+func TestFindingStatusMutationReopenClearsRejection(t *testing.T) {
+	reopened := findingStatusMutation("open")
+	if reopened["status"] != "open" || reopened["is_verified"] != false {
+		t.Fatalf("reopen mutation is incomplete: %#v", reopened)
+	}
+	if _, ok := reopened["verification_status"]; !ok {
+		t.Fatal("reopen must reset a rejected verification_status")
+	}
+	if _, ok := reopened["verification_method"]; !ok {
+		t.Fatal("reopen must reset verification_method of a rejected finding")
+	}
+	db, mock := securityDB(t)
+	mock.ExpectExec(`UPDATE "findings" SET .*"verification_method"=CASE WHEN LOWER\(COALESCE\(verification_status, ''\)\) = 'rejected' THEN '' ELSE verification_method END.*"verification_status"=CASE WHEN LOWER\(COALESCE\(verification_status, ''\)\) = 'rejected' THEN 'needs_review' ELSE verification_status END`).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := db.Model(&models.Finding{}).Where("id = ?", "f1").Updates(reopened).Error; err != nil {
+		t.Fatal(err)
 	}
 }
