@@ -33,7 +33,7 @@ import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
 import { agentTaskAPI, consumeSSEStream, projectAPI, refreshAccessTokenSingleFlight } from '@/lib/api'
 import { scanOverallProgress, scanProgressStatus } from '@/lib/scanProgress'
 import { scanHealthReport } from '@/lib/scanHealth'
-import { useAuthStore } from '@/store/auth'
+import { useAuthStore, canModifyProjects, canEditFindingSeverity } from '@/store/auth'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
 
 const statusColor: Record<string, string> = {
@@ -144,6 +144,11 @@ async function consumeAgentStream(id: string, onEvent: (event: any) => void, sig
 }
 
 export default function AgentTasks() {
+  // 安全运营只读：隐藏新建、暂停、继续、取消扫描
+  const role = useAuthStore((s) => s.user?.role)
+  const writer = canModifyProjects(role)
+  // 漏洞审计角色（含安全运营）可以在发现列表里改严重级别
+  const severityEditable = canEditFindingSeverity(role)
   const { t, i18n } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const linkedTaskID = searchParams.get('task_id') || ''
@@ -348,6 +353,13 @@ export default function AgentTasks() {
     viewDetail(detail.id)
   }
 
+  const updateFindingSeverity = async (findingId: string, severity: string) => {
+    if (!detail?.id) return
+    await agentTaskAPI.updateFinding(detail.id, findingId, { severity })
+    message.success(t('agentTasks.findingSeverityUpdated', '严重级别已更新'))
+    viewDetail(detail.id)
+  }
+
   const viewCheckpoint = async (checkpointId: string) => {
     if (!detail?.id) return
     const checkpoint = await agentTaskAPI.checkpoint(detail.id, checkpointId)
@@ -413,7 +425,7 @@ export default function AgentTasks() {
         extra={
           <Space>
             <Button icon={<DownloadOutlined />} disabled={!selectedRowKeys.length} onClick={() => downloadMultiRepoReport('html')}>{t('agentTasks.multiRepoReport', '多仓报告')}</Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>{t('agentTasks.newTask', '新建 Agent 任务')}</Button>
+            {writer && <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalOpen(true)}>{t('agentTasks.newTask', '新建 Agent 任务')}</Button>}
           </Space>
         }
       />
@@ -486,13 +498,13 @@ export default function AgentTasks() {
                   <Button size="small" icon={<EyeOutlined />} onClick={() => viewDetail(r.id)}>{t('common.details', '详情')}</Button>
                   <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(r.id, 'html')}>HTML</Button>
                   <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(r.id, 'pdf')}>PDF</Button>
-                  {['pending', 'running'].includes(r.status) && (
+                  {writer && ['pending', 'running'].includes(r.status) && (
                     <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(r.id)} />
                   )}
-                  {r.status === 'paused' && (
+                  {writer && r.status === 'paused' && (
                     <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(r.id)} />
                   )}
-                  {['pending', 'running', 'paused'].includes(r.status) && (
+                  {writer && ['pending', 'running', 'paused'].includes(r.status) && (
                     <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(r.id)} />
                   )}
                 </Space>
@@ -560,13 +572,13 @@ export default function AgentTasks() {
                   <Space size={6} wrap>
                     <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(detail.id, 'html')}>HTML</Button>
                     <Button size="small" icon={<DownloadOutlined />} onClick={() => downloadReport(detail.id, 'pdf')}>PDF</Button>
-                    {['pending', 'running'].includes(detail.status) && (
+                    {writer && ['pending', 'running'].includes(detail.status) && (
                       <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(detail.id)}>{t('agentTasks.pause', '暂停')}</Button>
                     )}
-                    {detail.status === 'paused' && (
+                    {writer && detail.status === 'paused' && (
                       <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(detail.id)}>{t('agentTasks.resume', '继续')}</Button>
                     )}
-                    {['pending', 'running', 'paused'].includes(detail.status) && (
+                    {writer && ['pending', 'running', 'paused'].includes(detail.status) && (
                       <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(detail.id)}>{t('common.cancel', '取消')}</Button>
                     )}
                   </Space>
@@ -773,7 +785,9 @@ export default function AgentTasks() {
                         <span className="agent-detail-panel-meta">{findings.length} {t('agentTasks.findingUnit', '个发现')}</span>
                       </div>
                       <Table className="agent-detail-table" size="middle" pagination={{ pageSize: 7, showSizeChanger: false }} scroll={{ x: 1040 }} rowKey="id" dataSource={findings} columns={[
-                        { title: t('agentTasks.findings.severity', '严重程度'), dataIndex: 'severity', key: 'severity', width: 105, render: (v: string) => <Tag color={severityColor[String(v || '').toLowerCase()] || 'default'} bordered={false}>{v || '-'}</Tag> },
+                        { title: t('agentTasks.findings.severity', '严重程度'), dataIndex: 'severity', key: 'severity', width: 105, render: (v: string, record: any) => severityEditable
+                          ? <Select size="small" style={{ width: 92 }} value={String(v || 'info').toLowerCase()} onChange={(value) => void updateFindingSeverity(record.id, value)} options={['critical', 'high', 'medium', 'low', 'info'].map((value) => ({ value, label: value }))} />
+                          : <Tag color={severityColor[String(v || '').toLowerCase()] || 'default'} bordered={false}>{v || '-'}</Tag> },
                         { title: t('agentTasks.findings.title', '标题'), dataIndex: 'title', key: 'title', width: 230, render: (v: string) => <strong className="agent-detail-finding-title">{v || '-'}</strong> },
                         { title: t('agentTasks.findings.file', '文件位置'), dataIndex: 'file_path', key: 'file_path', width: 260, render: (v: string, r: any) => <span className="agent-detail-file-path">{v || '-'}{r.line_number ? `:${r.line_number}` : ''}</span> },
                         {

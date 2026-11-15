@@ -30,6 +30,10 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 	}
 	userID := middleware.GetUserID(c)
 	role := middleware.GetUserRole(c)
+	if !roleCanViewFindingDetail(role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "当前角色只能查看漏洞统计"})
+		return
+	}
 	page := getIntQuery(c, "page", 1)
 	pageSize := getIntQuery(c, "page_size", 20)
 	if page < 1 {
@@ -52,14 +56,7 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 		Preload("ScanTask.Project").
 		Joins("LEFT JOIN projects ON projects.id = findings.project_id")
 
-	if role != models.RoleSuperAdmin {
-		var user models.User
-		if h.DB.Select("department_id").First(&user, "id = ?", userID).Error == nil && user.DepartmentID != nil && strings.TrimSpace(*user.DepartmentID) != "" {
-			query = query.Where("projects.owner_id = ? OR projects.department_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, strings.TrimSpace(*user.DepartmentID), userID)
-		} else {
-			query = query.Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
-		}
-	}
+	query = h.scopeByProjectColumn(query, role, userID, "findings.project_id")
 	if projectID != "" {
 		query = query.Where("findings.project_id = ?", projectID)
 	}
@@ -177,14 +174,7 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 	query := h.DB.Model(&models.Finding{}).
 		Preload("ScanTask").Preload("ScanTask.Project").
 		Joins("LEFT JOIN projects ON projects.id = findings.project_id")
-	if role != models.RoleSuperAdmin {
-		var user models.User
-		if h.DB.Select("department_id").First(&user, "id = ?", userID).Error == nil && user.DepartmentID != nil && strings.TrimSpace(*user.DepartmentID) != "" {
-			query = query.Where("projects.owner_id = ? OR projects.department_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, strings.TrimSpace(*user.DepartmentID), userID)
-		} else {
-			query = query.Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
-		}
-	}
+	query = h.scopeByProjectColumn(query, role, userID, "findings.project_id")
 	query = applyActiveFindingScope(query, "findings").Where("NOT (" + formalFindingPredicate("findings") + ")")
 	var candidates []models.Finding
 	if err := query.Find(&candidates).Error; err != nil {
@@ -215,7 +205,7 @@ func (h *Handler) UpdateFindingReviewCluster(c *gin.Context) {
 			}
 		}
 		project, ok := h.findingAccessProject(&members[i])
-		allowed := ok && h.canWriteProject(c, project)
+		allowed := ok && h.canAuditFindingProject(c, project)
 		if projectKey != "" {
 			writableProjects[projectKey] = allowed
 		}

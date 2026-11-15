@@ -6,6 +6,7 @@ import {
   Divider,
   Dropdown,
   Modal,
+  Select,
   Skeleton,
   Tag,
   Tooltip,
@@ -60,6 +61,10 @@ type FindingDetailModalProps = {
   onSuppress: (finding: any) => void | Promise<void>
   onStatusChange: (finding: any, status: string) => void | Promise<void>
   onCreateFixProposal: (finding: any) => void | Promise<void>
+  // false 时只保留漏洞审计操作（确认、标记误报），隐藏编辑、抑制、修复与评估样本（安全运营）
+  canEditFinding?: boolean
+  // 提供时在底部显示严重级别下拉（安全运营：不能编辑漏洞内容，但可以改严重级别）
+  onSeverityChange?: (finding: any, severity: string) => void | Promise<void>
 }
 
 const severityMap: Record<string, { color: string; text: string }> = {
@@ -836,6 +841,8 @@ export default function FindingDetailModal({
   onSuppress,
   onStatusChange,
   onCreateFixProposal,
+  canEditFinding = true,
+  onSeverityChange,
 }: FindingDetailModalProps) {
   const { t } = useTranslation()
   const [remoteFinding, setRemoteFinding] = useState<any | null>(null)
@@ -1367,7 +1374,7 @@ export default function FindingDetailModal({
                               : t('findings.detail.fixNotGeneratedStatus', '尚未生成修复代码')}
                         description={remediation.reason || t('findings.detail.fixNotGenerated', '这条结果尚未保存修复代码，可依据扫描源码生成。')}
                       />
-                      {remediation.retryable && finding.id && <Button
+                      {canEditFinding && remediation.retryable && finding.id && <Button
                         type="primary"
                         ghost
                         icon={<ToolOutlined />}
@@ -1424,11 +1431,29 @@ export default function FindingDetailModal({
 
           <footer className="shrink-0 border-t border-slate-200 bg-slate-50 px-6 py-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <Button icon={<EditOutlined />} onClick={() => onEdit(finding)}>
-                {isConfigurationIssue ? '编辑配置问题' : '编辑漏洞'}
-              </Button>
+              {canEditFinding ? (
+                <Button icon={<EditOutlined />} onClick={() => onEdit(finding)}>
+                  {isConfigurationIssue ? '编辑配置问题' : '编辑漏洞'}
+                </Button>
+              ) : onSeverityChange && finding.id ? (
+                <span className="flex items-center gap-2 text-sm text-slate-600">
+                  严重级别
+                  <Select
+                    size="small"
+                    style={{ width: 110 }}
+                    value={String(finding.severity || 'info').toLowerCase()}
+                    loading={action === 'severity'}
+                    disabled={action === 'severity'}
+                    onChange={(value) => void runAction('severity', async () => {
+                      await onSeverityChange(finding, value)
+                      setRemoteFinding((current: any) => ({ ...(current || {}), severity: value }))
+                    }, '严重级别已更新')}
+                    options={Object.entries(severityMap).map(([value, meta]) => ({ value, label: meta.text }))}
+                  />
+                </span>
+              ) : <span />}
               <div className="flex flex-wrap justify-end gap-2">
-                {finding.project_id && <Dropdown menu={{ items: [
+                {canEditFinding && finding.project_id && <Dropdown menu={{ items: [
                   { key: 'report', label: '真漏洞正例：应报告' },
                   { key: 'not_report', label: '已核实误报负例：不应报告' },
                   { key: 'review', label: '未定性样本：不计入准确率' },
@@ -1444,12 +1469,14 @@ export default function FindingDetailModal({
                     },
                   })
                 } }}><Button>加入评估样本</Button></Dropdown>}
-                <Button
-                  onClick={() => void runAction('suppress', () => onSuppress(finding))}
-                  loading={action === 'suppress'}
-                >
-                  抑制相似项
-                </Button>
+                {canEditFinding && (
+                  <Button
+                    onClick={() => void runAction('suppress', () => onSuppress(finding))}
+                    loading={action === 'suppress'}
+                  >
+                    抑制相似项
+                  </Button>
+                )}
                 {finding.status !== 'false_positive' && (
                   <Button
                     danger
@@ -1478,7 +1505,7 @@ export default function FindingDetailModal({
 					{isConfigurationIssue ? '确认配置问题' : '确认漏洞'}
                   </Button>
                 )}
-                {!isTrivy && fixCode && (
+                {canEditFinding && !isTrivy && fixCode && (
                   <Button
                     type="primary"
                     ghost

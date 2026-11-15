@@ -470,6 +470,8 @@ export const scanAPI = {
   getLog: (id: string) => api.get(`/scans/${id}/stream`),
   getFindings: (id: string, params?: any) => api.get(`/scans/${id}/findings`, { params }),
   getAllFindings: (params?: any) => api.get('/findings', { params }),
+  // 仅计数（按严重级别/状态/修复情况），审计员可用
+  getFindingStats: (params?: any) => api.get('/findings/stats', { params }),
   getReviewQueue: (params?: any) => api.get('/findings/review-queue', { params }),
   updateReviewCluster: (clusterId: string, status: string) =>
     api.put(`/finding-review-clusters/${clusterId}/status`, { status }),

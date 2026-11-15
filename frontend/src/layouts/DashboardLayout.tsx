@@ -24,7 +24,7 @@ import {
   CheckCircleOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { useAuthStore, hasPermission } from '@/store/auth'
+import { useAuthStore, hasPermission, canModifyProjects, canViewFindingDetail, canReadAuditLogs } from '@/store/auth'
 import { notificationAPI, systemAPI } from '@/lib/api'
 import { useLanguageStore } from '@/store/language'
 
@@ -117,23 +117,38 @@ export default function DashboardLayout() {
     dept_admin: t('role.dept_admin'),
     member: t('role.member'),
     auditor: t('role.auditor'),
+    security_officer: t('role.security_officer', '安全运营'),
   }
 
   // 菜单按功能分组，符合商业产品信息架构
   const menuSections = useMemo(() => {
-    const auditItems: MenuItem[] = [
-      { key: '/projects', icon: <ProjectOutlined />, label: t('menu.projects') },
-      { key: '/scans', icon: <ScanOutlined />, label: t('menu.scans') },
-      { key: '/agent-tasks', icon: <SafetyCertificateOutlined />, label: t('menu.agentTasks') },
-      { key: '/instant', icon: <ThunderboltOutlined />, label: t('menu.instantAnalysis') },
-      { key: '/findings', icon: <BugOutlined />, label: t('menu.findings') },
-      { key: '/reports', icon: <FileTextOutlined />, label: t('menu.reports') },
-    ]
+    const role = user?.role
+    const writer = canModifyProjects(role)
+    // 审计员：只看漏洞统计和操作日志，不显示项目/扫描/漏洞详情/报告入口
+    const auditItems: MenuItem[] = canViewFindingDetail(role)
+      ? [
+          { key: '/projects', icon: <ProjectOutlined />, label: t('menu.projects') },
+          { key: '/scans', icon: <ScanOutlined />, label: t('menu.scans') },
+          { key: '/agent-tasks', icon: <SafetyCertificateOutlined />, label: t('menu.agentTasks') },
+          // 即时分析会发起扫描，安全运营不显示
+          ...(writer ? [{ key: '/instant', icon: <ThunderboltOutlined />, label: t('menu.instantAnalysis') }] : []),
+          { key: '/findings', icon: <BugOutlined />, label: t('menu.findings') },
+          { key: '/reports', icon: <FileTextOutlined />, label: t('menu.reports') },
+        ]
+      : [{ key: '/findings', icon: <BugOutlined />, label: t('menu.findingStats', '漏洞统计') }]
+    if (canReadAuditLogs(role) && role !== 'super_admin') {
+      // 超管仍在系统设置里查看审计日志
+      auditItems.push({ key: '/audit-logs', icon: <FileTextOutlined />, label: t('settings.audit', '审计日志') })
+    }
     const knowledgeItems: MenuItem[] = [
       { key: '/rules', icon: <BookOutlined />, label: t('menu.rules') },
       { key: '/prompts', icon: <FileTextOutlined />, label: t('menu.prompts') },
-      { key: '/ssh-credentials', icon: <KeyOutlined />, label: t('menu.sshCredentials') },
-      { key: '/recycle-bin', icon: <DeleteOutlined />, label: t('menu.recycleBin') },
+      ...(writer
+        ? [
+            { key: '/ssh-credentials', icon: <KeyOutlined />, label: t('menu.sshCredentials') },
+            { key: '/recycle-bin', icon: <DeleteOutlined />, label: t('menu.recycleBin') },
+          ]
+        : []),
     ]
     const adminItems: MenuItem[] = []
     if (hasPermission(user?.role, ['super_admin', 'dept_admin'])) {

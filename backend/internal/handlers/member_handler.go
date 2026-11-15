@@ -23,7 +23,7 @@ type CreateMemberRequest struct {
 	Password     string  `json:"password" binding:"required,min=8"`
 	FullName     string  `json:"full_name" binding:"required"`
 	Phone        string  `json:"phone"`
-	Role         string  `json:"role" binding:"required,oneof=dept_admin member auditor"`
+	Role         string  `json:"role" binding:"required,oneof=dept_admin member auditor security_officer"`
 	DepartmentID *string `json:"department_id"`
 }
 
@@ -35,7 +35,7 @@ type UpdateMemberRequest struct {
 }
 
 type UpdateRoleRequest struct {
-	Role string `json:"role" binding:"required,oneof=super_admin dept_admin member auditor"`
+	Role string `json:"role" binding:"required,oneof=super_admin dept_admin member auditor security_officer"`
 }
 
 // ListMembers 获取成员列表

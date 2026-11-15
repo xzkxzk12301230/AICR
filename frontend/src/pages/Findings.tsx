@@ -16,6 +16,8 @@ import { SeverityPill, TableToolbar } from '@/components/Pills'
 import FindingDetailModal, { findingDisplayTitle } from '@/pages/findings/FindingDetailModal'
 import { CONFIDENCE_TIER_FILTERS, REVIEW_TAG_LABELS, confidenceTierMeta, findingTags } from '@/lib/confidenceTier'
 import FalsePositiveFeedbackModal from '@/components/FalsePositiveFeedbackModal'
+import FindingStatsView from '@/pages/findings/FindingStatsView'
+import { useAuthStore, canModifyProjects, canViewFindingDetail, canEditFindingSeverity } from '@/store/auth'
 
 const SEVERITY_MAP: any = {
   critical: { color: 'red', text: i18n.t('findings.sev.critical', '严重'), bg: '#fff1f0', border: '#ff4d4f', softBorder: '#ffccc7' },
@@ -160,6 +162,15 @@ function downloadBlob(blob: Blob, filename: string) {
 }
 
 export default function Findings() {
+  const role = useAuthStore((s) => s.user?.role)
+  // 审计员只能看漏洞统计，不能看漏洞列表/详情/代码片段
+  if (role && !canViewFindingDetail(role)) return <FindingStatsView />
+  const canEditFinding = canModifyProjects(role)
+  // 项目写角色在编辑表单里改严重级别；安全运营没有编辑表单，单独给严重级别下拉
+  return <FindingsWorkbench canEditFinding={canEditFinding} canEditSeverity={!canEditFinding && canEditFindingSeverity(role)} />
+}
+
+function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding: boolean; canEditSeverity: boolean }) {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const scanTaskId = searchParams.get('scan_task_id') || ''
@@ -333,6 +344,14 @@ export default function Findings() {
     loadFindings()
     loadReviewQueue()
   }
+  const handleUpdateSeverity = async (target: any, severity: string) => {
+    const id = target?.id
+    if (!id) return
+    await scanAPI.updateFinding(id, { severity })
+    setFindings((items) => items.map((item) => (item.id === id ? { ...item, severity } : item)))
+    setDetail((item: any) => (item?.id === id ? { ...item, severity } : item))
+    loadFindings()
+  }
 
   const handleDownloadSARIF = async () => {
     if (!scanTaskId) {
@@ -404,7 +423,7 @@ export default function Findings() {
             <Button icon={<DownloadOutlined />} disabled={!scanTaskId} onClick={handleDownloadSARIF}>
               SARIF
             </Button>
-            <Button type="primary" disabled={!scanTaskId} onClick={() => openManualFinding()}>New manual finding</Button>
+            {canEditFinding && <Button type="primary" disabled={!scanTaskId} onClick={() => openManualFinding()}>New manual finding</Button>}
           </Space>
         )}
       />
@@ -545,6 +564,15 @@ export default function Findings() {
                     </div>
                     <Space>
                       <Button size="small" icon={<EyeOutlined />} onClick={() => setDetail(finding)}>{t('findings.btn.detail', '详情')}</Button>
+                      {canEditSeverity && (
+                        <Select
+                          size="small"
+                          value={String(finding.severity || 'info').toLowerCase()}
+                          style={{ width: 90 }}
+                          onChange={(v) => void handleUpdateSeverity(finding, v).then(() => message.success(t('findings.severityUpdated', '严重级别已更新')))}
+                          options={Object.entries(SEVERITY_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
+                        />
+                      )}
                       <Select
                         size="small"
                         value={finding.status}
@@ -713,6 +741,8 @@ export default function Findings() {
         onSuppress={handleCreateSuppression}
         onStatusChange={handleUpdateStatus}
         onCreateFixProposal={downloadFixProposal}
+        canEditFinding={canEditFinding}
+        onSeverityChange={canEditSeverity ? handleUpdateSeverity : undefined}
       />
     </div>
   )

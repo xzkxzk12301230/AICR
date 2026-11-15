@@ -114,8 +114,19 @@ const (
 	RoleSuperAdmin = "super_admin" // 超级管理员：所有权限
 	RoleDeptAdmin  = "dept_admin"  // 部门管理员：系统设置+成员管理
 	RoleMember     = "member"      // 普通成员：项目+扫描+查看结果
-	RoleAuditor    = "auditor"     // 审计员：只读查看审计结果
+	RoleAuditor    = "auditor"     // 审计员：操作/日志审计（全局只读），漏洞仅看统计
+	// RoleSecurityOfficer 安全运营：查看全部项目/漏洞/报告并做漏洞审计，不能改项目、发起扫描或改配置
+	RoleSecurityOfficer = "security_officer"
 )
+
+// IsValidRole reports whether role is one of the defined roles.
+func IsValidRole(role string) bool {
+	switch role {
+	case RoleSuperAdmin, RoleDeptAdmin, RoleMember, RoleAuditor, RoleSecurityOfficer:
+		return true
+	}
+	return false
+}
 
 // User 用户模型
 type User struct {

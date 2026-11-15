@@ -75,6 +75,7 @@
   },
   "menu": {
     "dashboard": "Dashboard",
+    "findingStats": "Finding Statistics",
     "projects": "Projects",
     "scans": "Scans",
     "agentTasks": "Agent Tasks",
@@ -134,6 +135,8 @@
     "dept_admin": "Department Admin",
     "member": "Member",
     "auditor": "Auditor",
+    "security_officer": "Security Operations",
+    "securityOfficer": "Security Operations",
     "superAdmin": "Super Admin",
     "deptAdmin": "Department Admin"
   },
@@ -859,6 +862,7 @@
     "roleDeptAdmin": "Department Admin",
     "roleMember": "Member",
     "roleAuditor": "Auditor",
+    "roleSecurityOfficer": "Security Operations",
     "selectDepartment": "Select department",
     "initialPassword": "Initial Password",
     "atLeast8Chars": "At least 8 characters",

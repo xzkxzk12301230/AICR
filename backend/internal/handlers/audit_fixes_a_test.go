@@ -497,7 +497,6 @@ func TestFindingReviewQueueAndClusterMembershipAndWriteCheck(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer rawDB.Close()
-		rawMock.ExpectQuery(".").WillReturnRows(sqlmock.NewRows([]string{"department_id"}).AddRow(nil))
 		rawMock.ExpectQuery(".").WillReturnRows(sqlmock.NewRows([]string{
 			"id", "project_id", "scan_task_id", "title", "file_path", "line_number", "severity", "status", "verification_status", "confidence", "missing_evidence", "evidence_json",
 		}).AddRow(

@@ -6,7 +6,7 @@ import PageHeader from '@/components/PageHeader'
 import { LLMUsageCompact, TaskLLMUsage } from '@/components/LLMUsageSummary'
 import { PageStats, StatusPill, TableToolbar } from '@/components/Pills'
 import { consumeSSEStream, projectAPI, refreshAccessTokenSingleFlight, scanAPI } from '@/lib/api'
-import { useAuthStore } from '@/store/auth'
+import { useAuthStore, canModifyProjects } from '@/store/auth'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
 import { scanLLMProgress, scanOverallProgress } from '@/lib/scanProgress'
@@ -127,6 +127,8 @@ async function consumeScanStream(id: string, onEvent: (event: any) => void, sign
 }
 
 export default function Scans() {
+  // 安全运营只读：隐藏新建、暂停、继续、取消扫描
+  const writer = canModifyProjects(useAuthStore((s) => s.user?.role))
   const { t } = useTranslation()
   const navigate = useNavigate()
   const [loading, setLoading] = useState(true)
@@ -626,7 +628,7 @@ export default function Scans() {
         title={t('scans.title', '扫描中心')}
         description={t('scans.pageDesc', '查看与跟踪所有扫描任务')}
         extra={
-          <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenCreate}>{t('scans.createScan', '新建扫描')}</Button>
+          writer ? <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenCreate}>{t('scans.createScan', '新建扫描')}</Button> : undefined
         }
       />
       <PageStats
@@ -760,13 +762,13 @@ export default function Scans() {
                       {t('scans.exportReport', '导出报告')}
                     </Button>
                   </Dropdown>
-                  {['pending', 'running'].includes(r.status) && (
+                  {writer && ['pending', 'running'].includes(r.status) && (
                     <Button size="small" icon={<PauseCircleOutlined />} onClick={() => handlePause(r.id)}>{t('scans.pause', '暂停')}</Button>
                   )}
-                  {r.status === 'paused' && (
+                  {writer && r.status === 'paused' && (
                     <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => handleResume(r.id)}>{t('scans.resume', '继续')}</Button>
                   )}
-                  {['running', 'paused'].includes(r.status) && (
+                  {writer && ['running', 'paused'].includes(r.status) && (
                     <Button size="small" danger icon={<StopOutlined />} onClick={() => handleCancel(r.id)} />
                   )}
                 </Space>

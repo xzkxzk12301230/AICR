@@ -43,19 +43,12 @@ func (h *Handler) ListScans(c *gin.Context) {
 	query := h.DB.Model(&models.ScanTask{}).Preload("Project").Preload("User")
 	joinedProjects := false
 
-	// 权限过滤：非超管只能看到自己触发、自己拥有或本部门项目的扫描
-	if role != models.RoleSuperAdmin {
-		query = query.Joins("LEFT JOIN projects ON projects.id = scan_tasks.project_id")
-		joinedProjects = true
-
-		var user models.User
-		h.DB.Select("department_id").First(&user, "id = ?", userID)
-		if user.DepartmentID != nil {
-			query = query.Where("scan_tasks.user_id = ? OR projects.owner_id = ? OR projects.department_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID, *user.DepartmentID, userID)
-		} else {
-			query = query.Where("scan_tasks.user_id = ? OR projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID, userID)
-		}
+	// 权限过滤：统一走 access_scope.go，按扫描所属项目判断可见性
+	if !roleCanReadProjectData(role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
 	}
+	query = h.scopeByProjectColumn(query, role, userID, "scan_tasks.project_id")
 
 	if status != "" {
 		if status == "completed" {
@@ -563,27 +556,10 @@ func (h *Handler) ListFindings(c *gin.Context) {
 	})
 }
 
-// findingScopeDepartmentID returns the department used to widen the
-// cross-scan findings list; only dept_admin gets department-wide visibility.
-func (h *Handler) findingScopeDepartmentID(role, userID string) string {
-	if role != models.RoleDeptAdmin {
-		return ""
-	}
-	return h.userDepartmentID(userID)
-}
-
-// scopeAllFindingsToUser limits findings to projects the user owns or is a
-// member of; dept_admin additionally sees its department's projects (same
-// condition as ListProjects). Only super_admin is unscoped.
+// scopeAllFindingsToUser limits findings to the projects visible to role
+// (see access_scope.go). deptID is only used for dept_admin.
 func scopeAllFindingsToUser(query *gorm.DB, role, userID, deptID string) *gorm.DB {
-	if role == models.RoleSuperAdmin {
-		return query
-	}
-	query = query.Joins("LEFT JOIN projects ON projects.id = findings.project_id")
-	if role == models.RoleDeptAdmin && deptID != "" {
-		return query.Where("projects.department_id = ? OR projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", deptID, userID, userID)
-	}
-	return query.Where("projects.owner_id = ? OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = projects.id AND pm.user_id = ? AND pm.deleted_at IS NULL)", userID, userID)
+	return scopeByProjectColumnWith(query, query, role, userID, deptID, "findings.project_id")
 }
 
 // ListAllFindings 获取所有发现（跨扫描任务）
@@ -605,10 +581,14 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 	ruleID := strings.TrimSpace(c.Query("rule_id"))
 	search := strings.TrimSpace(c.Query("search"))
 
+	if !roleCanViewFindingDetail(role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "当前角色只能查看漏洞统计"})
+		return
+	}
 	query := h.DB.Model(&models.Finding{}).Preload("ScanTask").Preload("ScanTask.Project")
 
-	// 权限过滤：除超级管理员外所有角色都必须限定范围（含 dept_admin 及未知角色）
-	query = scopeAllFindingsToUser(query, role, userID, h.findingScopeDepartmentID(role, userID))
+	// 权限过滤：统一走 access_scope.go（super_admin/security_officer 全局，其余按项目范围）
+	query = h.scopeByProjectColumn(query, role, userID, "findings.project_id")
 
 	if severity != "" {
 		query = query.Where("findings.severity = ?", severity)
@@ -1653,52 +1633,6 @@ func (h *Handler) DownloadReport(c *gin.Context) {
 		payload = []byte(content)
 	}
 	c.Data(http.StatusOK, contentType, payload)
-}
-
-func (h *Handler) canAccessProject(c *gin.Context, project *models.Project) bool {
-	if project == nil {
-		return false
-	}
-
-	userID := middleware.GetUserID(c)
-	role := middleware.GetUserRole(c)
-	if role == models.RoleSuperAdmin {
-		return true
-	}
-	var projectMemberCount int64
-	h.DB.Model(&models.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, userID).Count(&projectMemberCount)
-	if projectMemberCount > 0 {
-		return true
-	}
-	if project.OwnerID == userID {
-		return true
-	}
-
-	var user models.User
-	if err := h.DB.Select("department_id").First(&user, "id = ?", userID).Error; err != nil {
-		return false
-	}
-	user.ID = userID
-	user.Role = role
-	return h.canUserAccessProject(&user, project)
-}
-
-func (h *Handler) canUserAccessProject(user *models.User, project *models.Project) bool {
-	if user == nil || project == nil {
-		return false
-	}
-	if user.Role == models.RoleSuperAdmin {
-		return true
-	}
-	var explicitMemberCount int64
-	h.DB.Model(&models.ProjectMember{}).Where("project_id = ? AND user_id = ?", project.ID, user.ID).Count(&explicitMemberCount)
-	if explicitMemberCount > 0 {
-		return true
-	}
-	if project.OwnerID == user.ID {
-		return true
-	}
-	return user.DepartmentID != nil && project.DepartmentID != nil && *user.DepartmentID == *project.DepartmentID
 }
 
 func isTerminalScanStatus(status string) bool {

@@ -119,6 +119,9 @@ func TestMemberActivationAuthority(t *testing.T) {
 		{"own-department", "dept_admin", "a", "a", "member", true},
 		{"other-department", "dept_admin", "a", "b", "member", false},
 		{"privileged-target", "dept_admin", "a", "a", "super_admin", false},
+		{"own-department-auditor", "dept_admin", "a", "a", "auditor", true},
+		{"other-department-auditor", "dept_admin", "a", "b", "auditor", false},
+		{"security-officer-target", "dept_admin", "a", "a", "security_officer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, mock := securityDB(t)

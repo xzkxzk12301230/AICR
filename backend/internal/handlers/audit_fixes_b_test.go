@@ -68,13 +68,11 @@ func bTestSQLRecorderDB(t *testing.T) (*gorm.DB, *[]string) {
 }
 
 func TestListScansQualifiesCreatedAtWhenJoined(t *testing.T) {
-	t.Run("non_super_admin_joins_projects_and_qualifies_created_at", func(t *testing.T) {
+	t.Run("non_super_admin_scopes_by_project_and_qualifies_created_at", func(t *testing.T) {
 		db, mock := securityDB(t)
-		mock.ExpectQuery(`SELECT "department_id" FROM "users"`).
-			WillReturnRows(sqlmock.NewRows([]string{"department_id"}).AddRow(nil))
-		mock.ExpectQuery(`SELECT count\(\*\) FROM "scan_tasks" LEFT JOIN projects ON projects\.id = scan_tasks\.project_id`).
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "scan_tasks" WHERE scan_tasks\.project_id IN \(SELECT sp\.id FROM projects AS sp`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-		mock.ExpectQuery(`SELECT .* FROM "scan_tasks" LEFT JOIN projects ON projects\.id = scan_tasks\.project_id .*ORDER BY scan_tasks\.created_at DESC`).
+		mock.ExpectQuery(`SELECT .* FROM "scan_tasks" WHERE scan_tasks\.project_id IN \(SELECT sp\.id FROM projects AS sp.*ORDER BY scan_tasks\.created_at DESC`).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 		c, w := bTestRecorderContext(http.MethodGet, "/scans?page=1&page_size=20", "")
@@ -102,8 +100,6 @@ func TestListScansQualifiesCreatedAtWhenJoined(t *testing.T) {
 
 	t.Run("query_error_returns_500_instead_of_empty_items_with_total", func(t *testing.T) {
 		db, mock := securityDB(t)
-		mock.ExpectQuery(`SELECT "department_id" FROM "users"`).
-			WillReturnRows(sqlmock.NewRows([]string{"department_id"}).AddRow(nil))
 		mock.ExpectQuery(`SELECT count\(\*\) FROM "scan_tasks"`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(4))
 		mock.ExpectQuery(`SELECT .* FROM "scan_tasks".*ORDER BY scan_tasks\.created_at DESC`).

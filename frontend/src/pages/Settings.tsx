@@ -292,7 +292,7 @@ function GeneralSettingsTab() {
 }
 
 // 审计日志组件
-function AuditLogTab() {
+export function AuditLogTab() {
   const [logs, setLogs] = useState<any[]>([])
   const [loading, setLoading] = useState(true)
   const { page, pageSize, setPage, handlePageChange } = useServerPagination(20)

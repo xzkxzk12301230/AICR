@@ -69,13 +69,33 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		public.GET("/auth/oauth/:provider/callback", h.OAuthCallback)
 	}
 
+	h.registerAuthenticatedRoutes(r)
+
+	// CI/CD API（使用 API Token 认证）
+	h.registerCICDRoutes(r.Group("/api/v1/cicd"))
+
+	// 健康检查
+	r.POST("/api/v1/webhooks/repositories/:webhook_id", h.ReceiveRepositoryWebhook)
+	r.GET("/health", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "AICR"})
+	})
+}
+
+// registerAuthenticatedRoutes mounts the JWT-authenticated API (authed,
+// admin and superAdmin groups). Role lists come from access_scope.go.
+func (h *Handler) registerAuthenticatedRoutes(r *gin.Engine) {
 	// 需要认证的路由
 	authed := r.Group("/api/v1")
 	authed.Use(middleware.JWTAuth(h.DB))
 	authed.Use(middleware.AuditLog(h.DB))
 	{
 		// 用户信息
-		canWrite := middleware.RequireRole("super_admin", "dept_admin", "member")
+		// Role lists live in access_scope.go. canWrite: project/scan/config
+		// writers (security_officer and auditor excluded). findingAudit: the
+		// finding audit actions, which security_officer may also perform; the
+		// handler still checks the concrete project via canAuditFindingProject.
+		canWrite := middleware.RequireRole(projectWriterRoles...)
+		findingAudit := middleware.RequireRole(findingAuditRoles...)
 		authed.GET("/license/machine-code", middleware.RequireRole("super_admin"), h.GetMachineCode)
 		projectWrite := h.requireProjectWrite()
 		projectWriteAllowDeleted := h.requireProjectWriteAllowDeleted()
@@ -170,8 +190,8 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		authed.GET("/agent-tasks/:task_id/events/list", h.GetAgentTaskEvents)
 		authed.GET("/agent-tasks/:task_id/findings", h.GetAgentTaskFindings)
 		authed.GET("/agent-tasks/:task_id/findings/:finding_id/chain", h.GetAgentTaskFindingChain)
-		authed.PATCH("/agent-tasks/:task_id/findings/:finding_id", canWrite, h.UpdateAgentTaskFinding)
-		authed.PATCH("/agent-tasks/:task_id/findings/:finding_id/status", canWrite, h.UpdateAgentTaskFindingStatus)
+		authed.PATCH("/agent-tasks/:task_id/findings/:finding_id", findingAudit, h.UpdateAgentTaskFinding)
+		authed.PATCH("/agent-tasks/:task_id/findings/:finding_id/status", findingAudit, h.UpdateAgentTaskFindingStatus)
 		authed.GET("/agent-tasks/:task_id/summary", h.GetAgentTaskSummary)
 		authed.GET("/agent-tasks/:task_id/agent-tree", h.GetAgentTaskTree)
 		authed.GET("/agent-tasks/:task_id/checkpoints", h.GetAgentTaskCheckpoints)
@@ -183,13 +203,14 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 
 		// 审计发现
 		authed.GET("/findings", h.ListAllFindings)
+		authed.GET("/findings/stats", h.GetFindingStats) // 仅计数；auditor 可用（全局）
 		authed.GET("/findings/review-queue", h.GetFindingReviewQueue)
-		authed.PUT("/finding-review-clusters/:cluster_id/status", canWrite, h.UpdateFindingReviewCluster)
+		authed.PUT("/finding-review-clusters/:cluster_id/status", findingAudit, h.UpdateFindingReviewCluster)
 		authed.GET("/findings/:id", h.GetFindingDetail)
 		authed.GET("/findings/:id/chain", h.GetFindingChain)
 		authed.POST("/findings/:id/fix-code", canWrite, h.GenerateFindingFixCode)
-		authed.PUT("/findings/:id", canWrite, h.UpdateFinding)
-		authed.POST("/findings/:id/false-positive-feedback", canWrite, h.SubmitFalsePositiveFeedback)
+		authed.PUT("/findings/:id", findingAudit, h.UpdateFinding)
+		authed.POST("/findings/:id/false-positive-feedback", findingAudit, h.SubmitFalsePositiveFeedback)
 		authed.DELETE("/findings/:id", canWrite, h.DeleteManualFinding)
 		authed.POST("/findings/:id/fix-proposals", canWrite, h.CreateFixProposal)
 		authed.PUT("/fix-proposals/:proposal_id/status", canWrite, h.UpdateFixProposalStatus)
@@ -255,13 +276,16 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		// LLM 供应商信息（所有认证用户可查看）
 		authed.GET("/llm/providers", middleware.RequireRole("super_admin"), h.GetLLMProviders)
 		authed.GET("/llm/providers/:provider", middleware.RequireRole("super_admin"), h.GetLLMProviderInfo)
-		authed.POST("/llm/test-connection", h.TestLLMConnection)
-		authed.POST("/llm/test-embedding", h.TestEmbeddingConnection)
+		authed.POST("/llm/test-connection", canWrite, h.TestLLMConnection)
+		authed.POST("/llm/test-embedding", canWrite, h.TestEmbeddingConnection)
 
 		// LLM 配置管理（权限分级：超管全局/部门管理员本部门/普通用户仅个人）
 		authed.GET("/llm/config", h.GetLLMConfig)
 		authed.POST("/llm/config", canWrite, h.SaveLLMConfig)
 		authed.DELETE("/llm/config/:id", canWrite, h.DeleteLLMConfig)
+
+		// 审计日志：super_admin 与 auditor 全局只读
+		authed.GET("/audit-logs", middleware.RequireRole(auditLogReaderRoles...), h.ListAuditLogs)
 	}
 
 	// 需要管理员权限的路由
@@ -307,9 +331,6 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		superAdmin.GET("/settings/auth", h.GetAuthSettings)
 		superAdmin.PUT("/settings/auth", h.UpdateAuthSettings)
 
-		// 审计日志
-		superAdmin.GET("/audit-logs", h.ListAuditLogs)
-
 		// License 管理（已激活后更换 License）
 		superAdmin.POST("/license/upload", h.UploadLicense)
 		superAdmin.GET("/database/export", h.DatabaseExport)
@@ -330,15 +351,6 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		superAdmin.POST("/sandbox/trivy-db/update", h.UpdateTrivyDB)
 		superAdmin.PUT("/sandbox/settings", h.UpdateSandboxSettings)
 	}
-
-	// CI/CD API（使用 API Token 认证）
-	h.registerCICDRoutes(r.Group("/api/v1/cicd"))
-
-	// 健康检查
-	r.POST("/api/v1/webhooks/repositories/:webhook_id", h.ReceiveRepositoryWebhook)
-	r.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok", "service": "AICR"})
-	})
 }
 
 // registerCICDRoutes mounts the API-token endpoints for CI/CD pipelines and
