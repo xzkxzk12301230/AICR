@@ -14,7 +14,7 @@ import (
 
 var navigationPackages = map[string]bool{
 	"laravel/framework": true, "laravel/jetstream": true, "laravel/socialite": true, "illuminate/database": true,
-	"league/commonmark": true,
+	"league/commonmark":  true,
 	"topthink/framework": true, "topthink/think-orm": true, "express": true, "mongoose": true,
 	"mongodb": true, "sequelize": true, "knex": true, "typeorm": true,
 	"shortid": true, "jsonwebtoken": true, "bcrypt": true, "bcryptjs": true, "crypto-js": true,
