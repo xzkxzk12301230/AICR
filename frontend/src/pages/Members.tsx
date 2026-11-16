@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Card, Table, Button, Modal, Form, Input, Select, Tag, Space, message, Popconfirm, Tabs, InputNumber, Avatar } from 'antd'
-import { PlusOutlined, EditOutlined, DeleteOutlined, KeyOutlined, CopyOutlined, LockOutlined, TeamOutlined, SyncOutlined } from '@ant-design/icons'
+import { PlusOutlined, EditOutlined, DeleteOutlined, KeyOutlined, CopyOutlined, LockOutlined, TeamOutlined, SyncOutlined, CheckCircleOutlined, StopOutlined } from '@ant-design/icons'
 import PageHeader from '@/components/PageHeader'
 import { StatusPill, PageStats, TableToolbar } from '@/components/Pills'
 import { memberAPI, projectAPI } from '@/lib/api'
+import { canDeleteMember, canToggleMemberStatus, creatableRoles } from '@/lib/memberPermissions'
 import { useAuthStore, ROLE_LABELS } from '@/store/auth'
 import { useTranslation } from 'react-i18next'
 import { DEFAULT_PAGE_SIZE_OPTIONS, useServerPagination } from '@/hooks/useServerPagination'
@@ -39,6 +40,7 @@ export default function Members() {
   const [rotateForm] = Form.useForm()
 
   const isSuperAdmin = user?.role === 'super_admin'
+  const creatable = creatableRoles(user)
 
   useEffect(() => {
     loadMembers()
@@ -115,6 +117,28 @@ export default function Members() {
     } catch {
       // The shared API interceptor reports the request error.
     }
+  }
+
+  const handleToggleStatus = (record: any) => {
+    const enable = !record.is_active
+    const name = record.full_name || record.username
+    Modal.confirm({
+      title: enable ? t('members.enableTitle', '启用账号') : t('members.disableTitle', '禁用账号'),
+      content: enable
+        ? t('members.enableConfirm', '确定启用 {{name}} 的账号？启用后该用户可以登录。').replace('{{name}}', name)
+        : t('members.disableConfirm', '确定禁用 {{name}} 的账号？禁用后该用户无法登录，已登录的会话会立即失效。').replace('{{name}}', name),
+      okButtonProps: enable ? undefined : { danger: true },
+      onOk: async () => {
+        try {
+          await memberAPI.updateStatus(record.id, enable)
+          message.success(enable ? t('members.enableSuccess', '已启用') : t('members.disableSuccess', '已禁用'))
+        } catch {
+          // The shared API interceptor reports the request error.
+        } finally {
+          loadMembers()
+        }
+      },
+    })
   }
 
   const handleResetPassword = (record: any) => {
@@ -246,14 +270,26 @@ export default function Members() {
                       {
                         title: t('members.action', '操作'),
                         key: 'action',
-                        width: 150,
+                        width: 190,
                         render: (_: any, r: any) => (
                           <Space>
                             <Button size="small" icon={<EditOutlined />} onClick={() => handleEdit(r)} />
                             <Button size="small" icon={<LockOutlined />} onClick={() => handleResetPassword(r)} />
-                            <Popconfirm title={t('members.deleteConfirm', '确定删除？')} onConfirm={() => handleDelete(r.id)}>
-                              <Button size="small" danger icon={<DeleteOutlined />} />
-                            </Popconfirm>
+                            {canToggleMemberStatus(user, r) && (
+                              <Button
+                                size="small"
+                                danger={r.is_active}
+                                icon={r.is_active ? <StopOutlined /> : <CheckCircleOutlined />}
+                                title={r.is_active ? t('members.disable', '禁用') : t('members.enable', '启用')}
+                                aria-label={r.is_active ? t('members.disable', '禁用') : t('members.enable', '启用')}
+                                onClick={() => handleToggleStatus(r)}
+                              />
+                            )}
+                            {canDeleteMember(user, r) && (
+                              <Popconfirm title={t('members.deleteConfirm', '确定删除？')} onConfirm={() => handleDelete(r.id)}>
+                                <Button size="small" danger icon={<DeleteOutlined />} />
+                              </Popconfirm>
+                            )}
                           </Space>
                         ),
                       },
@@ -354,9 +390,9 @@ export default function Members() {
                 { value: 'super_admin', label: t('members.roleSuperAdmin', '超级管理员'), disabled: !isSuperAdmin },
                 { value: 'dept_admin', label: t('members.roleDeptAdmin', '部门管理员'), disabled: !isSuperAdmin },
                 { value: 'member', label: t('members.roleMember', '普通成员') },
-                // 安全运营、审计员只能由超级管理员授予
+                // 安全运营只能由超级管理员授予；部门管理员可新建本部门审计员，但不能把已有成员改为审计员
                 { value: 'security_officer', label: t('members.roleSecurityOfficer', '安全运营'), disabled: !isSuperAdmin },
-                { value: 'auditor', label: t('members.roleAuditor', '审计员'), disabled: !isSuperAdmin },
+                { value: 'auditor', label: t('members.roleAuditor', '审计员'), disabled: !(isSuperAdmin || (!editing && creatable.includes('auditor'))) },
               ]}
             />
           </Form.Item>

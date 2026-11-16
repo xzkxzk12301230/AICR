@@ -68,8 +68,8 @@ func (h *Handler) CreateMember(c *gin.Context) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员未绑定部门"})
 			return
 		}
-		if !roleGrantableBy(currentRole, req.Role) {
-			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员只能创建普通成员；部门管理员、安全运营、审计员仅超级管理员可授予"})
+		if !roleCreatableBy(currentRole, req.Role) {
+			c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员只能创建本部门的普通成员或审计员；部门管理员、安全运营仅超级管理员可授予"})
 			return
 		}
 		if req.DepartmentID != nil && *req.DepartmentID != *admin.DepartmentID {
@@ -190,6 +190,10 @@ func (h *Handler) DeleteMember(c *gin.Context) {
 	if !h.requireCanManageMember(c, &user) {
 		return
 	}
+	if !roleDeletableBy(middleware.GetUserRole(c), user.Role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员不能删除审计员，只能禁用或启用"})
+		return
+	}
 
 	h.DB.Delete(&user)
 	h.recordAuditLog(currentID, "delete_member", "user", id, c)
@@ -215,6 +219,10 @@ func (h *Handler) UpdateMemberRole(c *gin.Context) {
 		return
 	}
 	if !h.requireCanManageMember(c, &user) {
+		return
+	}
+	if !roleChangeableBy(currentRole, user.Role, req.Role) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员不能修改审计员或将成员改为其他角色"})
 		return
 	}
 
@@ -382,8 +390,10 @@ func (h *Handler) canManageMember(c *gin.Context, target *models.User) bool {
 		return false
 	}
 	// dept_admin manages member and auditor accounts of its own department
-	// (roleManageableBy); granting auditor stays with super_admin
-	// (roleGrantableBy).
+	// (roleManageableBy); it creates auditors only in its own department
+	// (roleCreatableBy), never changes an auditor's role or turns a member
+	// into an auditor (roleChangeableBy) and never deletes an auditor
+	// (roleDeletableBy).
 	return roleManageableBy(role, target.Role)
 }
 

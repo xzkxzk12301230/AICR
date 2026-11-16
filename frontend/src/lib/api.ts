@@ -581,6 +581,7 @@ export const memberAPI = {
   create: (data: any) => api.post('/members', data),
   update: (id: string, data: any) => api.put(`/members/${id}`, data),
   delete: (id: string) => api.delete(`/members/${id}`),
+  updateStatus: (id: string, isActive: boolean) => api.put(`/members/${id}/status`, { is_active: isActive }),
   resetPassword: (id: string) => api.post(`/members/${id}/reset-password`),
   resetPasswordWithValue: (id: string, password?: string) => api.post(`/members/${id}/reset-password`, { password }),
   listDepartments: () => api.get('/departments'),
