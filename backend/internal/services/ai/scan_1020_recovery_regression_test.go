@@ -15,19 +15,25 @@ import (
 // The 1020 SSE logs repeatedly returned length, 8192 reasoning tokens and no
 // content in business_chain_audit. Exercise the real HTTP adapter, durable
 // budget wrapper, completion recovery and strict check validator together.
+// Reasoning that consumed the budget is first answered without thinking at
+// the same budget (see thinkingFirstRecoveryEligible), not with a larger one.
 func TestScan1020BusinessChainRecoversReasoningOnlyCompletion(t *testing.T) {
 	var limits []int
+	var thinking []bool
 	var prompts [][]Message
 	var response string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			MaxTokens int       `json:"max_tokens"`
-			Messages  []Message `json:"messages"`
+			MaxTokens int             `json:"max_tokens"`
+			Messages  []Message       `json:"messages"`
+			Template  map[string]bool `json:"chat_template_kwargs"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
 		limits = append(limits, body.MaxTokens)
+		enabled, set := body.Template["enable_thinking"]
+		thinking = append(thinking, !set || enabled)
 		prompts = append(prompts, body.Messages)
 		if len(limits) == 1 {
 			fmt.Fprint(w, `{"choices":[{"message":{"reasoning_content":"reasoning only"},"finish_reason":"length"}]}`)
@@ -48,17 +54,17 @@ func TestScan1020BusinessChainRecoversReasoningOnlyCompletion(t *testing.T) {
 		return nil
 	}
 	got := RunBusinessChainAudits(WithLLMTaskID(context.Background(), t.Name()), adapter, input)[0]
-	if got.Status != "completed" || got.Calls != 1 || got.ProviderCalls != 2 || len(limits) != 2 || limits[0] != 8192 || limits[1] != 16384 {
-		t.Fatalf("business chain bypassed completion recovery: limits=%v result=%+v", limits, got)
+	if got.Status != "completed" || got.Calls != 1 || got.ProviderCalls != 2 || len(limits) != 2 || limits[0] != 8192 || limits[1] != 8192 || !thinking[0] || thinking[1] {
+		t.Fatalf("business chain bypassed completion recovery: limits=%v thinking=%v result=%+v", limits, thinking, got)
 	}
 	a, _ := json.Marshal(prompts[0])
 	b, _ := json.Marshal(prompts[1])
 	if string(a) != string(b) || base.params.MaxTokens != 8192 {
 		t.Fatal("completion recovery changed selected source or shared provider config")
 	}
-	// The durable meter charges the raised output limit, not 8192 twice.
-	// Same prompt both times, so the second reservation is exactly 8192 larger.
-	if reservations[2]-2*reservations[1] != 8192 || saved.Result.ProviderCalls != 2 || saved.Result.ReservedTokens != got.ReservedTokens {
+	// The durable meter charges every physical attempt: same prompt and the
+	// same output limit both times, so the second reservation doubles the first.
+	if reservations[2] != 2*reservations[1] || saved.Result.ProviderCalls != 2 || saved.Result.ReservedTokens != got.ReservedTokens {
 		t.Fatalf("completion recovery escaped durable budgets: %+v", saved.Result)
 	}
 }

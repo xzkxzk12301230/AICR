@@ -1,0 +1,304 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+// thinkingFirstFixture models the production failure: with thinking on, the
+// reply spends the whole budget on reasoning and returns no content unless
+// the budget reaches `need`. noThink is how a thinking-disabled request is
+// treated: "answer", "partial" (answer begun, cut off below partialNeed),
+// "ignore" (still thinks) or "reject" (400).
+type thinkingFirstFixture struct {
+	need        int
+	noThink     string
+	partialNeed int
+	calls       []ceilingCall
+}
+
+func (f *thinkingFirstFixture) Name() string { return SECLLMProvider }
+func (f *thinkingFirstFixture) ChatStream(context.Context, []Message, func(string)) error {
+	return nil
+}
+func (f *thinkingFirstFixture) Chat(ctx context.Context, _ []Message) (string, error) {
+	call := ceilingCall{output: requestCompletionTokens(ctx, 8192), noThinking: thinkingDisabledRequested(ctx)}
+	f.calls = append(f.calls, call)
+	if call.noThinking {
+		switch f.noThink {
+		case "answer":
+			return "direct answer", nil
+		case "partial":
+			if call.output >= f.partialNeed {
+				return "direct complete", nil
+			}
+			markCompletionTruncated(ctx)
+			return `{"verification_status":`, nil
+		case "reject":
+			return "", errors.New("LLM error 400: unexpected chat_template_kwargs")
+		}
+	}
+	if f.need > 0 && call.output >= f.need {
+		return "complete", nil
+	}
+	markCompletionReasoning(ctx, 4096)
+	return "", errEmptyCompletionTruncated
+}
+
+func thinkingFirstAdapter(f *thinkingFirstFixture) LLMAdapter {
+	return &budgetedAdapter{base: f, budget: NewPromptBudget(250000, 8192)}
+}
+
+func TestReasoningExhaustionFirstRetriesWithoutThinkingAtTheSameBudget(t *testing.T) {
+	for _, stage := range []string{"analyzer", "confirmer", "business_chain_audit", "scanner"} {
+		t.Run(stage, func(t *testing.T) {
+			isolateCompletionRouteLimits(t)
+			f := &thinkingFirstFixture{noThink: "answer"}
+			got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), stage, 1), thinkingFirstAdapter(f), nil)
+			want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}}
+			if got != "direct answer" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
+				t.Fatalf("reasoning exhaustion escalated instead of answering without thinking: %q %v %t %+v", got, err, truncated, f.calls)
+			}
+		})
+	}
+}
+
+func TestThinkingDisabledAnswerCutOffThenEscalates(t *testing.T) {
+	isolateCompletionRouteLimits(t)
+	f := &thinkingFirstFixture{noThink: "partial", partialNeed: 16384}
+	got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "analyzer", 1), thinkingFirstAdapter(f), nil)
+	want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}, {output: 16384, noThinking: true}}
+	if got != "direct complete" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("a started thinking-disabled answer was not given more room: %q %v %t %+v", got, err, truncated, f.calls)
+	}
+}
+
+func TestRouteWithoutThinkingSwitchResumesBudgetEscalation(t *testing.T) {
+	for _, mode := range []string{"ignore", "reject"} {
+		t.Run(mode, func(t *testing.T) {
+			isolateCompletionRouteLimits(t)
+			f := &thinkingFirstFixture{noThink: mode, need: 16384}
+			got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "confirmer", 1), thinkingFirstAdapter(f), nil)
+			want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}, {output: 16384}}
+			if got != "complete" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
+				t.Fatalf("a route that cannot disable thinking lost the old recovery: %q %v %t %+v", got, err, truncated, f.calls)
+			}
+			// The route is remembered; the next unit escalates directly.
+			f.calls = nil
+			_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "confirmer", 2), thinkingFirstAdapter(f), nil)
+			if want := []ceilingCall{{output: 8192}, {output: 16384}}; !reflect.DeepEqual(f.calls, want) {
+				t.Fatalf("a route without the switch was asked again: %+v", f.calls)
+			}
+		})
+	}
+}
+
+func TestOtherStagesKeepEscalatingOnReasoningExhaustion(t *testing.T) {
+	isolateCompletionRouteLimits(t)
+	f := &thinkingFirstFixture{noThink: "answer", need: 16384}
+	got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "remediation", 1), thinkingFirstAdapter(f), nil)
+	want := []ceilingCall{{output: 8192}, {output: 16384}}
+	if got != "complete" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("non-structured stage changed recovery: %q %v %t %+v", got, err, truncated, f.calls)
+	}
+}
+
+func TestReasoningExhaustionAnsweredWithoutThinkingDoesNotRaiseStageStart(t *testing.T) {
+	isolateCompletionRouteLimits(t)
+	f := &thinkingFirstFixture{noThink: "answer"}
+	for unit := 0; unit < 2*completionStageMinSamples; unit++ {
+		_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "analyzer", unit), thinkingFirstAdapter(f), nil)
+	}
+	f.calls = nil
+	_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "analyzer", 999), thinkingFirstAdapter(f), nil)
+	if len(f.calls) == 0 || f.calls[0].output != 8192 {
+		t.Fatalf("reasoning exhaustion taught the stage a larger start: %+v", f.calls)
+	}
+}
+
+func reasoningBudgetServer(t *testing.T, reject bool, bodies *[]map[string]interface{}) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]interface{}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		*bodies = append(*bodies, body)
+		if _, ok := body["thinking_budget"]; ok && reject {
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `{"error":{"message":"unknown field thinking_budget"}}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"message":{"content":"{}"},"finish_reason":"stop"}]}`)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestReasoningBudgetFieldIsOptInForStructuredStages(t *testing.T) {
+	var bodies []map[string]interface{}
+	server := reasoningBudgetServer(t, false, &bodies)
+	adapter := func() *OpenAIAdapter {
+		return &OpenAIAdapter{provider: SECLLMProvider, baseURL: server.URL, apiKey: secFixtureKey, model: "agent", params: llmParams{MaxTokens: 16384}, timeout: time.Second}
+	}
+	analyzer := WithLLMRequestMetadata(context.Background(), LLMRequestMetadata{Stage: "analyzer"})
+
+	if _, err := adapter().Chat(analyzer, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AICR_LLM_REASONING_BUDGET_FIELD", "thinking_budget")
+	if _, err := adapter().Chat(analyzer, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter().Chat(context.WithValue(analyzer, completionTokensContextKey{}, 32768), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter().Chat(WithLLMRequestMetadata(context.Background(), LLMRequestMetadata{Stage: "remediation"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapter().Chat(withThinkingDisabled(analyzer), nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AICR_LLM_REASONING_BUDGET_PERCENT", "50")
+	if _, err := adapter().Chat(analyzer, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AICR_LLM_REASONING_BUDGET_FIELD", "max_tokens") // owned field: ignored
+	if _, err := adapter().Chat(analyzer, nil); err != nil {
+		t.Fatal(err)
+	}
+	var got []interface{}
+	for _, body := range bodies {
+		got = append(got, body["thinking_budget"])
+	}
+	want := []interface{}{nil, float64(10649), float64(21299), nil, nil, float64(8192), nil}
+	if !reflect.DeepEqual(got, want) || bodies[6]["max_tokens"] != float64(16384) {
+		t.Fatalf("reasoning budget field = %v, want %v", got, want)
+	}
+}
+
+func TestRejectedReasoningBudgetFieldIsDroppedForTheRoute(t *testing.T) {
+	t.Setenv("AICR_LLM_REASONING_BUDGET_FIELD", "thinking_budget")
+	var bodies []map[string]interface{}
+	server := reasoningBudgetServer(t, true, &bodies)
+	a := &OpenAIAdapter{provider: SECLLMProvider, baseURL: server.URL, apiKey: secFixtureKey, model: "agent", params: llmParams{MaxTokens: 16384}, timeout: time.Second}
+	ctx := WithLLMRequestMetadata(context.Background(), LLMRequestMetadata{Stage: "confirmer"})
+	for i := 0; i < 2; i++ {
+		if got, err := a.Chat(ctx, nil); err != nil || got != "{}" {
+			t.Fatalf("rejected optional field failed the request: %q %v", got, err)
+		}
+	}
+	if len(bodies) != 3 || bodies[0]["thinking_budget"] == nil || bodies[1]["thinking_budget"] != nil || bodies[2]["thinking_budget"] != nil {
+		t.Fatalf("rejected field was resent: %v", bodies)
+	}
+}
+
+func TestSSEReadInterruptionsAreTransientUnlessCanceled(t *testing.T) {
+	for _, err := range []error{
+		fmt.Errorf("LLM SSE 读取中断: %w", io.ErrUnexpectedEOF),
+		fmt.Errorf("LLM SSE 读取中断: read tcp 10.0.0.1:5000->10.0.0.2:80: read: connection timed out"),
+		fmt.Errorf("LLM SSE 读取中断: read tcp 10.0.0.1:5000->10.0.0.2:80: read: connection reset by peer"),
+		fmt.Errorf("LLM SSE 读取中断: read tcp 10.0.0.1:5000->10.0.0.2:80: i/o timeout"),
+		fmt.Errorf("LLM SSE 读取中断: %w", errLLMStreamIdle),
+		fmt.Errorf("LLM SSE 未收到完整结束标记: %w", io.ErrUnexpectedEOF),
+	} {
+		if !isTransientLLMError(err) {
+			t.Errorf("SSE interruption not retryable: %v", err)
+		}
+	}
+	for _, err := range []error{
+		fmt.Errorf("LLM SSE 读取中断: %w", context.Canceled),
+		fmt.Errorf("LLM SSE 读取中断: %w", context.DeadlineExceeded),
+		errEmptyCompletionTruncated,
+	} {
+		if isTransientLLMError(err) {
+			t.Errorf("non-transport failure retried: %v", err)
+		}
+	}
+}
+
+func TestIdleTimeoutBodyAbortsAStalledRead(t *testing.T) {
+	reader, writer := io.Pipe()
+	body := newIdleTimeoutBody(reader)
+	body.arm(50 * time.Millisecond)
+	go func() { _, _ = writer.Write([]byte("data: {}\n\n")) }()
+	buf := make([]byte, 64)
+	if n, err := body.Read(buf); n == 0 || err != nil {
+		t.Fatalf("first event lost: %d %v", n, err)
+	}
+	started := time.Now()
+	if _, err := body.Read(buf); !errors.Is(err, errLLMStreamIdle) || time.Since(started) > 2*time.Second {
+		t.Fatalf("stalled stream was not aborted: %v after %s", err, time.Since(started))
+	}
+	_ = body.Close()
+}
+
+func TestIdleTimeoutBodyUnarmedNeverFires(t *testing.T) {
+	body := newIdleTimeoutBody(io.NopCloser(strings.NewReader("{}")))
+	body.arm(0)
+	time.Sleep(20 * time.Millisecond)
+	if data, err := io.ReadAll(body); err != nil || string(data) != "{}" {
+		t.Fatalf("disabled watchdog changed the body: %q %v", data, err)
+	}
+}
+
+func TestSSEIdleTimeoutSetting(t *testing.T) {
+	for raw, want := range map[string]time.Duration{"": 120 * time.Second, "0": 0, "45": 45 * time.Second, "bad": 120 * time.Second, "-1": 120 * time.Second} {
+		t.Setenv("AICR_LLM_SSE_IDLE_TIMEOUT_SECONDS", raw)
+		if got := llmSSEIdleTimeout(); got != want {
+			t.Errorf("%q: got %s want %s", raw, got, want)
+		}
+	}
+}
+
+// A gateway that stops sending mid-stream is abandoned after the idle limit
+// and the request is resent through the ordinary transient retry.
+func TestStalledSSEStreamIsRetried(t *testing.T) {
+	t.Setenv("AICR_LLM_SSE_IDLE_TIMEOUT_SECONDS", "1")
+	prior := llmTransientRetryDelays
+	llmTransientRetryDelays = []time.Duration{0}
+	t.Cleanup(func() { llmTransientRetryDelays = prior })
+	release := make(chan struct{})
+	defer close(release)
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		if calls == 1 {
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n\n")
+			w.(http.Flusher).Flush()
+			select { // hang like the production gateway
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{}\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+	a := &OpenAIAdapter{provider: SECLLMProvider, baseURL: server.URL, apiKey: secFixtureKey, model: "agent", params: llmParams{MaxTokens: 1024}, streamResponses: true, timeout: 30 * time.Second}
+	started := time.Now()
+	got, err := ChatWithTransientRetry(context.Background(), a, nil)
+	if err != nil || got != "{}" || calls != 2 || time.Since(started) > 10*time.Second {
+		t.Fatalf("stalled stream was not retried: %q %v calls=%d after %s", got, err, calls, time.Since(started))
+	}
+}
+
+func TestLLMClientsUseKeepaliveTransport(t *testing.T) {
+	client := newLLMHTTPClient(time.Minute)
+	if client.Transport != llmHTTPTransport || client.Timeout != time.Minute || llmHTTPTransport.DialContext == nil {
+		t.Fatal("LLM client does not use the dedicated keepalive transport")
+	}
+	if http.DefaultTransport == http.RoundTripper(llmHTTPTransport) {
+		t.Fatal("process-wide transport was replaced")
+	}
+}

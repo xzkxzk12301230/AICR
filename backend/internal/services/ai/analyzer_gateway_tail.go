@@ -55,6 +55,9 @@ func RecoveryExperimentSettings() map[string]interface{} {
 		"verification_initial_output_tokens": verificationInitialOutputSetting(),
 		"analyzer_gateway_split_retry":       analyzerGatewaySplitEnabled(),
 		"analyzer_gateway_tail_retry":        analyzerGatewayExperimentEnabled(),
+		"reasoning_budget_field":             llmReasoningBudgetField(),
+		"reasoning_budget_percent":           llmReasoningBudgetPercent(),
+		"sse_idle_timeout_seconds":           int(llmSSEIdleTimeout().Seconds()),
 	}
 }
 
