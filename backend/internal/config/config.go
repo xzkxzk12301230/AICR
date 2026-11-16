@@ -126,11 +126,15 @@ type AppConfig struct {
 	AIAgentGlobalConcurrency  int
 	AIAgentPerTaskConcurrency int
 	AIAgentPerTaskBurst       int
-	AIAgentRequestsPerSecond  float64
-	AIAgentScannerBatchMax    int
-	AIAgentScannerModel       string
-	AIAgentAnalyzerModel      string
-	AIAgentConfirmerModel     string
+	// AIAgentFairShareMin is the minimum per-task share of the provider limit
+	// while several scans contend (per-task cap = max(this, limit/tasks)).
+	// 0 disables fair sharing; a single running scan is never capped by it.
+	AIAgentFairShareMin      int
+	AIAgentRequestsPerSecond float64
+	AIAgentScannerBatchMax   int
+	AIAgentScannerModel      string
+	AIAgentAnalyzerModel     string
+	AIAgentConfirmerModel    string
 	// High-impact review: adversarial refutation of Critical/High
 	// confirmations and an optional second, independent model.
 	AIAgentAdversarialReview     bool
@@ -269,6 +273,7 @@ func Load() error {
 		AIAgentGlobalConcurrency:     getEnvInt("AI_AGENT_GLOBAL_CONCURRENCY", getEnvInt("AI_AGENT_CONCURRENCY", 8)),
 		AIAgentPerTaskConcurrency:    getEnvInt("AI_AGENT_PER_TASK_CONCURRENCY", 2),
 		AIAgentPerTaskBurst:          getEnvInt("AI_AGENT_PER_TASK_BURST", 4),
+		AIAgentFairShareMin:          getEnvInt("AI_AGENT_FAIR_SHARE_MIN", 2),
 		AIAgentRequestsPerSecond:     getEnvFloat("AI_AGENT_REQUESTS_PER_SECOND", 4.0),
 		AIAgentScannerBatchMax:       getEnvInt("AI_AGENT_SCANNER_BATCH_MAX", 16),
 		AIAgentScannerModel:          getEnv("AI_AGENT_SCANNER_MODEL", ""),
