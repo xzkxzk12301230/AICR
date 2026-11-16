@@ -48,8 +48,10 @@ type repeatedLookupAdapter struct {
 	requests [][]EvidenceRequest
 }
 
-func (a *repeatedLookupAdapter) Name() string                                              { return "fixture" }
-func (a *repeatedLookupAdapter) ChatStream(context.Context, []Message, func(string)) error { return nil }
+func (a *repeatedLookupAdapter) Name() string { return "fixture" }
+func (a *repeatedLookupAdapter) ChatStream(context.Context, []Message, func(string)) error {
+	return nil
+}
 func (a *repeatedLookupAdapter) Chat(_ context.Context, messages []Message) (string, error) {
 	a.prompts = append(a.prompts, messages[len(messages)-1].Content)
 	reqs := a.requests[min(a.calls, len(a.requests)-1)]

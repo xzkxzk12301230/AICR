@@ -331,7 +331,9 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		facts.chains.ExternalUnknownChecks += result.ExternalUnknownChecks
 		if result.Status != "completed" {
 			facts.chains.Incomplete++
-			for _, gap := range result.Gaps {
+			// Same membership basis as the business_chain_audit partial
+			// reason text, so "源码输入窗口不足" etc. agree in both places.
+			for _, gap := range ai.BusinessChainDiagnosticGaps(result) {
 				countInto(facts.chainGaps, gap, "")
 			}
 		}

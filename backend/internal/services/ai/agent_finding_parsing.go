@@ -127,6 +127,24 @@ func repairFindingInputs(ctx context.Context, llm LLMAdapter, messages []Message
 	return normalized
 }
 
+// findingValidationDropReason explains why validateFindingInputs omitted a
+// finding WITHOUT a validation error (negative or generic identity). Those
+// omissions deliberately stay out of validationErrors so they never trigger a
+// repair pass; callers that must report a failure use this instead of an empty
+// reason.
+func findingValidationDropReason(finding FindingInput, input AgentInput) string {
+	switch {
+	case IsNegativeFindingIdentity(finding.Title) || IsNegativeFindingIdentity(finding.Category) || IsNegativeFindingIdentity(finding.VulnerabilityType):
+		return "dropped: title/category/vulnerability_type states that no vulnerability exists (negative identity)"
+	case hasOnlyGenericFindingIdentity(finding.Title, finding.Category, finding.VulnerabilityType) && LocalizedCWEIdentity(finding.CWE, "zh-CN") == "":
+		return "dropped: only a generic title/category without a recognizable CWE; no concrete vulnerability type to validate"
+	}
+	if _, errs := validateFindingInputs([]FindingInput{finding}, input); len(errs) > 0 {
+		return strings.Join(errs, "; ")
+	}
+	return "dropped: finding did not satisfy the evidence contract (no specific validation error reported)"
+}
+
 func validateFindingInputs(findings []FindingInput, input AgentInput) ([]FindingInput, []string) {
 	if len(findings) == 0 {
 		return nil, nil

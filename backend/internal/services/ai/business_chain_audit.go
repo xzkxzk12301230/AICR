@@ -182,14 +182,21 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	if output.Metadata == nil {
 		output.Metadata = map[string]interface{}{}
 	}
-	failed, unknown, externalUnknown, calls, candidates := 0, 0, 0, 0, 0
+	// unknown counts unknown checks of INCOMPLETE jobs only, so it is on the
+	// same basis as the "N 个…未完成" alert it is reported in. A completed job
+	// can retain an unknown check (e.g. candidate verification deferred);
+	// those are reported separately as unknown_checks_all.
+	failed, unknown, unknownAll, externalUnknown, calls, candidates := 0, 0, 0, 0, 0, 0
 	for _, result := range results {
 		if result.Status != "completed" {
 			failed++
 		}
 		for _, check := range result.Checks {
 			if check.Status == "unknown" {
-				unknown++
+				unknownAll++
+				if result.Status != "completed" {
+					unknown++
+				}
 			}
 		}
 		externalUnknown += result.ExternalUnknownChecks
@@ -199,7 +206,7 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	}
 	gapCounts, gapSummary := businessChainIncompleteSummary(results)
 	detailCounts, detailSummary := businessChainIncompleteDetails(results)
-	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "unknown_checks": unknown, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
+	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "unknown_checks": unknown, "unknown_checks_counting": "incomplete_jobs_only", "unknown_checks_all": unknownAll, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
 	output.Summary += fmt.Sprintf("；独立业务链审计 %d/%d 完成，新增候选 %d", len(results)-failed, len(results), candidates)
 	if failed > 0 {
 		_, prior := agentOutputPartial(output)
@@ -210,7 +217,7 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 		if detailSummary != "" {
 			details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + detailSummary
 		}
-		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点", failed, gapSummary, unknown, details))
+		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点", failed, gapSummary, unknown, details))
 	}
 	return output, nil
 }
