@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v11-49k-opt-in-output"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v12-thinking-off-first"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -320,6 +320,9 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=runaway_resample output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
 	}
 	var prior string
+	// thinkingFirstTried: the empty-truncation thinking-disabled retry was
+	// sent; thinkingFirstPending: its reply is the one being handled now.
+	thinkingFirstTried, thinkingFirstPending := false, false
 	for attempt := 0; ; attempt++ {
 		requestCtx := ctx
 		if output > budget.MaxOutput {
@@ -333,8 +336,25 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if errors.Is(err, errEmptyCompletionTruncated) {
 			err = nil
 		}
-		if thinkingDisabledRequested(ctx) {
+		if thinkingDisabledRequested(ctx) && !thinkingFirstPending {
 			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
+		}
+		if thinkingFirstPending {
+			thinkingFirstPending = false
+			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
+			switch {
+			case err != nil || !truncated:
+				return response, err, truncated
+			case strings.TrimSpace(response) != "" && observation.reasoningChars == 0:
+				// The answer began without thinking but needs more room:
+				// escalate below with thinking still disabled.
+			default:
+				// The route refused or ignored the switch, or still produced
+				// nothing: resume the thinking path where the first reply left
+				// it, exactly as before this retry existed.
+				ctx = context.WithValue(ctx, thinkingDisabledContextKey{}, false)
+				response, err, truncated = prior, nil, true
+			}
 		}
 		if err != nil && output > completionStandardCeiling && ctx.Err() == nil && isProviderRequestTimeout(err) && adapter != nil && adapter.Name() == SECLLMProvider {
 			// The route could not deliver this budget within the request
@@ -362,8 +382,20 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			standard = min(standard, ceiling)
 			continue
 		}
+		reasoningSpent := observation.reasoningChars > 0 || observation.reportedReasoningTokens != nil && *observation.reportedReasoningTokens > 0
+		thinkingFirst := !thinkingFirstTried && err == nil && truncated && strings.TrimSpace(response) == "" && reasoningSpent && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 		if attempt == 0 && err == nil {
-			recordStageFirstAttempt(stageScope, output, truncated)
+			// Reasoning that consumed the whole budget is answered without
+			// thinking, not with a larger budget: do not teach the stage to
+			// start higher from it.
+			recordStageFirstAttempt(stageScope, output, truncated && !thinkingFirst)
+		}
+		if thinkingFirst {
+			thinkingFirstTried, thinkingFirstPending = true, true
+			ctx = withThinkingDisabled(ctx)
+			prior = response
+			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=thinking_disabled_first output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
+			continue
 		}
 		if err == nil && (truncated || output > budget.MaxOutput) {
 			// Remember an accepted numeric budget, never a model failure or verdict.
@@ -397,7 +429,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=single_verification_resample output_tokens=%d", llmTaskID(ctx), metadata.Stage, metadata.UnitID, output)
 			continue
 		}
-		if runaway && runawayResampleRequested(ctx) && scope != "" && !routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route) {
+		if runaway && runawayResampleRequested(ctx) && scope != "" && !thinkingFirstTried && !routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route) {
 			ctx = withThinkingDisabled(ctx)
 			prior = response
 			output = min(ceiling, max(budget.MaxOutput, 8192)) // a direct answer is short
@@ -418,6 +450,19 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s output_tokens_before=%d output_tokens_after=%d reason=%s attempt=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, next, reason, attempt+1)
 		output = next
 	}
+}
+
+// Production scans: 4425 of 4488 LLM failures in the analyzer, confirmer,
+// business_chain_audit and scanner stages were replies whose reasoning used
+// the whole output budget (finish_reason=length, no content, reasoning
+// observed), and escalating to 32K/49K mostly bought more reasoning. For these structured-JSON stages
+// the first recovery of such a reply is the same request at the same budget
+// with thinking disabled; budget escalation follows only when that answer
+// started but was cut off, or when the route cannot switch thinking off.
+func thinkingFirstRecoveryEligible(ctx context.Context, adapter LLMAdapter, scope, route string) bool {
+	return adapter != nil && adapter.Name() == SECLLMProvider && scope != "" &&
+		structuredJSONStage(llmRequestMetadata(ctx).Stage) && !thinkingDisabledRequested(ctx) &&
+		!routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route)
 }
 
 // Opt-in single-variable experiment, not a new universal default. Keep the

@@ -479,11 +479,17 @@ func isTransientLLMError(err error) bool {
 	if errors.Is(err, errCompletionProtocol) {
 		return true
 	}
+	if errors.Is(err, errLLMStreamIdle) {
+		return true // the stalled attempt was abandoned; resend it
+	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{
 		"unexpected eof", " eof", "eof", "server misbehaving", "no such host",
 		"temporary failure", "connection reset", "connection refused", "broken pipe",
 		"tls handshake timeout", "i/o timeout", "timeout awaiting response headers",
+		// A stream that dies mid-reply (gateway or TCP keepalive gave up) is a
+		// transport failure for every stage, not a model or prompt failure.
+		"connection timed out", "read timeout", "llm sse 读取中断",
 		"llm error 429", "llm error 500", "llm error 502", "llm error 503", "llm error 504",
 		"admission_rejected", "admission rejected", "no endpoint satisfies capacity limits",
 		"provider returned an empty response",

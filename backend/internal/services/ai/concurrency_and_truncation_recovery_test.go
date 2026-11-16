@@ -65,9 +65,17 @@ func TestQueueWatchdogRetainsPositionWhileProviderProgresses(t *testing.T) {
 	}
 }
 
+// A structured-JSON stage answers reasoning-only exhaustion without thinking
+// at the same budget; other stages keep growing the budget with thinking on.
+// Either way the selected source is resent unchanged.
 func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
-	for _, stream := range []bool{false, true} {
-		t.Run(fmt.Sprint(stream), func(t *testing.T) {
+	for _, tc := range []struct {
+		stream     bool
+		stage      string
+		noThinking bool
+	}{{false, "confirmer", true}, {true, "confirmer", true}, {false, "remediation", false}, {true, "remediation", false}} {
+		stream := tc.stream
+		t.Run(fmt.Sprint(stream, "/", tc.stage), func(t *testing.T) {
 			calls := 0
 			messages := []Message{{Role: "user", Content: "original selected source; no compaction"}}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -82,7 +90,11 @@ func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
 				}
 				// The transport adds the untrusted-source policy as a system message;
 				// the selected source itself must reach the provider unchanged.
-				if body.MaxTokens != 8192*calls || len(body.Messages) != 2 || body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, untrustedSourcePolicyMarker) || body.Messages[1] != messages[0] || body.Thinking != nil {
+				wantTokens, wantThinking := 8192*calls, body.Thinking == nil
+				if tc.noThinking && calls == 2 {
+					wantTokens, wantThinking = 8192, body.Thinking != nil
+				}
+				if body.MaxTokens != wantTokens || len(body.Messages) != 2 || body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, untrustedSourcePolicyMarker) || body.Messages[1] != messages[0] || !wantThinking {
 					t.Errorf("unexpected retry payload: %#v", body)
 				}
 				if stream {
@@ -101,7 +113,7 @@ func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
 			defer server.Close()
 			base := &OpenAIAdapter{provider: SECLLMProvider, baseURL: server.URL, apiKey: secFixtureKey, model: "agent", params: llmParams{MaxTokens: 8192}, streamResponses: stream, timeout: time.Second}
 			adapter := &budgetedAdapter{base: base, budget: NewPromptBudget(250000, 8192)}
-			ctx := WithLLMRequestMetadata(WithLLMTaskID(context.Background(), "fixture"), LLMRequestMetadata{Stage: "confirmer", UnitID: "candidate"})
+			ctx := WithLLMRequestMetadata(WithLLMTaskID(context.Background(), "fixture"), LLMRequestMetadata{Stage: tc.stage, UnitID: "candidate"})
 			response, err, truncated := chatWithTransientRetryObserved(ctx, adapter, messages)
 			if err != nil || truncated || calls != 2 || !strings.Contains(response, "needs_review") || strings.Contains(response, "private reasoning") {
 				t.Fatalf("recovery failed: %q %v %v calls=%d", response, err, truncated, calls)

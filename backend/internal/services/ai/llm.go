@@ -63,6 +63,7 @@ type OpenAIAdapter struct {
 	model                       string
 	timeout                     time.Duration
 	verificationJSONUnsupported atomic.Bool
+	reasoningBudgetUnsupported  atomic.Bool // the route refused the opt-in reasoning cap field
 }
 
 // NewOpenAIAdapter 创建 OpenAI 适配器
@@ -126,6 +127,12 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			reqBody["chat_template_kwargs"] = map[string]bool{"enable_thinking": false, "thinking": false}
 		}
 	}
+	reasoningField := ""
+	if field, tokens := requestReasoningBudget(ctx, requestCompletionTokens(ctx, a.params.MaxTokens)); field != "" && tokens > 0 && !a.reasoningBudgetUnsupported.Load() {
+		// Opt-in, see reasoning_budget.go: leave room for the JSON answer.
+		reasoningField = field
+		reqBody[field] = tokens
+	}
 	if seed, ok := deterministicSeedFromContext(ctx); ok {
 		// Optional deterministic seed applies to both transports.
 		reqBody["seed"] = seed
@@ -137,7 +144,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		reqBody["presence_penalty"] = a.params.PresencePenalty
 	}
 
-	client := &http.Client{Timeout: a.timeout}
+	client := newLLMHTTPClient(a.timeout)
 	if a.streamResponses {
 		reqBody["stream"] = true
 		// Ask compatible providers for the final usage event. The response
@@ -151,7 +158,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		// A changed gateway must not receive a stored credential via redirect.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	for attempt := 0; attempt < 4; attempt++ {
+	for attempt := 0; attempt < 5; attempt++ {
 		jsonBody, _ := json.Marshal(reqBody)
 		req, err := newLLMRequest(ctx, "POST", baseURL+"/chat/completions", bytes.NewReader(jsonBody))
 		if err != nil {
@@ -183,6 +190,12 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 				log.Printf("[LLM verification] provider=%s model=%s JSON output parameter rejected; preserving source-bound prompt verification", a.Name(), a.model)
 				continue
 			}
+			if _, requested := reqBody[reasoningField]; requested && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), reasoningField) {
+				delete(reqBody, reasoningField)
+				a.reasoningBudgetUnsupported.Store(true)
+				log.Printf("[LLM reasoning budget] provider=%s model=%s field=%s rejected; retrying without a reasoning cap", a.Name(), a.model, reasoningField)
+				continue
+			}
 			// seed is optional in the OpenAI-compatible ecosystem. Preserve
 			// compatibility with providers which reject that field while still
 			// using it wherever it is supported.
@@ -200,6 +213,8 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			return "", openAIProviderError(resp.StatusCode, body)
 		}
 
+		body := newIdleTimeoutBody(resp.Body)
+		resp.Body = body
 		reader, wire, sniffErr := completionWireReader(ctx, resp.Body)
 		if sniffErr != nil {
 			resp.Body.Close()
@@ -208,6 +223,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		}
 		if wire == "sse" {
 			defer resp.Body.Close()
+			body.arm(llmSSEIdleTimeout())
 			started := time.Now()
 			log.Printf("[LLM transport] provider=%s stream=true requested_stream=%t headers_received=true", a.Name(), a.streamResponses)
 			promptTokens, completionTokens, reasoningEstimate := 0, 0, 0
@@ -256,7 +272,7 @@ func (a *OpenAIAdapter) ChatStream(ctx context.Context, messages []Message, onCh
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
 
-	client := &http.Client{Timeout: a.timeout}
+	client := newLLMHTTPClient(a.timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return err
@@ -266,6 +282,9 @@ func (a *OpenAIAdapter) ChatStream(ctx context.Context, messages []Message, onCh
 		body, _ := io.ReadAll(resp.Body)
 		return openAIProviderError(resp.StatusCode, body)
 	}
+	idleBody := newIdleTimeoutBody(resp.Body)
+	idleBody.arm(llmSSEIdleTimeout())
+	resp.Body = idleBody
 	promptTokens, completionTokens, reasoningEstimate := 0, 0, 0
 	var streamedContent strings.Builder
 	defer func() {
@@ -415,7 +434,7 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	req.Header.Set("x-api-key", a.apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 
-	client := &http.Client{Timeout: a.timeout}
+	client := newLLMHTTPClient(a.timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -1194,7 +1213,7 @@ func (a *GeminiAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: a.timeout}
+	client := newLLMHTTPClient(a.timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("Gemini request failed: %w", err)
@@ -1391,7 +1410,7 @@ func (a *BaiduAdapter) Chat(ctx context.Context, messages []Message) (string, er
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: a.timeout}
+	client := newLLMHTTPClient(a.timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("百度 API 请求失败: %w", err)
@@ -1492,7 +1511,7 @@ func (a *MinimaxAdapter) Chat(ctx context.Context, messages []Message) (string, 
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
 
-	client := &http.Client{Timeout: a.timeout}
+	client := newLLMHTTPClient(a.timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("MiniMax API 请求失败: %w", err)
