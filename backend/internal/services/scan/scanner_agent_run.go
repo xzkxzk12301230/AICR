@@ -469,13 +469,8 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	trackedAnalyzer := stageAdapter(runtime.AnalyzerModel)
 	trackedConfirmer := stageAdapter(firstNonEmpty(runtime.ConfirmerModel, runtime.AnalyzerModel))
 	if resumeAgent != "" {
-		if chainIndex != nil {
-			for _, job := range chainIndex.jobs {
-				if _, complete := chainCompleted[job.ID]; !complete {
-					resumeAgent = string(ai.AgentScanner)
-					break
-				}
-			}
+		if chainIndex != nil && businessChainsNeedScannerRerun(chainIndex.jobs, chainCompleted, chainStates) {
+			resumeAgent = string(ai.AgentScanner)
 		}
 		agentContext["resume_agent"] = resumeAgent
 	}
@@ -1234,4 +1229,24 @@ func agentTimeoutSeconds(requestTimeout, scannerBatches, reviewFindings, workerL
 		return 30 * 60
 	}
 	return seconds
+}
+
+// businessChainsNeedScannerRerun reports whether a resumed scan must go back to
+// the Scanner stage because some business-chain job can still make progress.
+// A job whose checkpoint is terminal (completed, or stopped by a
+// non-retryable failure such as no_new_chain_source / round or budget limit)
+// would be returned unchanged by the audit without any model call. Forcing a
+// Scanner rerun for such jobs discarded the later-stage resume point and
+// re-ran the Scanner/Analyzer pipeline after every manual pause+resume.
+func businessChainsNeedScannerRerun(jobs []ai.BusinessChainJob, completed map[string]ai.BusinessChainResult, states map[string]ai.BusinessChainState) bool {
+	for _, job := range jobs {
+		if result, ok := completed[job.ID]; ok && result.Status == "completed" && result.JobID == job.ID {
+			continue
+		}
+		if state, ok := states[job.ID]; ok && ai.BusinessChainStateTerminal(state, job) {
+			continue
+		}
+		return true
+	}
+	return false
 }

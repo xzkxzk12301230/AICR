@@ -303,11 +303,30 @@ func (a *ScannerAgent) auditBusinessChains(ctx context.Context, input AgentInput
 	return results
 }
 
+func businessChainStateMatches(saved BusinessChainState, job BusinessChainJob) bool {
+	return saved.Policy == BusinessChainPolicy && saved.SourceFingerprint == job.SourceFingerprint && saved.Result.JobID == job.ID
+}
+
+// BusinessChainStateTerminal reports whether a saved checkpoint is a final
+// result for job that a resumed execution returns as-is, without any model
+// call: completed, or stopped by a non-retryable failure (a source_not_in_scan
+// stop only when its host lookup still proves the absence). The scan resume
+// uses it to decide whether the Scanner stage must run again at all.
+func BusinessChainStateTerminal(saved BusinessChainState, job BusinessChainJob) bool {
+	if !businessChainStateMatches(saved, job) {
+		return false
+	}
+	if saved.Result.Failure != nil && saved.Result.Failure.Kind == "source_not_in_scan" {
+		return reusableBusinessChainAbsentSource(saved, job.Entry.FilePath)
+	}
+	return saved.Result.Status == "completed" || saved.Result.Failure != nil && !saved.Result.Failure.Retryable
+}
+
 func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput, job BusinessChainJob) (result BusinessChainResult) {
 	limits, _ := NormalizeBusinessChainLimits(input.BusinessChainLimits)
 	result = BusinessChainResult{JobID: job.ID, Status: "incomplete", Entry: &BusinessChainEntryIdentity{FilePath: job.Entry.FilePath, Name: job.Entry.Name, Line: job.Entry.Line, SourceHash: job.Entry.SourceHash, Kind: job.Entry.EntryKind}}
 	saved, resume := input.BusinessChainStates[job.ID]
-	resume = resume && saved.Policy == BusinessChainPolicy && saved.SourceFingerprint == job.SourceFingerprint && saved.Result.JobID == job.ID
+	resume = resume && businessChainStateMatches(saved, job)
 	if resume {
 		if saved.Result.Entry == nil {
 			saved.Result.Entry = result.Entry
@@ -315,11 +334,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		if saved.Limits != (BusinessChainLimits{}) {
 			limits, _ = NormalizeBusinessChainLimits(saved.Limits)
 		}
-		terminal := saved.Result.Status == "completed" || saved.Result.Failure != nil && !saved.Result.Failure.Retryable
-		if saved.Result.Failure != nil && saved.Result.Failure.Kind == "source_not_in_scan" {
-			terminal = reusableBusinessChainAbsentSource(saved, job.Entry.FilePath)
-		}
-		if terminal {
+		if BusinessChainStateTerminal(saved, job) {
 			return saved.Result
 		}
 	}
