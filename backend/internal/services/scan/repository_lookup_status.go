@@ -103,6 +103,17 @@ func describeLookupRequest(request ai.EvidenceRequest, result ai.EvidenceLookupR
 		s.Missing = append(s.Missing, missing)
 		code, _, _ := strings.Cut(missing, ":")
 		switch {
+		case code == "external_evidence_required":
+			// Verified absent from every repository SQL/migration file.
+			if s.Status != "failed" && s.Status != "ambiguous" && s.Status != "supplied" {
+				s.Status, s.NextAction = "external", "needs_review"
+			}
+		case code == "lookup_page_cap":
+			// Whole-file paging stopped by the large-file cap: not missing and
+			// not a pending continuation; the next step is one exact method.
+			if s.Status != "failed" && s.Status != "ambiguous" {
+				s.Status, s.NextAction = "partial", "search_declarations_exact_interval"
+			}
 		case strings.Contains(code, "cancelled"), strings.Contains(code, "unavailable"):
 			s.Status, s.NextAction = "failed", "retry_retrieval"
 		case strings.Contains(code, "ambiguous"):

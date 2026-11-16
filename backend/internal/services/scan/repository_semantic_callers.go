@@ -245,10 +245,16 @@ func (r *repositoryEvidenceResolver) semanticCallerEvidenceWithFinding(ctx conte
 		}
 
 		if len(refs) == 0 {
-			if !qualified {
-				if candidates, issue := r.unboundCallerNavigation(ctx, target); len(candidates) > 0 || issue != "" {
-					return candidates, "已定位声明 " + target.id + "，但未绑定到静态调用方；返回同名未解析调用点作为导航（动态分派/容器注入仍需独立验证）。", issue, true
+			// The prompt asks for fully qualified identities, so a qualified
+			// request must get the same navigation as a bare name. The
+			// candidates stay labelled as unbound same-name call sites (issue
+			// reference_dispatch_ambiguous), never as bound callers of target.
+			if candidates, issue := r.unboundCallerNavigation(ctx, target); len(candidates) > 0 || issue != "" {
+				feedback := "已定位声明 " + target.id + "，但未绑定到静态调用方；返回同名未解析调用点作为导航（动态分派/容器注入仍需独立验证）。"
+				if qualified {
+					feedback = "已定位限定声明 " + target.id + "，但没有调用点能静态绑定到该限定标识；以下仅为接收者类型未解析的同名调用点（未绑定导航，不证明调用的是该声明），动态分派/容器注入仍需独立验证。"
 				}
+				return candidates, feedback, issue, true
 			}
 			return nil, "已定位声明 " + target.id + "，但在指定范围内未找到能绑定到该声明的静态调用点；动态调用、反射和未解析接收者仍未知。", "reference_not_found", true
 		}

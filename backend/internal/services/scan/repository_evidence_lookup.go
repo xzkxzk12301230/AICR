@@ -25,6 +25,11 @@ type repositoryEvidenceResolver struct {
 	allowed             map[string]string
 	cache               sync.Map
 	negativeLookups     sync.Map
+	// pageLedgers bounds whole-file paging per chain/finding and file.
+	pageLedgers sync.Map
+	// promptBudget is the model's max input tokens (0 = unknown); used by
+	// the large-file page cap.
+	promptBudget int
 }
 type lookupSource struct{ code, reason string }
 
@@ -102,6 +107,32 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		}
 		if isDiscoveryRequest(q.Kind) {
 			targets, gaps := r.discoverEvidenceTargets(ctx, q)
+			if q.Kind == "search_schema" && len(targets) == 0 {
+				// Table DDL outside the selected set (SQL dump, migrations):
+				// supply the exact statement, or report that the table's
+				// definition needs external/deployment evidence.
+				table := strings.TrimSpace(q.Symbol)
+				if migration, ok := strings.CutPrefix(table, "create_"); ok {
+					table = strings.TrimSuffix(migration, "_table") // create_orders_table
+				}
+				if _, isTable := ddlTableSymbol(table); isTable {
+					var kept []string
+					for _, gap := range gaps {
+						if gap != "inventory_not_found" {
+							kept = append(kept, gap)
+						}
+					}
+					gaps = kept
+					refs := r.ddlFallbackEvidence(ctx, f, table)
+					for _, ref := range refs {
+						referenceContext = append(referenceContext, indexedLookupReference{ref, i})
+						targets = append(targets, ai.EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Symbol: ref.Symbol, Line: ref.Line, EndLine: ref.EndLine})
+					}
+					if len(refs) == 0 {
+						gaps = appendUniqueString(gaps, externalDDLMissing(table))
+					}
+				}
+			}
 			traces[i].inventory = targets
 			for _, gap := range gaps {
 				addMissing(gap)
@@ -219,6 +250,11 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			addMissing("lookup_excerpt_partial")
 		}
 	}
+	capPaging := func(file string) {
+		result.Complete = false
+		addMissing("lookup_page_cap:" + normalizeRelativePath(file))
+		result.Feedback = appendUniqueString(result.Feedback, pageCapFeedback(normalizeRelativePath(file)))
+	}
 	addEvidence := func(ref ai.RepositorySourceReference) {
 		for _, gap := range r.index.thinkPHPReferenceGaps(ref) {
 			result.Complete = false
@@ -227,12 +263,58 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		if active >= 0 {
 			traces[active].targets = append(traces[active].targets, ref)
 		}
+		_, allowedFile := r.allowed[normalizeRelativePath(ref.FilePath)]
+		var ledger *pageLedgerEntry
+		if allowedFile && ref.Line > 0 && ref.EndLine >= ref.Line {
+			ledger = r.pageLedger(f, ref.FilePath)
+			if ledger != nil && ledger.refuses(ref) && !delivered[ai.EvidenceReferenceFingerprint(ref)] {
+				capPaging(ref.FilePath)
+				return
+			}
+		}
 		if ref.Truncated || len(ref.Code) > 12000 || ref.EndLine-ref.Line >= 240 {
-			if _, allowed := r.allowed[normalizeRelativePath(ref.FilePath)]; allowed {
+			if allowedFile {
 				pendingBefore := len(result.Continuations)
-				pages, complete := r.evidencePages(ref, delivered, seen, deferReference)
+				limit := 8
+				capReached := false
+				if ledger != nil {
+					limit = ledger.allowance()
+					capReached = limit == 0
+					if span := ref.EndLine - ref.Line + 1; capReached && span <= pageCapExactIntervalLines {
+						// An exact, method-sized interval is what the cap asks
+						// the model to request; serve it in full.
+						limit, capReached = (span+59)/60, false
+					}
+				}
+				var deferred []ai.RepositorySourceReference
+				pages, complete := r.evidencePagesLimited(ref, delivered, seen, limit, func(page ai.RepositorySourceReference) {
+					deferred = append(deferred, page)
+				})
 				for _, page := range pages {
+					key := ai.EvidenceReferenceFingerprint(page)
+					if ledger != nil && !delivered[key] && !seen[key] {
+						if capReached {
+							// The cap (page count or prompt-budget share) was
+							// reached earlier in this run: no further fresh pages.
+							complete = false
+							continue
+						}
+						capReached = ledger.record(page, r.promptBudget)
+					}
 					addRaw(page)
+				}
+				if capReached && !complete {
+					// Pages beyond the cap are neither delivered nor continued;
+					// the file is reported once as capped instead of leaving
+					// an endless source_window continuation.
+					capPaging(ref.FilePath)
+					return
+				}
+				for _, page := range deferred {
+					if ledger != nil {
+						ledger.rememberContinuation(page)
+					}
+					deferReference(page)
 				}
 				if !complete {
 					result.Complete = false
@@ -242,6 +324,14 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 					}
 				}
 				return
+			}
+		}
+		if ledger != nil && ledger.isContinuation(ref) {
+			key := ai.EvidenceReferenceFingerprint(ref)
+			if !delivered[key] && !seen[key] {
+				// A continuation page delivered as its own interval is still
+				// part of the same whole-file paging run.
+				ledger.record(ref, r.promptBudget)
 			}
 		}
 		addRaw(ref)
@@ -482,7 +572,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			}
 			if !found {
 				result.Complete = false
-				addMissing("local_lookup_unresolved:" + request.Kind + ":" + request.Symbol + ":" + path)
+				addMissing(unresolvedLookupCode(request.Kind, request.Symbol, path))
 			}
 			continue
 		}
@@ -856,7 +946,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 				}
 			}
 			result.Complete = false
-			addMissing(fmt.Sprintf("local_lookup_unresolved:%s:%s:%s", request.Kind, request.Symbol, path))
+			addMissing(unresolvedLookupCode(request.Kind, request.Symbol, path))
 		}
 	}
 	for _, item := range callerContext {
@@ -962,4 +1052,17 @@ func recoveryTraceFromMetadata(raw string) *ai.EvidenceRecoveryTrace {
 	}
 	_ = json.Unmarshal([]byte(raw), &data)
 	return data.Trace
+}
+
+// unresolvedLookupCode is the missing code for a declaration request nothing
+// local answered. A database_constraint naming a table whose definition is in
+// no repository SQL/migration file needs external (deployment) evidence and
+// must not be counted as an unresolved local lookup.
+func unresolvedLookupCode(kind, symbol, path string) string {
+	if kind == "database_constraint" {
+		if _, isTable := ddlTableSymbol(symbol); isTable {
+			return externalDDLMissing(strings.Trim(strings.TrimSpace(symbol), "`\""))
+		}
+	}
+	return fmt.Sprintf("local_lookup_unresolved:%s:%s:%s", kind, symbol, path)
 }

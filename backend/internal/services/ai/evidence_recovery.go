@@ -642,6 +642,19 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 				break
 			}
 		}
+		if len(refs) == 0 && len(restore) == 0 && !fieldRepair && !feedbackRepair && !reconcile && len(result.Continuations) == 0 && businessChainMissingAllExternal(result.Missing) {
+			// The host verified each remaining fact is absent from the selected
+			// repository (e.g. DDL only in the deployed database). That needs
+			// external evidence; it is not a stalled local retrieval.
+			step.Outcome = "external_evidence_required"
+			trace.Steps = append(trace.Steps, step)
+			trace.StopReason = step.Outcome
+			trace.Blocked = false
+			for _, missing := range result.Missing {
+				trace.RemainingGaps = appendUniqueRecoveryGap(trace.RemainingGaps, missing)
+			}
+			break
+		}
 		if len(refs) == 0 && len(restore) == 0 && !fieldRepair && !feedbackRepair && !reconcile {
 			step.Outcome = "no_new_evidence"
 			trace.Steps = append(trace.Steps, step)

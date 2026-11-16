@@ -3,6 +3,7 @@ package scan
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -703,6 +704,15 @@ func parseSemanticCalls(m *semanticMethod) {
 		m.variables["this."+k] = v
 		m.variables["$this->"+k] = v
 	}
+	if s.language == "php" {
+		// /** @var X $x */ docblocks type locals whose value comes from a
+		// container, factory or untyped helper. Receiver typing only.
+		for name, typ := range semanticPHPDocVariables(s.code[t[m.body].start:t[m.end].end]) {
+			if m.variables[name] == "" {
+				m.variables[name] = typ
+			}
+		}
+	}
 	for i := m.body + 1; i < m.end; i++ {
 		if end := semanticNestedBodyEnd(m, i); end > i {
 			m.excludedSpans = append(m.excludedSpans, [2]int{t[i].line, t[end].line})
@@ -721,6 +731,12 @@ func parseSemanticCalls(m *semanticMethod) {
 				m.variables[left] = t[i+2].text
 			} else if typ := m.variables[t[i+1].text]; typ != "" && i+2 < m.end && (t[i+2].text == ";" || t[i+2].text == "," || t[i+2].text == ")") {
 				m.variables[left] = typ
+			} else if s.language == "php" {
+				// $x = app(X::class); $x = resolve(X::class);
+				// $x = app()->make(X::class); Container::getInstance()->make(X::class)
+				if typ := semanticPHPContainerAssignmentType(s, i+1, m.end); typ != "" {
+					m.variables[left] = typ
+				}
 			}
 		}
 		if s.language == "java" && t[i].kind == "identifier" && i+2 < m.end && t[i+1].kind == "identifier" && (t[i+2].text == "=" || t[i+2].text == ";") {
@@ -750,6 +766,13 @@ func parseSemanticCalls(m *semanticMethod) {
 				}
 				if open+1 < r && t[open+1].text == "new" {
 					call.receiverType = semanticClassReference(s, open+2, r)
+				}
+				// app()->make(X::class)->m(), Container::getInstance()->make(X::class)->m(),
+				// App::make(X::class)->m(): the container returns an X instance.
+				if s.language == "php" && open >= 2 && t[open-1].text == "make" && (t[open-2].text == "->" || t[open-2].text == "::") {
+					if typ := semanticClassConstantArgument(s, open, r); typ != "" {
+						call.receiverType = typ
+					}
 				}
 			} else if r >= 2 && (t[r-1].text == "." || t[r-1].text == "->") {
 				call.start = r - 2
@@ -821,4 +844,95 @@ func semanticExpressionType(m *semanticMethod, start, end int) string {
 		return t[start+1].text
 	}
 	return ""
+}
+
+// semanticClassConstantArgument returns X when the first argument of the call
+// whose parentheses are open..close is the class constant X::class.
+func semanticClassConstantArgument(s *semanticSource, open, close int) string {
+	t := s.tokens
+	args := semanticTokenArguments(t, open+1, close, false)
+	if len(args) == 0 {
+		return ""
+	}
+	a := args[0]
+	if a[1]-a[0] < 3 || t[a[1]-2].text != "::" || !strings.EqualFold(t[a[1]-1].text, "class") {
+		return ""
+	}
+	ref := semanticClassReference(s, a[0], a[1]-2)
+	if ref == "" || strings.ReplaceAll(s.span(a[0], a[1]-3), " ", "") != ref {
+		return ""
+	}
+	return ref
+}
+
+// semanticPHPContainerAssignmentType types the right-hand side of a PHP
+// assignment that is exactly a container resolution of X::class.
+func semanticPHPContainerAssignmentType(s *semanticSource, start, limit int) string {
+	t := s.tokens
+	end := start
+	for end < limit && t[end].text != ";" {
+		if t[end].pair > end {
+			end = t[end].pair
+		}
+		end++
+	}
+	last := end - 1
+	if end >= limit || last <= start || t[last].text != ")" || t[last].pair <= start {
+		return ""
+	}
+	open := t[last].pair
+	switch t[open-1].text {
+	case "app", "resolve":
+		if open-1 != start && !(open-2 >= start && t[open-2].text == "\\" && open-2 == start) {
+			return ""
+		}
+		return semanticClassConstantArgument(s, open, last)
+	case "make":
+		if open >= 2 && (t[open-2].text == "->" || t[open-2].text == "::") {
+			return semanticClassConstantArgument(s, open, last)
+		}
+	}
+	return ""
+}
+
+var semanticPHPDocVar = regexp.MustCompile(`@var\s+(\??\\?[A-Za-z_][\w\\]*)(?:\|[\w\\]+)*\s+(\$[A-Za-z_]\w*)`)
+var semanticPHPDocVarReversed = regexp.MustCompile(`@var\s+(\$[A-Za-z_]\w*)\s+(\??\\?[A-Za-z_][\w\\]*)`)
+
+// semanticPHPDocVariables reads inline /** @var Type $name */ annotations.
+// Scalar/pseudo types are not receiver types.
+func semanticPHPDocVariables(code string) map[string]string {
+	result := map[string]string{}
+	add := func(typ, name string) {
+		typ = strings.TrimPrefix(typ, "?")
+		switch strings.ToLower(strings.TrimPrefix(typ, "\\")) {
+		case "", "int", "integer", "string", "bool", "boolean", "float", "double", "array", "mixed", "object", "callable", "iterable", "null", "void", "false", "true", "self", "static", "resource":
+			return
+		}
+		if _, exists := result[name]; !exists {
+			result[name] = typ
+		}
+	}
+	for _, m := range semanticPHPDocVar.FindAllStringSubmatch(code, -1) {
+		add(m[1], m[2])
+	}
+	for _, m := range semanticPHPDocVarReversed.FindAllStringSubmatch(code, -1) {
+		add(m[2], m[1])
+	}
+	return result
+}
+
+var semanticPHPDocProperty = regexp.MustCompile(`@var\s+(\??\\?[A-Za-z_][\w\\]*)(?:\|[\w\\]+)*[^*]*\*+/\s*(?:(?:public|protected|private|static|var|readonly)\s+)+(\$[A-Za-z_]\w*)`)
+
+// semanticPHPDocProperties reads /** @var Type */ annotations on untyped
+// class properties (keyed without the leading $).
+func semanticPHPDocProperties(code string) map[string]string {
+	result := map[string]string{}
+	for _, m := range semanticPHPDocProperty.FindAllStringSubmatch(code, -1) {
+		typ := strings.TrimPrefix(m[1], "?")
+		docs := semanticPHPDocVariables("@var " + typ + " " + m[2])
+		if docs[m[2]] != "" {
+			result[strings.TrimPrefix(m[2], "$")] = docs[m[2]]
+		}
+	}
+	return result
 }
