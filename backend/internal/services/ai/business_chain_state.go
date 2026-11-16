@@ -26,6 +26,9 @@ type BusinessChainState struct {
 	FeedbackUsed      bool                  `json:"feedback_used"`
 	ReconcileUsed     bool                  `json:"reconcile_used"`
 	PlanRepairUsed    bool                  `json:"plan_repair_used"`
+	// FailedLookups holds request identities (kind|symbol|file) whose lookup
+	// ended in a terminal local miss; they are never looked up again.
+	FailedLookups []string `json:"failed_lookups,omitempty"`
 }
 
 type AuditFailure struct {

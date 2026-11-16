@@ -93,6 +93,7 @@ var businessChainDetailLabels = map[string]string{
 	"source_hash_mismatch":              "源码快照不匹配",
 	"route_unresolved":                  "路由绑定尚未解析",
 	"other_source_gap":                  "其他源码或导航缺口",
+	"repeated_failed_lookup":            "重复请求已确认未命中的检索目标（未再检索）",
 }
 
 func businessChainDetailKind(gap string) string {
