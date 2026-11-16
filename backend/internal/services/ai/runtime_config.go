@@ -19,6 +19,9 @@ type RuntimeConfig struct {
 	Concurrent        int
 	PerTaskConcurrent int
 	PerTaskBurst      int
+	// FairShareMin: minimum per-task share while several tasks contend for
+	// the provider limit (0 = DefaultFairShareMin, negative = disabled).
+	FairShareMin      int
 	RequestsPerSecond float64
 	Timeout           int
 	Stream            bool
@@ -279,6 +282,7 @@ func runtimeConfigFromGlobal() RuntimeConfig {
 		SecondOpinionAPIKey:   configpkg.Config.AIAgentSecondOpinionAPIKey,
 		PerTaskConcurrent:     configpkg.Config.AIAgentPerTaskConcurrency,
 		PerTaskBurst:          configpkg.Config.AIAgentPerTaskBurst,
+		FairShareMin:          fairShareMinFromConfig(configpkg.Config.AIAgentFairShareMin),
 		RequestsPerSecond:     configpkg.Config.AIAgentRequestsPerSecond,
 		EmbeddingModel:        configpkg.Config.EmbeddingModel,
 		EmbeddingBaseURL:      configpkg.Config.EmbeddingBaseURL,
@@ -509,4 +513,13 @@ func SecondOpinionRuntimeConfig(runtime RuntimeConfig) (RuntimeConfig, bool) {
 		return RuntimeConfig{}, false
 	}
 	return second, true
+}
+
+// fairShareMinFromConfig maps the environment setting (0 = disabled) onto
+// RuntimeConfig.FairShareMin (0 = default, negative = disabled).
+func fairShareMinFromConfig(value int) int {
+	if value <= 0 {
+		return -1
+	}
+	return value
 }

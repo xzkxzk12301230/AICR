@@ -702,6 +702,10 @@ Finding:
 		reason := "Analyzer 验证输出未通过证据约束。"
 		if len(validationErrors) > 0 {
 			reason += " " + strings.Join(validationErrors, "; ")
+		} else {
+			// Silent omissions (negative/generic identity) carry no error;
+			// never emit the constraint failure without a concrete reason.
+			reason += " " + findingValidationDropReason(verified, validationInput)
 		}
 		return singleFindingAnalysisFailure(finding, reason, "invalid_evidence"), nil
 	}

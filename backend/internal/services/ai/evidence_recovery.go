@@ -48,6 +48,8 @@ type EvidenceRecoveryStep struct {
 	SourceRepairFailure string                  `json:"source_repair_failure,omitempty"`
 	OutputTruncated     bool                    `json:"output_truncated,omitempty"`
 	EmptyResponseRepair bool                    `json:"empty_response_repair,omitempty"`
+	// Requests skipped because the same target already failed terminally.
+	RepeatedFailedRequests []EvidenceRequest `json:"repeated_failed_requests,omitempty"`
 }
 type EvidenceRecoveryTrace struct {
 	Version         string                 `json:"version"`
@@ -524,6 +526,7 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 	emptyRepairUsed := false
 	var continuation []EvidenceRequest
 	attempted := map[string]bool{}
+	var failedLookups []string // terminal misses of this candidate/stage; never re-queried
 	defer func() {
 		if input.EvidenceRecoveryProgress != nil {
 			input.EvidenceRecoveryProgress(EvidenceRecoveryEvent{CandidateID: f.CandidateID, FilePath: f.FilePath, Trace: trace})
@@ -564,6 +567,7 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		sort.Strings(lookupTrace.Seen)
 		lookupFinding.EvidenceRecovery = &lookupTrace
 		var result EvidenceLookupResult
+		var repeatedFailed []EvidenceRequest
 		repairKind := "source_retrieval"
 		if fieldRepair && f.RepositoryEvidence != nil {
 			requests = nil
@@ -577,12 +581,20 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 			if d.VerificationStatus == "confirmed" && d.DefenseEffectiveness == "effective" {
 				repairKind = "conclusion_reassessment"
 			}
+		} else if fresh, repeated := splitRepeatedFailedLookups(requests, failedLookups); len(fresh) == 0 {
+			// Every target already failed terminally for this candidate on
+			// this snapshot: skip the lookup and let the no-new-evidence path
+			// (including its one reconciliation) decide, without re-querying.
+			requests, repeatedFailed = nil, repeated
+			result.Missing = failedLookupMissing(repeated)
 		} else {
+			requests, repeatedFailed = fresh, repeated
 			result = input.ResolveFindingEvidence(ctx, lookupFinding, requests)
 			var discovered []EvidenceRequest
 			result, discovered = resolveDiscoveredEvidence(ctx, lookupFinding, result, input.ResolveFindingEvidence)
 			requests = prioritizeExactRecoveryRequests(append(requests, discovered...))
 			result, requests = drainEvidencePages(ctx, lookupFinding, result, requests, input.ResolveFindingEvidence)
+			failedLookups = recordFailedLookups(failedLookups, result.RequestStatuses)
 		}
 		for _, request := range requests {
 			attempted[recoveryRequestIdentity(request)] = true
@@ -591,7 +603,7 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		continuation = lookupRecoveryContinuations(requests, result)
 		trace.PendingRequests = prioritizeExactRecoveryRequests(append(append([]EvidenceRequest(nil), continuation...), requests...))
 		feedbackRepair := hasUnsentRecoveryFeedback(result.Feedback, sentFeedback)
-		step := EvidenceRecoveryStep{LookupBatches: result.Batches, RepairKind: repairKind, RequestStatuses: result.RequestStatuses, Round: round, Requests: requests, Missing: append([]string(nil), result.Missing...), Feedback: append([]string(nil), result.Feedback...)}
+		step := EvidenceRecoveryStep{LookupBatches: result.Batches, RepairKind: repairKind, RequestStatuses: result.RequestStatuses, Round: round, Requests: requests, Missing: append([]string(nil), result.Missing...), Feedback: append([]string(nil), result.Feedback...), RepeatedFailedRequests: repeatedFailed}
 		refs := []RepositorySourceReference{}
 		for _, ref := range result.References {
 			key := EvidenceReferenceFingerprint(ref)

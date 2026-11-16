@@ -182,14 +182,21 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	if output.Metadata == nil {
 		output.Metadata = map[string]interface{}{}
 	}
-	failed, unknown, externalUnknown, calls, candidates := 0, 0, 0, 0, 0
+	// unknown counts unknown checks of INCOMPLETE jobs only, so it is on the
+	// same basis as the "N 个…未完成" alert it is reported in. A completed job
+	// can retain an unknown check (e.g. candidate verification deferred);
+	// those are reported separately as unknown_checks_all.
+	failed, unknown, unknownAll, externalUnknown, calls, candidates := 0, 0, 0, 0, 0, 0
 	for _, result := range results {
 		if result.Status != "completed" {
 			failed++
 		}
 		for _, check := range result.Checks {
 			if check.Status == "unknown" {
-				unknown++
+				unknownAll++
+				if result.Status != "completed" {
+					unknown++
+				}
 			}
 		}
 		externalUnknown += result.ExternalUnknownChecks
@@ -199,7 +206,7 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	}
 	gapCounts, gapSummary := businessChainIncompleteSummary(results)
 	detailCounts, detailSummary := businessChainIncompleteDetails(results)
-	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "unknown_checks": unknown, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
+	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "unknown_checks": unknown, "unknown_checks_counting": "incomplete_jobs_only", "unknown_checks_all": unknownAll, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
 	output.Summary += fmt.Sprintf("；独立业务链审计 %d/%d 完成，新增候选 %d", len(results)-failed, len(results), candidates)
 	if failed > 0 {
 		_, prior := agentOutputPartial(output)
@@ -210,7 +217,7 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 		if detailSummary != "" {
 			details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + detailSummary
 		}
-		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点", failed, gapSummary, unknown, details))
+		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点", failed, gapSummary, unknown, details))
 	}
 	return output, nil
 }
@@ -296,11 +303,30 @@ func (a *ScannerAgent) auditBusinessChains(ctx context.Context, input AgentInput
 	return results
 }
 
+func businessChainStateMatches(saved BusinessChainState, job BusinessChainJob) bool {
+	return saved.Policy == BusinessChainPolicy && saved.SourceFingerprint == job.SourceFingerprint && saved.Result.JobID == job.ID
+}
+
+// BusinessChainStateTerminal reports whether a saved checkpoint is a final
+// result for job that a resumed execution returns as-is, without any model
+// call: completed, or stopped by a non-retryable failure (a source_not_in_scan
+// stop only when its host lookup still proves the absence). The scan resume
+// uses it to decide whether the Scanner stage must run again at all.
+func BusinessChainStateTerminal(saved BusinessChainState, job BusinessChainJob) bool {
+	if !businessChainStateMatches(saved, job) {
+		return false
+	}
+	if saved.Result.Failure != nil && saved.Result.Failure.Kind == "source_not_in_scan" {
+		return reusableBusinessChainAbsentSource(saved, job.Entry.FilePath)
+	}
+	return saved.Result.Status == "completed" || saved.Result.Failure != nil && !saved.Result.Failure.Retryable
+}
+
 func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput, job BusinessChainJob) (result BusinessChainResult) {
 	limits, _ := NormalizeBusinessChainLimits(input.BusinessChainLimits)
 	result = BusinessChainResult{JobID: job.ID, Status: "incomplete", Entry: &BusinessChainEntryIdentity{FilePath: job.Entry.FilePath, Name: job.Entry.Name, Line: job.Entry.Line, SourceHash: job.Entry.SourceHash, Kind: job.Entry.EntryKind}}
 	saved, resume := input.BusinessChainStates[job.ID]
-	resume = resume && saved.Policy == BusinessChainPolicy && saved.SourceFingerprint == job.SourceFingerprint && saved.Result.JobID == job.ID
+	resume = resume && businessChainStateMatches(saved, job)
 	if resume {
 		if saved.Result.Entry == nil {
 			saved.Result.Entry = result.Entry
@@ -308,11 +334,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		if saved.Limits != (BusinessChainLimits{}) {
 			limits, _ = NormalizeBusinessChainLimits(saved.Limits)
 		}
-		terminal := saved.Result.Status == "completed" || saved.Result.Failure != nil && !saved.Result.Failure.Retryable
-		if saved.Result.Failure != nil && saved.Result.Failure.Kind == "source_not_in_scan" {
-			terminal = reusableBusinessChainAbsentSource(saved, job.Entry.FilePath)
-		}
-		if terminal {
+		if BusinessChainStateTerminal(saved, job) {
 			return saved.Result
 		}
 	}
@@ -329,6 +351,12 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	var feedbackSeen []string
 	var continuations []EvidenceRequest
 	var lookupReview *BusinessChainLookupReview
+	// Request identities whose lookup already ended in a terminal local miss
+	// on this source snapshot. Bound to the checkpoint's fingerprint/policy.
+	var failedLookups []string
+	// Only misses confirmed in this execution short-circuit a lookup; a resumed
+	// checkpoint revalidates its misses once (see lookupReuseStart).
+	var failedThisRun []string
 	feedbackUsed, reconcileUsed, planRepairUsed := false, false, false
 	lastDeferrable := false
 	round, roundRepairs := 0, 0
@@ -343,6 +371,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		sourceGaps, feedback, feedbackSeen, continuations = saved.SourceGaps, saved.Feedback, saved.FeedbackSeen, saved.Continuations
 		feedbackUsed, reconcileUsed, planRepairUsed = saved.FeedbackUsed, saved.ReconcileUsed, saved.PlanRepairUsed
 		anchor.EvidenceRecovery.Seen = saved.Seen
+		failedLookups = append([]string(nil), saved.FailedLookups...)
 		if len(result.LookupReviews) > 0 {
 			lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
 		}
@@ -354,7 +383,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		if input.SaveBusinessChainState == nil {
 			return nil
 		}
-		state := BusinessChainState{Limits: limits, Policy: BusinessChainPolicy, SourceFingerprint: job.SourceFingerprint, Result: result, Round: round, Packet: packet, Working: working, DecisionReady: decisionReady, RoundRepairs: roundRepairs, Seen: anchor.EvidenceRecovery.Seen, SourceGaps: sourceGaps, Feedback: feedback, FeedbackSeen: feedbackSeen, Continuations: continuations, FeedbackUsed: feedbackUsed, ReconcileUsed: reconcileUsed, PlanRepairUsed: planRepairUsed}
+		state := BusinessChainState{Limits: limits, Policy: BusinessChainPolicy, SourceFingerprint: job.SourceFingerprint, Result: result, Round: round, Packet: packet, Working: working, DecisionReady: decisionReady, RoundRepairs: roundRepairs, Seen: anchor.EvidenceRecovery.Seen, SourceGaps: sourceGaps, Feedback: feedback, FeedbackSeen: feedbackSeen, Continuations: continuations, FeedbackUsed: feedbackUsed, ReconcileUsed: reconcileUsed, PlanRepairUsed: planRepairUsed, FailedLookups: failedLookups}
 		if err := input.SaveBusinessChainState(state); err != nil {
 			return fmt.Errorf("checkpoint_write_failed: %w", err)
 		}
@@ -392,7 +421,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		}
 		packet.RequestedDimensions = pendingBusinessDimensions(working)
 		finalRound := round == limits.MaxRounds-1 || result.Calls+1 >= limits.MaxCalls
-		messages := businessChainMessagesWithLookupReview(job, packet, feedback, continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
+		messages := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
 		if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 			gap := "chain_input_limit"
 			if callAdapter.remainingInputBudget() < budget.MaxInput {
@@ -474,7 +503,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
 			packet.RequestedDimensions = pendingBusinessDimensions(working)
 			packet.RequestedDimensions = packet.RequestedDimensions[:min(repairWidth, len(packet.RequestedDimensions))]
-			messages = businessChainMessagesWithLookupReview(job, packet, feedback, continuations, result.ValidationErrors, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
+			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, result.ValidationErrors, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
 			if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 				gap := "chain_repair_input_limit"
 				if callAdapter.remainingInputBudget() < budget.MaxInput {
@@ -529,7 +558,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			decisionReady = false
 			packet.RequestedDimensions = pendingBusinessDimensions(working)
 			plan := []string{"unknown_evidence_plan: unknown checks have no actionable evidence_requests. For missing LOCAL callers, model schemas, routes or guards, select exact targets from actual source/imports or inventory_feedback. For facts outside the selected repository (deployment/runtime), keep unknown and explain that external gap without inventing a local file. Do not change unknown to safe just to finish."}
-			messages = businessChainMessagesWithLookupReview(job, packet, feedback, continuations, plan, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
+			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, plan, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
 			if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 				gap := "chain_plan_input_limit"
 				if callAdapter.remainingInputBudget() < budget.MaxInput {
@@ -610,10 +639,23 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			result.Gaps = append(result.Gaps, "checkpoint_write_failed")
 			return result
 		}
-		lookup := resolveBusinessChainEvidence(ctx, anchor, requests, result.LookupReviews[lookupReuseStart:], input.ResolveFindingEvidence)
-		lookup, discoveredRequests := resolveDiscoveredEvidence(ctx, anchor, lookup, input.ResolveFindingEvidence)
-		requests = prioritizeExactRecoveryRequests(append(requests, discoveredRequests...))
-		lookup, requests = drainEvidencePages(ctx, anchor, lookup, requests, input.ResolveFindingEvidence)
+		// Never spend a lookup on a target that already failed terminally in
+		// this execution. Mixed rounds look up only the new targets. A round
+		// made only of repeats replays the recorded misses (no lookup, no new
+		// feedback) and ends through the existing no-new-source terminals.
+		freshRequests, repeatedFailed := splitRepeatedFailedLookups(requests, failedThisRun)
+		onlyRepeatedFailures := len(freshRequests) == 0
+		var lookup EvidenceLookupResult
+		if onlyRepeatedFailures {
+			lookup = replayFailedLookups(repeatedFailed, result.LookupReviews[lookupReuseStart:])
+		} else {
+			requests = freshRequests
+			lookup = resolveBusinessChainEvidence(ctx, anchor, requests, result.LookupReviews[lookupReuseStart:], input.ResolveFindingEvidence)
+			var discoveredRequests []EvidenceRequest
+			lookup, discoveredRequests = resolveDiscoveredEvidence(ctx, anchor, lookup, input.ResolveFindingEvidence)
+			requests = prioritizeExactRecoveryRequests(append(requests, discoveredRequests...))
+			lookup, requests = drainEvidencePages(ctx, anchor, lookup, requests, input.ResolveFindingEvidence)
+		}
 		// The resolver normally filters Seen. Enforce progress here too, so a
 		// repeated source payload cannot keep the audit alive by itself.
 		var fresh []RepositorySourceReference
@@ -635,7 +677,12 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			}
 		}
 		lookup.References = fresh
-		step := EvidenceRecoveryStep{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, Missing: lookup.Missing, Feedback: lookup.Feedback, AddedReferences: len(lookup.References), Outcome: "source_lookup"}
+		failedLookups = recordFailedLookups(failedLookups, lookup.RequestStatuses)
+		failedThisRun = recordFailedLookups(failedThisRun, lookup.RequestStatuses)
+		step := EvidenceRecoveryStep{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, RepeatedFailedRequests: repeatedFailed, Missing: lookup.Missing, Feedback: lookup.Feedback, AddedReferences: len(lookup.References), Outcome: "source_lookup"}
+		if onlyRepeatedFailures {
+			step.Outcome = EvidenceStopRepeatedFailedLookup
+		}
 		result.RecoverySteps = append(result.RecoverySteps, step)
 		newFeedback := false
 		for _, fb := range lookup.Feedback {
@@ -697,6 +744,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				result.NextAction = "supply_external_evidence"
 				result.Gaps = append(result.Gaps, "chain_external_evidence_required")
 				return result
+			}
+			if onlyRepeatedFailures {
+				result.Gaps = append(result.Gaps, failedLookupGap)
 			}
 			result.Gaps = append(result.Gaps, "no_new_chain_source")
 			return result

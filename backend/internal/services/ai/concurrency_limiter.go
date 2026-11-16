@@ -96,14 +96,18 @@ type llmSlotRequest struct {
 // It first gives every contending task its reserved share, then distributes
 // otherwise-idle capacity up to the per-task burst without starvation.
 type sharedLLMLimiter struct {
-	mu              sync.Mutex
-	waiting         []*llmSlotRequest
-	activeTotal     int
-	activeByTask    map[string]int
-	globalLimit     int
-	effectiveLimit  int
-	perTaskLimit    int
-	perTaskBurst    int
+	mu             sync.Mutex
+	waiting        []*llmSlotRequest
+	activeTotal    int
+	activeByTask   map[string]int
+	globalLimit    int
+	effectiveLimit int
+	perTaskLimit   int
+	perTaskBurst   int
+	// fairShareMin enables dynamic fair sharing while several tasks contend:
+	// each task's contended cap becomes max(fairShareMin, ceil(effective
+	// limit / contending tasks)), never above perTaskLimit. 0 disables it.
+	fairShareMin    int
 	lastGrantedTask string
 	successStreak   int
 	pressureUntil   time.Time
@@ -196,6 +200,11 @@ func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdap
 	if perTaskBurst > globalLimit {
 		perTaskBurst = globalLimit
 	}
+	fairShareMin := runtime.FairShareMin
+	if fairShareMin == 0 {
+		fairShareMin = DefaultFairShareMin
+	}
+	fairShareMin = max(0, fairShareMin)
 	rateInterval := time.Duration(0)
 	if runtime.RequestsPerSecond > 0 {
 		rateInterval = time.Duration(float64(time.Second) / runtime.RequestsPerSecond)
@@ -211,6 +220,7 @@ func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdap
 		effectiveLimit: globalLimit,
 		perTaskLimit:   perTaskLimit,
 		perTaskBurst:   perTaskBurst,
+		fairShareMin:   fairShareMin,
 		rateInterval:   rateInterval,
 	}
 	value, _ := sharedLLMLimiters.LoadOrStore(identity, created)
@@ -243,6 +253,7 @@ func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdap
 		}
 		limiter.perTaskLimit = perTaskLimit
 		limiter.perTaskBurst = max(perTaskBurst, perTaskLimit)
+		limiter.fairShareMin = fairShareMin
 		limiter.dispatchLocked()
 		limiter.mu.Unlock()
 	}
@@ -352,9 +363,11 @@ func (l *sharedLLMLimiter) dispatchLocked() {
 			}
 		}
 		candidate := -1
+		// First grant every contending task up to its contended share, then
+		// lend idle capacity up to the burst. A lone task keeps the burst.
 		limits := []int{l.perTaskBurst}
-		if len(contendingTasks) > 1 && l.perTaskLimit < l.perTaskBurst {
-			limits = []int{l.perTaskLimit, l.perTaskBurst}
+		if contended := l.contendedTaskLimitLocked(len(contendingTasks)); contended < l.perTaskBurst {
+			limits = []int{contended, l.perTaskBurst}
 		}
 		for _, limit := range limits {
 			fallback := -1
@@ -390,6 +403,26 @@ func (l *sharedLLMLimiter) dispatchLocked() {
 		l.lastGrantedTask = request.taskID
 		close(request.ready)
 	}
+}
+
+// DefaultFairShareMin is the minimum per-task share while several scan tasks
+// contend for one provider limit (RuntimeConfig.FairShareMin == 0).
+const DefaultFairShareMin = 2
+
+// contendedTaskLimitLocked is the per-task cap applied while more than one
+// task holds or waits for a slot: the configured perTaskLimit, tightened to
+// the fair share max(fairShareMin, ceil(effectiveLimit/contending)). With a
+// single task, or fair sharing disabled, behaviour is unchanged.
+func (l *sharedLLMLimiter) contendedTaskLimitLocked(contending int) int {
+	if contending <= 1 {
+		return l.perTaskBurst
+	}
+	limit := l.perTaskLimit
+	if l.fairShareMin > 0 {
+		share := max(l.fairShareMin, (l.effectiveLimit+contending-1)/contending)
+		limit = min(limit, share)
+	}
+	return max(1, limit)
 }
 
 func (l *sharedLLMLimiter) compactWaitingLocked() {

@@ -93,6 +93,7 @@ var businessChainDetailLabels = map[string]string{
 	"source_hash_mismatch":              "源码快照不匹配",
 	"route_unresolved":                  "路由绑定尚未解析",
 	"other_source_gap":                  "其他源码或导航缺口",
+	"repeated_failed_lookup":            "重复请求已确认未命中的检索目标（未再检索）",
 }
 
 func businessChainDetailKind(gap string) string {
@@ -113,32 +114,46 @@ func businessChainDetailKind(gap string) string {
 	return "other_source_gap"
 }
 
-// These are diagnostic memberships, not another count of failed jobs. Include
-// terminal gaps and the final lookup only; older, resolved lookup misses must
-// not keep appearing as current failures. Each job counts at most once per code.
+// BusinessChainDiagnosticGaps is the single membership basis for detail
+// reasons of an incomplete job. It is used by the partial-reason text below
+// AND by the scan-health gap_groups, so both report the same causes:
+// terminal gaps + the final lookup's misses + the final round's input-window
+// gaps (source omitted from the last prompt, e.g. repository_evidence_prompt_budget).
+// Older, resolved lookup misses are excluded. Each distinct string appears
+// once. Completed jobs have no membership.
+func BusinessChainDiagnosticGaps(result BusinessChainResult) []string {
+	if result.Status == "completed" {
+		return nil
+	}
+	gaps := append([]string(nil), result.Gaps...)
+	if n := len(result.LookupReviews); n > 0 {
+		review := result.LookupReviews[n-1]
+		gaps = append(gaps, review.Missing...)
+		for _, status := range review.RequestStatuses {
+			gaps = append(gaps, status.Missing...)
+		}
+	} else if n := len(result.RecoverySteps); n > 0 {
+		step := result.RecoverySteps[n-1]
+		gaps = append(gaps, step.Missing...)
+		for _, status := range step.RequestStatuses {
+			gaps = append(gaps, status.Missing...)
+		}
+	}
+	if n := len(result.RecoverySteps); n > 0 {
+		gaps = append(gaps, result.RecoverySteps[n-1].InputGaps...)
+	}
+	return mergeUniqueFindingStrings(nil, gaps)
+}
+
+// These are diagnostic memberships, not another count of failed jobs. Each
+// job counts at most once per code (see BusinessChainDiagnosticGaps).
 func businessChainIncompleteDetails(results []BusinessChainResult) (map[string]int, string) {
 	counts := map[string]int{}
 	for _, result := range results {
 		if result.Status == "completed" {
 			continue
 		}
-		gaps := append([]string(nil), result.Gaps...)
-		if n := len(result.LookupReviews); n > 0 {
-			review := result.LookupReviews[n-1]
-			gaps = append(gaps, review.Missing...)
-			for _, status := range review.RequestStatuses {
-				gaps = append(gaps, status.Missing...)
-			}
-		} else if n := len(result.RecoverySteps); n > 0 {
-			step := result.RecoverySteps[n-1]
-			gaps = append(gaps, step.Missing...)
-			for _, status := range step.RequestStatuses {
-				gaps = append(gaps, status.Missing...)
-			}
-		}
-		if n := len(result.RecoverySteps); n > 0 {
-			gaps = append(gaps, result.RecoverySteps[n-1].InputGaps...)
-		}
+		gaps := BusinessChainDiagnosticGaps(result)
 		seen := map[string]bool{}
 		for _, gap := range gaps {
 			code := businessChainDetailKind(gap)
