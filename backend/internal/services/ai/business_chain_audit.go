@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -688,6 +689,15 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				return result
 			}
 			result.Gaps = append(result.Gaps, lookup.Missing...)
+			// Every miss names a fact the host verified is not in the selected
+			// repository (e.g. table DDL that only exists in the deployed
+			// database). That is an external-evidence stop, not a local
+			// retrieval stall.
+			if businessChainMissingAllExternal(lookup.Missing) && len(lookup.Continuations) == 0 && !hasOutstandingChainSource(packet) {
+				result.NextAction = "supply_external_evidence"
+				result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+				return result
+			}
 			result.Gaps = append(result.Gaps, "no_new_chain_source")
 			return result
 		}
@@ -702,6 +712,10 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				continuations = append(continuations, EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Line: ref.Line, EndLine: ref.EndLine})
 			}
 		}
+		// Whole-file paging stopped by the host's large-file cap: the pages it
+		// refused are not outstanding source. Replace their intervals and
+		// continuations with one capped marker the stop reason can report.
+		sourceGaps, continuations = dropPageCappedChainSource(lookup.Missing, sourceGaps, continuations)
 		working = nextBusinessChecksForSource(working, packet, packed.References)
 		// Reconcile required requests even when all checks were already decided.
 		if len(pendingBusinessDimensions(working)) == 0 {
@@ -977,6 +991,65 @@ func hasPermanentChainGap(gaps []string, entryPath string) bool {
 		}
 	}
 	return false
+}
+
+// BusinessChainPageCapPrefix marks a file whose whole-file paging was capped
+// by the host (lookup_page_cap:<file>). It is deliberately not a
+// source_window: gap, so hasOutstandingChainSource does not treat refused
+// pages as forever outstanding.
+const BusinessChainPageCapPrefix = "source_window_capped:"
+
+// ExternalEvidenceRequiredPrefix is the host lookup miss for a fact that is
+// verifiably absent from the selected repository and needs deployment or
+// external evidence (external_evidence_required:<kind>:<subject>).
+const ExternalEvidenceRequiredPrefix = "external_evidence_required:"
+
+func businessChainMissingAllExternal(missing []string) bool {
+	for _, m := range missing {
+		if !strings.HasPrefix(m, ExternalEvidenceRequiredPrefix) {
+			return false
+		}
+	}
+	return len(missing) > 0
+}
+
+func dropPageCappedChainSource(missing, sourceGaps []string, continuations []EvidenceRequest) ([]string, []EvidenceRequest) {
+	capped := map[string]bool{}
+	for _, m := range missing {
+		if file, ok := strings.CutPrefix(m, "lookup_page_cap:"); ok && file != "" {
+			capped[file] = true
+		}
+	}
+	if len(capped) == 0 {
+		return sourceGaps, continuations
+	}
+	var gaps []string
+	for _, gap := range sourceGaps {
+		if spec, ok := strings.CutPrefix(gap, "source_window:"); ok {
+			if file, _, _ := strings.Cut(spec, "|"); capped[file] {
+				continue
+			}
+		}
+		gaps = append(gaps, gap)
+	}
+	files := make([]string, 0, len(capped))
+	for file := range capped {
+		files = append(files, file)
+	}
+	sort.Strings(files)
+	for _, file := range files {
+		if !containsChainString(gaps, BusinessChainPageCapPrefix+file) {
+			gaps = append(gaps, BusinessChainPageCapPrefix+file)
+		}
+	}
+	var kept []EvidenceRequest
+	for _, q := range continuations {
+		if q.Kind == "source" && capped[q.FilePath] && q.Line > 0 {
+			continue
+		}
+		kept = append(kept, q)
+	}
+	return gaps, kept
 }
 
 func hasOutstandingChainSource(packet BusinessChainPacket) bool {

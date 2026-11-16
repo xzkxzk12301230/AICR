@@ -64,6 +64,11 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		if file, ok := strings.CutPrefix(gap, "lookup_source_continuation:"); ok {
 			continued[normalizeRelativePath(file)] = true
 		}
+		// A capped large file is answered by a structured cap with a
+		// search_declarations hint, not silently truncated.
+		if file, ok := strings.CutPrefix(gap, "lookup_page_cap:"); ok {
+			continued[normalizeRelativePath(file)] = true
+		}
 		if gap == "lookup_reference_window" {
 			return nil // the shared window is full; the rest arrives next round
 		}

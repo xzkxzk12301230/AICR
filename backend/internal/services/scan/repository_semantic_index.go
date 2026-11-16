@@ -107,6 +107,7 @@ func buildRepositorySemanticIndex(ctx context.Context, root string, files []stri
 			}
 		}
 	}
+	x.inheritPHPFieldTypes()
 	for _, m := range x.sortedMethods() {
 		if m.class.source.language == "php" {
 			m.calls = nil
@@ -404,4 +405,78 @@ func semanticCallBinding(c *semanticCall, target *semanticMethod) string {
 		parts = append(parts, fmt.Sprintf("return(%s) -> %s", target.name, c.assigned))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// inheritPHPFieldTypes adds /** @var X */ property types and makes property
+// types declared (or constructor-assigned) in an indexed PHP parent class
+// visible to subclass methods ($this->services in a child controller).
+// Inherited types are stored fully qualified against the parent's own
+// imports. A child's own declaration always wins.
+func (x *repositorySemanticIndex) inheritPHPFieldTypes() {
+	names := make([]string, 0, len(x.classes))
+	for qualified := range x.classes {
+		names = append(names, qualified)
+	}
+	sort.Strings(names)
+	var classes []*semanticClass
+	for _, qualified := range names {
+		for _, c := range x.classes[qualified] {
+			if c.source != nil && c.source.language == "php" {
+				classes = append(classes, c)
+			}
+		}
+	}
+	for _, c := range classes {
+		t := c.source.tokens
+		if c.open < 0 || c.close >= len(t) || c.open >= c.close {
+			continue
+		}
+		for name, typ := range semanticPHPDocProperties(c.source.code[t[c.open].start:t[c.close].end]) {
+			if c.fields[name] == "" {
+				c.fields[name] = typ
+			}
+		}
+	}
+	own := map[*semanticClass]map[string]string{}
+	for _, c := range classes {
+		fields := map[string]string{}
+		for name, typ := range c.fields {
+			if typ == "" {
+				continue
+			}
+			if q := x.qualifyType(c.source, typ); len(x.classes[q]) > 0 {
+				fields[name] = "\\" + q
+			}
+		}
+		own[c] = fields
+	}
+	for _, c := range classes {
+		seen := map[*semanticClass]bool{c: true}
+		var walk func(child *semanticClass, depth int)
+		walk = func(child *semanticClass, depth int) {
+			if depth > 8 {
+				return
+			}
+			for _, parent := range child.parents {
+				candidates := x.classes[x.qualifyType(child.source, parent)]
+				if len(candidates) != 1 || seen[candidates[0]] {
+					continue
+				}
+				pc := candidates[0]
+				seen[pc] = true
+				fieldNames := make([]string, 0, len(own[pc]))
+				for name := range own[pc] {
+					fieldNames = append(fieldNames, name)
+				}
+				sort.Strings(fieldNames)
+				for _, name := range fieldNames {
+					if c.fields[name] == "" {
+						c.fields[name] = own[pc][name]
+					}
+				}
+				walk(pc, depth+1)
+			}
+		}
+		walk(c, 0)
+	}
 }

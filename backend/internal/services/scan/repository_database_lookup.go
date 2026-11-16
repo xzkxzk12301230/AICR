@@ -165,6 +165,11 @@ func (r *repositoryEvidenceResolver) tableConstraintEvidence(ctx context.Context
 				}
 			}
 		}
+		// The selected set holds no definition: search repository SQL dumps
+		// and migrations (selected or not) for this table's statement only.
+		if len(refs) == 0 && len(parts) == 1 {
+			refs = r.ddlFallbackEvidence(ctx, f, table)
+		}
 		r.cache.LoadOrStore(cacheKey, refs)
 	}
 	return refs

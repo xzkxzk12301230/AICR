@@ -29,6 +29,9 @@ type businessChainIndex struct {
 	fingerprint string
 	gaps        []string
 	excluded    []string
+	// routeContext attaches resolved PHP route registration statements to the
+	// controller method entry they name (summary ID -> registration IDs).
+	routeContext map[string][]string
 }
 
 var chainReturnPattern = regexp.MustCompile(`\breturn\b`)
@@ -91,6 +94,18 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 			}
 		}
 	}
+	// A PHP route statement whose controller action resolves makes the
+	// controller method the entry; the statement itself becomes context.
+	routeRegistrations := semantic.phpRouteRegistrations()
+	for _, byLine := range routeRegistrations {
+		for _, registration := range byLine {
+			for _, id := range registration.targets {
+				boundEntries[id] = true
+			}
+		}
+	}
+	routeContextTargets := map[string][]string{} // semantic method ID -> registration summary IDs
+	lenientRoutes := map[string]phpRouteRegistration{}
 	for _, file := range ordered {
 		p := normalizeRelativePath(relativeDisplayPath(root, file))
 		if isGeneratedOrBundledSourcePath(p) {
@@ -160,10 +175,30 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 			if fn.endLine-fn.startLine >= 319 {
 				gaps = append(gaps, "function_excerpt_window")
 			}
+			registration, routed := routeRegistrationIn(routeRegistrations[p], fn.startLine, fn.endLine)
+			if routed && fn.name == "anonymous_handler" {
+				fn.name = "route_registration"
+				fn.endpoint = false
+			}
 			add(fn, strings.Join(lines[fn.startLine-1:fn.endLine], "\n"), "heuristic_declaration", gaps)
+			if routed && fn.name == "route_registration" {
+				id := fmt.Sprintf("%s:%d:%s", fn.filePath, fn.startLine, fn.name)
+				for _, target := range registration.targets {
+					routeContextTargets[target] = appendUniqueString(routeContextTargets[target], id)
+				}
+				if !registration.strict {
+					lenientRoutes[id] = registration
+				}
+			}
 		}
 	}
 	sort.Strings(x.ordered)
+	x.routeContext = map[string][]string{}
+	for target, registrations := range routeContextTargets {
+		if entry := methodIDs[target]; entry != "" {
+			x.routeContext[entry] = registrations
+		}
+	}
 	byName := map[string][]string{}
 	for _, id := range x.ordered {
 		s := x.summaries[id]
@@ -218,6 +253,19 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 						Resolution: "resolved",
 						Targets:    boundTargets,
 					})
+				}
+			}
+			if registration, ok := lenientRoutes[id]; ok {
+				var routeTargets []string
+				for _, targetID := range registration.targets {
+					if to := methodIDs[targetID]; to != "" {
+						routeTargets = append(routeTargets, to)
+					}
+				}
+				if len(routeTargets) > 0 {
+					// Lenient controller resolution is navigation, never proof
+					// that the route is deployed, active or protected.
+					s.Calls = append(s.Calls, ai.FunctionSecurityCall{Name: registration.symbol, Line: s.Line, Resolution: "heuristic_navigation_only", Targets: internBusinessChainTargets(targetSets, routeTargets)})
 				}
 			}
 			for _, call := range fn.calls {
@@ -357,6 +405,14 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 	// queue before visited-on-pop can reject them. The first-occurrence BFS
 	// order and the existing navigation-window gap remain exactly the same.
 	scheduled := map[string]bool{entry: true}
+	// The route statement that registers a controller entry is part of its
+	// chain (middleware/prefix context), visited right after the entry.
+	for _, registration := range x.routeContext[entry] {
+		if !scheduled[registration] {
+			scheduled[registration] = true
+			queue = append(queue, registration)
+		}
+	}
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]

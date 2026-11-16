@@ -484,6 +484,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	_, finishPlan := startPreparationProgress(db, task, "model_plan", "模型批次与证据输入编排", -1)
 	evidenceResolver := newRepositoryEvidenceResolver(rootPath, files, semanticIndex)
 	evidenceResolver.selectionConfig = task.Config
+	evidenceResolver.promptBudget = ai.PromptBudgetForRuntime(runtime).MaxInput
 	selectionInventory := buildSourceSelectionInventory(baseCtx, rootPath, files, task.Config)
 	recordAgentCheckpoint(db, task.ID, "source_selection", "Source Selection Inventory", "preparation", 0, map[string]interface{}{"selection": selectionInventory, "semantic_read_coverage": semanticIndex.coverage})
 	lookups := newLookupAudit(evidenceResolver, func(violation LookupViolation) {

@@ -16,6 +16,13 @@ func isLockFile(filePath string) bool {
 // lookup is complete only when all intervals in the requested scope have been
 // delivered. Stable interval fingerprints advance retrieval beyond file heads.
 func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceReference, delivered, selected map[string]bool, omitted ...func(ai.RepositorySourceReference)) ([]ai.RepositorySourceReference, bool) {
+	return r.evidencePagesLimited(ref, delivered, selected, 8, omitted...)
+}
+
+// evidencePagesLimited is evidencePages with an explicit fresh-page limit; the
+// large-file page cap passes the remaining per-file allowance (at most 8).
+func (r *repositoryEvidenceResolver) evidencePagesLimited(ref ai.RepositorySourceReference, delivered, selected map[string]bool, limit int, omitted ...func(ai.RepositorySourceReference)) ([]ai.RepositorySourceReference, bool) {
+	limit = min(8, max(0, limit))
 	source := r.source(ref.FilePath)
 	if source.reason != "" {
 		return []ai.RepositorySourceReference{ref}, false
@@ -101,7 +108,7 @@ func (r *repositoryEvidenceResolver) evidencePages(ref ai.RepositorySourceRefere
 		// the 2026-10-14 idurar helpers.js candidate spent its whole evidence
 		// request budget paging Invoice.pug and Payment.pug 240 lines at a time;
 		// prompts there stayed far below the 390K context (p90 58K tokens).
-		if len(pages) >= 8 {
+		if len(pages) >= limit {
 			complete = false
 			if len(omitted) > 0 {
 				omitted[0](page)

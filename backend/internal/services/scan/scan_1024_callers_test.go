@@ -185,8 +185,10 @@ func TestScan1024BareDeclarationKeepsUnboundCallerNavigation(t *testing.T) {
 	}
 	for _, symbol := range []string{"Security.checkOwner", "Security#checkOwner", "Security::checkOwner"} {
 		out = r.resolve(context.Background(), ai.FindingInput{}, []ai.EvidenceRequest{{Kind: "callers", Symbol: symbol, FilePath: "erp/src/Security.java"}})
-		if out.Complete || len(out.References) != 0 || !strings.Contains(strings.Join(out.Missing, ";"), "reference_not_found") {
-			t.Fatalf("qualified identity %q fell back to unbound same-name call: %+v", symbol, out)
+		// Qualified identities (which the prompt asks for) get the same
+		// unbound navigation, still labelled unbound and never a bound caller.
+		if out.Complete || len(out.References) != 1 || out.References[0].FilePath != "erp/src/Controller.java" || !strings.Contains(out.References[0].Applicability, "unbound") || !strings.Contains(strings.Join(out.Missing, ";"), "reference_dispatch_ambiguous") || strings.Contains(strings.Join(out.Missing, ";"), "reference_not_found") {
+			t.Fatalf("qualified identity %q lost unbound navigation or was promoted to a resolved caller: %+v", symbol, out)
 		}
 	}
 }
