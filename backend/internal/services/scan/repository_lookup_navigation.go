@@ -139,12 +139,89 @@ func (r *repositoryEvidenceResolver) declarationMissNavigation(ctx context.Conte
 	if factScope != "" {
 		facts = r.dependencyFacts(factScope)
 	}
-	raw, _ := json.Marshal(map[string]interface{}{
+	unindexedSuper := r.unindexedSuperclasses(scope, factScope, q.Symbol)
+	payload := map[string]interface{}{
 		"request": q, "searched_scope": scope, "selected_files_in_scope": selected,
 		"result": "requested_declaration_unresolved", "actual_local_declarations": alternatives,
 		"alternatives_partial": partial, "matching_imports": imports,
 		"scoped_dependency_manifests": facts,
-		"next_action":                 "Inspect actual declarations, imports, registrations and local overrides; dependency manifests do not prove method ownership or behavior. If required implementation/runtime facts are unavailable, retain unknown with that exact gap. Do not repeat this identical target or infer not_applicable/safety from absence.",
-	})
+		"next_action":                 "Inspect actual declarations, imports, registrations and local overrides; dependency manifests do not prove method ownership or behavior. When unindexed_superclasses lists an external framework base class (e.g. MyBatis-Plus ServiceImpl/BaseMapper or ThinkPHP BaseDao/Model), do not re-query the missing inherited CRUD helper locally; evaluate standard framework semantics or record an explicit external gap if custom external behavior is required. Do not repeat this identical target or infer not_applicable/safety from absence.",
+	}
+	if len(unindexedSuper) > 0 {
+		payload["unindexed_superclasses"] = unindexedSuper
+	}
+	raw, _ := json.Marshal(payload)
 	return alternatives, "Scoped declaration lookup (navigation only; no absence-of-vulnerability conclusion): " + string(raw)
+}
+
+func (r *repositoryEvidenceResolver) unindexedSuperclasses(scope, factScope, symbol string) []string {
+	if r == nil || r.index == nil {
+		return nil
+	}
+	var candidateClasses []*semanticClass
+	for _, path := range []string{scope, factScope} {
+		if path == "" {
+			continue
+		}
+		if src := r.index.sources[path]; src != nil {
+			candidateClasses = append(candidateClasses, src.classes...)
+		}
+	}
+	parts := strings.FieldsFunc(strings.TrimPrefix(symbol, `\`), func(c rune) bool { return c == ':' || c == '#' || c == '.' })
+	if len(parts) > 1 {
+		owner := parts[0]
+		for _, list := range r.index.classes {
+			for _, cls := range list {
+				if cls.name == owner || cls.qualified == owner {
+					candidateClasses = append(candidateClasses, cls)
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var result []string
+	for _, cls := range candidateClasses {
+		if cls == nil {
+			continue
+		}
+		supers := append(append([]string(nil), cls.parents...), cls.traits...)
+		for _, rawParent := range supers {
+			base := strings.TrimSpace(rawParent)
+			if idx := strings.IndexByte(base, '<'); idx > 0 {
+				base = strings.TrimSpace(base[:idx])
+			}
+			if base == "" {
+				continue
+			}
+			qualified := base
+			if cls.source != nil {
+				if imp := cls.source.imports[base]; imp != "" {
+					qualified = imp
+				}
+			}
+			if r.hasIndexedClass(base, qualified) {
+				continue
+			}
+			if !seen[qualified] {
+				seen[qualified] = true
+				result = append(result, qualified)
+			}
+		}
+	}
+	sort.Strings(result)
+	return result
+}
+
+func (r *repositoryEvidenceResolver) hasIndexedClass(shortName, qualified string) bool {
+	if len(r.index.classes[qualified]) > 0 || len(r.index.classes[shortName]) > 0 {
+		return true
+	}
+	for _, list := range r.index.classes {
+		for _, cls := range list {
+			if cls.name == shortName || cls.qualified == qualified {
+				return true
+			}
+		}
+	}
+	return false
 }

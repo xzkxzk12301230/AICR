@@ -156,6 +156,10 @@ func categoryConfirmationInstruction(f FindingInput) string {
 var confirmationSQLCall = regexp.MustCompile(`(?i)(?:\.|->|::)\s*(?:query\w*|execute\w*|exec|raw|selectOne|selectList|createNativeQuery)\s*\(`)
 var confirmationLiteralSQL = regexp.MustCompile("(?is)^\\s*(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`[^`]*`)\\s*([,)])")
 var confirmationSQLKeyword = regexp.MustCompile(`(?i)^\s*(?:SELECT|UPDATE|INSERT|DELETE|WITH|REPLACE|ALTER|DROP|CREATE)\b`)
+var confirmationJavaMPExecCall = regexp.MustCompile(`(?i)(?:\.|\b)(?:selectList|selectOne|selectPage|selectMaps|selectMapsPage|selectCount|selectObjs|list|listMaps|page|pageMaps|getOne|getMap|count|update|delete|remove)\s*\(`)
+var confirmationJavaMPRawFragment = regexp.MustCompile(`(?i)\.\s*(?:last|apply|inSql|notInSql|exists|notExists|having|orderBySql|groupBySql)\s*\(`)
+var confirmationJavaMyBatisAnnotation = regexp.MustCompile(`(?is)@(?:Select|Update|Insert|Delete)\s*\((.*?)\)`)
+var confirmationJavaIdent = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 
 // ThinkPHP Db::raw (and analogous PHP ORM raw()) creates an expression. It
 // does not execute SQL. Keep the execution requirement on query/execute/etc.;
@@ -241,6 +245,131 @@ func confirmationMapperSQL(f FindingInput, n FindingChainNode) (execution, dynam
 	return false, false
 }
 
+// confirmationJavaMyBatisSQL recognizes Java-only MyBatis / MyBatis-Plus SQL
+// execution patterns (QueryWrapper/LambdaQueryWrapper raw fragments paired with
+// BaseMapper/IService execution, @Select/@Update/@Insert/@Delete annotations,
+// and Java Mapper interface invocations backed by supplied MyBatis XML).
+// PHP/ThinkPHP query builders remain governed strictly by confirmationSQLExecutionMask.
+func confirmationJavaMyBatisSQL(f FindingInput, n FindingChainNode, code, mask string) (execution, dynamic bool) {
+	if !strings.HasSuffix(strings.ToLower(n.FilePath), ".java") {
+		return false, false
+	}
+	if matches := confirmationJavaMyBatisAnnotation.FindAllStringSubmatch(code, -1); len(matches) > 0 {
+		for _, m := range matches {
+			body := m[1]
+			if strings.Contains(body, "${") || strings.Contains(body, "+") {
+				return true, true
+			}
+		}
+		return true, false
+	}
+	rawLocs := confirmationJavaMPRawFragment.FindAllStringIndex(mask, -1)
+	hasExecOnNode := confirmationJavaMPExecCall.MatchString(mask) || confirmationSQLCall.MatchString(mask)
+	hasExecInWindow, hasRawInWindow, rawDynamicInWindow := false, false, false
+	if f.RepositoryEvidence != nil {
+		for _, ref := range f.RepositoryEvidence.References {
+			if !storageSameSourcePath(n.FilePath, ref.FilePath) {
+				continue
+			}
+			refMask := string(storageExecutionMask(ref.Code))
+			if confirmationJavaMPExecCall.MatchString(refMask) || confirmationSQLCall.MatchString(refMask) {
+				hasExecInWindow = true
+			}
+			for _, loc := range confirmationJavaMPRawFragment.FindAllStringIndex(refMask, -1) {
+				hasRawInWindow = true
+				literal := confirmationLiteralSQL.FindStringSubmatch(ref.Code[loc[1]:])
+				if len(literal) == 0 || strings.Contains(literal[1], "${") || strings.Contains(literal[1], "%s") {
+					rawDynamicInWindow = true
+				}
+			}
+		}
+	}
+	if len(rawLocs) > 0 && (hasExecOnNode || hasExecInWindow) {
+		for _, loc := range rawLocs {
+			literal := confirmationLiteralSQL.FindStringSubmatch(code[loc[1]:])
+			if len(literal) == 0 || strings.Contains(literal[1], "${") || strings.Contains(literal[1], "%s") {
+				return true, true
+			}
+		}
+		return true, false
+	}
+	if hasExecOnNode && hasRawInWindow {
+		return true, rawDynamicInWindow
+	}
+	if f.RepositoryEvidence != nil {
+		calledNames := map[string]bool{}
+		for _, sub := range confirmationJavaIdent.FindAllStringSubmatch(mask, -1) {
+			if len(sub) > 1 {
+				calledNames[sub[1]] = true
+			}
+		}
+		if len(calledNames) > 0 {
+			for _, ref := range f.RepositoryEvidence.References {
+				if !strings.HasSuffix(strings.ToLower(ref.FilePath), ".xml") {
+					continue
+				}
+				if execXML, dynXML := confirmationXMLStatementByID(ref.Code, calledNames); execXML {
+					return true, dynXML
+				}
+			}
+		}
+	}
+	return false, false
+}
+
+func confirmationXMLStatementByID(xmlCode string, ids map[string]bool) (execution, dynamic bool) {
+	decoder := xml.NewDecoder(strings.NewReader(xmlCode))
+	depth, queryDepth := 0, 0
+	matchedID := false
+	var body strings.Builder
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			break
+		}
+		switch tok := token.(type) {
+		case xml.StartElement:
+			depth++
+			if queryDepth == 0 {
+				switch tok.Name.Local {
+				case "select", "update", "insert", "delete":
+					stmtID := ""
+					for _, attr := range tok.Attr {
+						if attr.Name.Local == "id" {
+							stmtID = strings.TrimSpace(attr.Value)
+							break
+						}
+					}
+					if ids[stmtID] {
+						queryDepth = depth
+						matchedID = true
+						body.Reset()
+					}
+				}
+			} else if tok.Name.Local == "include" {
+				body.WriteString("<include>")
+			}
+		case xml.CharData:
+			if queryDepth > 0 && matchedID {
+				body.Write(tok)
+			}
+		case xml.EndElement:
+			if depth == queryDepth && queryDepth > 0 {
+				if matchedID && confirmationSQLKeyword.MatchString(body.String()) {
+					if strings.Contains(body.String(), "${") || strings.Contains(body.String(), "<include>") {
+						return true, true
+					}
+					execution = true
+				}
+				queryDepth = 0
+				matchedID = false
+			}
+			depth--
+		}
+	}
+	return execution, false
+}
+
 func blindVerificationPrompt(prompt string, f FindingInput) string {
 	prompt = verificationPromptForFinding(prompt, f)
 	prompt += "\n" + blindConfirmationInstruction + "\n" + categoryConfirmationInstruction(f)
@@ -282,9 +411,10 @@ func confirmationContractErrors(f FindingInput, d findingVerificationDecision) [
 		roles[role] = true
 		if role == "sink" {
 			mapper, dynamicMapper := confirmationMapperSQL(f, n)
+			javaMP, dynamicJavaMP := confirmationJavaMyBatisSQL(f, n, code, mask)
 			executionMask := confirmationSQLExecutionMask(n.FilePath, mask)
-			sqlExecution = sqlExecution || mapper || confirmationSQLCall.MatchString(executionMask)
-			dynamicSQL = dynamicSQL || dynamicMapper || confirmationHasDynamicSQLSink(code, executionMask)
+			sqlExecution = sqlExecution || mapper || javaMP || confirmationSQLCall.MatchString(executionMask)
+			dynamicSQL = dynamicSQL || dynamicJavaMP || dynamicMapper || confirmationHasDynamicSQLSink(code, executionMask)
 		}
 	}
 	if boundCount == 0 {

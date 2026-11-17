@@ -253,7 +253,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 	capPaging := func(file string) {
 		result.Complete = false
 		addMissing("lookup_page_cap:" + normalizeRelativePath(file))
-		result.Feedback = appendUniqueString(result.Feedback, pageCapFeedback(normalizeRelativePath(file)))
+		result.Feedback = appendUniqueString(result.Feedback, r.pageCapFeedbackWithIndex(normalizeRelativePath(file)))
 	}
 	addEvidence := func(ref ai.RepositorySourceReference) {
 		for _, gap := range r.index.thinkPHPReferenceGaps(ref) {

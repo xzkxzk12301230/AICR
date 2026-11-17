@@ -599,6 +599,7 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		for _, request := range requests {
 			attempted[recoveryRequestIdentity(request)] = true
 		}
+		_, result.Continuations = dropPageCappedChainSource(result.Missing, nil, result.Continuations)
 		trace.RemainingGaps = remainingRecoveryGaps(d.MissingEvidence, result.Missing)
 		continuation = lookupRecoveryContinuations(requests, result)
 		trace.PendingRequests = prioritizeExactRecoveryRequests(append(append([]EvidenceRequest(nil), continuation...), requests...))

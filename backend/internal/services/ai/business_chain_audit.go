@@ -624,7 +624,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		}
 		requests := append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
 		if len(requests) == 0 || input.ResolveFindingEvidence == nil {
-			if len(requests) == 0 && len(continuations) == 0 && !hasOutstandingChainSource(packet) && len(packet.Gaps) == 0 {
+			if len(requests) == 0 && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasBlockingExternalPacketGaps(packet.Gaps) {
 				if count := validatedBusinessChainExternalUnknowns(decision.Checks, packet.References); count > 0 && count == businessChainUnknownCount(decision.Checks) {
 					result.ExternalUnknownChecks, result.NextAction = count, "supply_external_evidence"
 					result.Gaps = append(result.Gaps, "chain_external_evidence_required")
@@ -806,7 +806,7 @@ func businessChainExternalUnknowns(checks []BusinessChainCheck) int {
 			continue
 		}
 		prefix, fact, ok := strings.Cut(check.MissingFact, ":")
-		if !ok || (prefix != "runtime_configuration" && prefix != "cross_repository" && prefix != "business_rule") || len(strings.TrimSpace(fact)) < 8 {
+		if !ok || (prefix != "runtime_configuration" && prefix != "cross_repository" && prefix != "business_rule" && prefix != "external_service" && prefix != "database_constraint") || len(strings.TrimSpace(fact)) < 8 {
 			continue
 		}
 		count++
@@ -952,14 +952,41 @@ func retainBusinessChainCandidates(result *BusinessChainResult, decision busines
 		return
 	}
 	var discovered []FindingInput
+	fallbackDim := ""
+	for _, d := range businessChainDimensions {
+		if validCandidates[d] {
+			fallbackDim = d
+			break
+		}
+	}
 	for _, finding := range decision.Findings {
-		if dim := findingToBusinessChainDimension(finding); dim != "" && !validCandidates[dim] {
+		dim := findingToBusinessChainDimension(finding)
+		if dim != "" && !validCandidates[dim] {
+			continue
+		}
+		if dim == "" {
+			dim = fallbackDim
+		}
+		if IsNegativeFindingIdentity(finding.Title) || IsNegativeFindingIdentity(finding.Category) || IsNegativeFindingIdentity(finding.VulnerabilityType) {
 			continue
 		}
 		if !resolveFindingEvidenceID(&finding, packet.References) {
 			continue
 		}
 		finding.CodeSnippet = cleanChainSourceQuote(finding.FilePath, finding.LineNumber, finding.CodeSnippet, packet.References)
+		if strings.TrimSpace(finding.CWE) == "" && dim != "" {
+			finding.CWE = businessDimensionCWE(dim)
+		}
+		concreteIdentity := firstNonEmpty(LocalizedCWEIdentity(finding.CWE, "zh-CN"), businessDimensionConcreteIdentity(dim, "zh-CN"))
+		if !IsSpecificFindingIdentity(finding.Title) {
+			finding.Title = concreteIdentity
+		}
+		if !IsSpecificFindingIdentity(finding.Category) {
+			finding.Category = firstNonEmpty(concreteIdentity, finding.Title)
+		}
+		if !IsSpecificFindingIdentity(finding.VulnerabilityType) {
+			finding.VulnerabilityType = firstNonEmpty(concreteIdentity, finding.Category, finding.Title)
+		}
 		if strings.TrimSpace(finding.Title) == "" || strings.TrimSpace(finding.Description) == "" || !chainSourceQuote(finding.FilePath, finding.LineNumber, finding.CodeSnippet, packet.References) {
 			continue
 		}
@@ -1100,6 +1127,16 @@ func dropPageCappedChainSource(missing, sourceGaps []string, continuations []Evi
 		kept = append(kept, q)
 	}
 	return gaps, kept
+}
+
+func hasBlockingExternalPacketGaps(gaps []string) bool {
+	for _, gap := range gaps {
+		if strings.HasPrefix(gap, BusinessChainPageCapPrefix) || gap == "chain_navigation_window" {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func hasOutstandingChainSource(packet BusinessChainPacket) bool {

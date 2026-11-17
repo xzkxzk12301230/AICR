@@ -6,8 +6,10 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/aicr/platform/internal/models"
@@ -386,6 +388,19 @@ func internBusinessChainTargets(cache map[string][]string, targets []string) []s
 	return targets
 }
 
+func businessChainNavigationLimit() int {
+	const defaultLimit = 64
+	raw := strings.TrimSpace(os.Getenv("AICR_BUSINESS_CHAIN_NAVIGATION_WINDOW"))
+	if raw == "" {
+		return defaultLimit
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 32 || n > 256 {
+		return defaultLimit
+	}
+	return n
+}
+
 func businessChainTargetSetKey(targets []string) string {
 	hash := sha256.New()
 	var size [8]byte
@@ -413,17 +428,18 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 			queue = append(queue, registration)
 		}
 	}
+	navLimit := businessChainNavigationLimit()
 	for len(queue) > 0 {
 		id := queue[0]
 		queue = queue[1:]
-		if len(job.FunctionIDs) >= 64 {
+		if len(job.FunctionIDs) >= navLimit {
 			job.Gaps = appendUniqueString(job.Gaps, "chain_navigation_window")
 			break
 		}
 		job.FunctionIDs = append(job.FunctionIDs, id)
 		for _, call := range x.summaries[id].Calls {
 			for _, target := range call.Targets {
-				if !scheduled[target] && len(scheduled) < 65 {
+				if !scheduled[target] && len(scheduled) < navLimit+1 {
 					scheduled[target] = true
 					queue = append(queue, target)
 				}

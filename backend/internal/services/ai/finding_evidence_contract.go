@@ -21,7 +21,7 @@ func findingEvidenceContract(f FindingInput) string {
 		return "disclosure"
 	case "CWE-639", "CWE-862", "CWE-863", "CWE-306", "CWE-285", "CWE-284":
 		return "authorization"
-	case "CWE-841", "CWE-837", "CWE-915", "CWE-362", "CWE-367":
+	case "CWE-840", "CWE-841", "CWE-837", "CWE-799", "CWE-662", "CWE-472", "CWE-915", "CWE-362", "CWE-367":
 		return "business_state"
 	case "CWE-16", "CWE-295", "CWE-312", "CWE-319", "CWE-321", "CWE-325", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-347", "CWE-489", "CWE-614", "CWE-759", "CWE-760", "CWE-780", "CWE-798", "CWE-916", "CWE-1004":
 		return "intrinsic"

@@ -17,7 +17,7 @@ type businessChainDecision struct {
 	AdditionalContextRequests []EvidenceRequest    `json:"additional_context_requests,omitempty"`
 }
 
-const businessChainEntryContractInstruction = "\nENTRY CONTRACT: entry_kind is host navigation, not reachability proof. For frontend_component inspect local event handlers, state, template sinks, API client and the actual backend authorization boundary; do not invent a local HTTP route. Share source evidence already supplied across dimensions and request at most 12 precise next targets, prioritizing actual inventory hits over guessed paths. For background_job inspect queue payload, producer and dispatch; for cli_command inspect arguments, registration and operator boundary; for database_migration/initialization inspect invocation, affected data and privileges. For declaration_contract find actual bindings (including mapper XML/proxies) before inferring execution; no static caller does not prove unused. Do not invent an HTTP controller for these kinds. Keep all six dimensions, using source-backed not_applicable only when actual operation bounds applicability.\nEXTERNAL GAP ROUTING: for an unknown check whose required fact is genuinely outside this selected repository, set gap_scope=external_or_deployment and missing_fact=runtime_configuration:<specific fact> or cross_repository:<specific implementation locator> or business_rule:<specific required product rule>, explain the source-backed boundary in reason and cite its local evidence. Classify each unknown independently even when other checks have local gaps; leave gap_scope and missing_fact empty for local or unverified gaps. Local missing files, unparsed inheritance, budgets and unresolved callers are local gaps. This is a review routing hint, never permission to mark the check complete or safe.\nSYMBOL ABSENCE DIRECTIVE: When local inventory feedback confirms that a symbol, class, method, or controller does not exist in the codebase (e.g. inventory_not_found, reference_not_found, or declared_no_bound_callers), do not repeatedly request the missing symbol or invent alternative nonexistent paths. Conclude directly based on available code: if an entry route binds to an unimplemented or absent handler, conclude unreachable or not_applicable; if a declared method has no callers, evaluate the business chain assuming that branch is uninvoked; if an external framework class is confirmed external, evaluate controls according to standard framework semantics.\nREASONING DIRECTIVE: When all relevant source references are supplied, evaluate data flow and controls directly. Do not reproduce full source code in reasoning. Complete reasoning concisely and output the JSON decision to prevent output budget exhaustion."
+const businessChainEntryContractInstruction = "\nENTRY CONTRACT: entry_kind is host navigation, not reachability proof. For frontend_component inspect local event handlers, state, template sinks, API client and the actual backend authorization boundary; do not invent a local HTTP route. Share source evidence already supplied across dimensions and request at most 12 precise next targets, prioritizing actual inventory hits over guessed paths. For background_job inspect queue payload, producer and dispatch; for cli_command inspect arguments, registration and operator boundary; for database_migration/initialization inspect invocation, affected data and privileges. For declaration_contract find actual bindings (including mapper XML/proxies) before inferring execution; no static caller does not prove unused. Do not invent an HTTP controller for these kinds. Keep all six dimensions, using source-backed not_applicable only when actual operation bounds applicability.\nEXTERNAL GAP ROUTING: for an unknown check whose required fact is genuinely outside this selected repository, set gap_scope=external_or_deployment and missing_fact=runtime_configuration:<specific fact> or cross_repository:<specific implementation locator> or business_rule:<specific required product rule> or external_service:<specific external gateway/service contract> or database_constraint:<specific table unique/foreign-key DDL>, explain the source-backed boundary in reason and cite its local evidence. Classify each unknown independently even when other checks have local gaps; leave gap_scope and missing_fact empty for local or unverified gaps. Local missing files, unparsed inheritance, budgets and unresolved callers are local gaps. This is a review routing hint, never permission to mark the check complete or safe.\nSYMBOL ABSENCE DIRECTIVE: When local inventory feedback confirms that a symbol, class, method, or controller does not exist in the codebase (e.g. inventory_not_found, reference_not_found, or declared_no_bound_callers), do not repeatedly request the missing symbol or invent alternative nonexistent paths. Conclude directly based on available code: if an entry route binds to an unimplemented or absent handler, conclude unreachable or not_applicable; if a declared method has no callers, evaluate the business chain assuming that branch is uninvoked; if an external framework class is confirmed external, evaluate controls according to standard framework semantics.\nREASONING DIRECTIVE: When all relevant source references are supplied, evaluate data flow and controls directly. Do not reproduce full source code in reasoning. Complete reasoning concisely and output the JSON decision to prevent output budget exhaustion."
 
 func sanitizeJSONTrailingCommas(s string) string {
 	var sb strings.Builder
@@ -494,16 +494,18 @@ func normalizeBusinessChainDecision(d *businessChainDecision, refs []RepositoryS
 		for _, check := range d.Checks {
 			if check.Status == "candidate" && len(check.Evidence) > 0 {
 				ev := check.Evidence[0]
+				concreteName := businessDimensionConcreteIdentity(check.Dimension, "zh-CN")
 				d.Findings = append(d.Findings, FindingInput{
-					Dimension:   check.Dimension,
-					Severity:    businessDimensionSeverity(check.Dimension),
-					Title:       fmt.Sprintf("业务链安全风险: %s", check.Dimension),
-					Description: check.Reason,
-					FilePath:    ev.FilePath,
-					LineNumber:  ev.Line,
-					CodeSnippet: ev.Evidence,
-					CWE:         businessDimensionCWE(check.Dimension),
-					Category:    businessDimensionCategory(check.Dimension),
+					Dimension:         check.Dimension,
+					Severity:          businessDimensionSeverity(check.Dimension),
+					Title:             concreteName,
+					VulnerabilityType: concreteName,
+					Description:       check.Reason,
+					FilePath:          ev.FilePath,
+					LineNumber:        ev.Line,
+					CodeSnippet:       ev.Evidence,
+					CWE:               businessDimensionCWE(check.Dimension),
+					Category:          concreteName,
 				})
 			}
 		}

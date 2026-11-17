@@ -137,6 +137,20 @@ func drainEvidencePages(ctx context.Context, finding FindingInput, out EvidenceL
 		out.Missing = missing
 		out.Complete = len(out.Missing) == 0
 	}
+	if capped := pageCappedLookupFiles(out.Missing); len(capped) > 0 {
+		_, out.Continuations = dropPageCappedChainSource(out.Missing, nil, out.Continuations)
+		pruned := make([]string, 0, len(out.Missing))
+		for _, gap := range out.Missing {
+			if file, ok := strings.CutPrefix(gap, "lookup_source_continuation:"); ok && capped[file] {
+				continue
+			}
+			if gap == "lookup_reference_window" && len(out.Continuations) == 0 {
+				continue
+			}
+			pruned = append(pruned, gap)
+		}
+		out.Missing = pruned
+	}
 	return out, requests
 }
 

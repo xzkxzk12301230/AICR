@@ -1,7 +1,9 @@
 package scan
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/aicr/platform/internal/services/ai"
@@ -106,4 +108,33 @@ func (e *pageLedgerEntry) record(ref ai.RepositorySourceReference, promptBudget 
 
 func pageCapFeedback(file string) string {
 	return "大文件分页已达上限：" + file + " 在本业务链/候选内已交付 " + strconv.Itoa(largeFilePageCap) + " 页（或超过提示预算的 " + strconv.Itoa(largeFilePageBudgetPercent) + "%），停止整文件逐页读取，剩余分页不再作为待补源码。请先用 search_declarations 定位所需的具体类/方法，再以精确 source 区间（file_path + line..end_line，单次不超过 " + strconv.Itoa(pageCapExactIntervalLines) + " 行）请求该方法；未读页面不代表其中没有相关逻辑。"
+}
+
+func (r *repositoryEvidenceResolver) pageCapFeedbackWithIndex(file string) string {
+	norm := normalizeRelativePath(file)
+	base := pageCapFeedback(norm)
+	if r == nil || r.index == nil {
+		return base
+	}
+	methods := r.index.methodsByFile[norm]
+	if len(methods) == 0 {
+		return base
+	}
+	const maxListed = 36
+	entries := make([]string, 0, min(len(methods), maxListed))
+	for i, m := range methods {
+		if i >= maxListed {
+			break
+		}
+		label := m.name
+		if m.class != nil && m.class.name != "" {
+			label = m.class.name + "#" + m.name
+		}
+		entries = append(entries, fmt.Sprintf("%s(%d..%d)", label, m.line, m.endLine))
+	}
+	suffix := " 已索引方法区间目录（可直接按 line..end_line 请求）：" + strings.Join(entries, ", ")
+	if len(methods) > maxListed {
+		suffix += fmt.Sprintf(" ...（共 %d 个方法，其余请用 search_declarations 过滤）", len(methods))
+	}
+	return base + suffix
 }

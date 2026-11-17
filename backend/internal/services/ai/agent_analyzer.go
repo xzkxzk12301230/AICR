@@ -698,6 +698,35 @@ Finding:
 	decision, tighteningOutcome = tightenVerificationDecisionForCoverage(finding, decision, validationInput)
 	verified := applyFindingVerificationDecision(finding, decision, validationInput, true)
 	normalized, validationErrors := validateFindingInputs([]FindingInput{verified}, validationInput)
+	if len(normalized) == 0 && len(validationErrors) == 0 {
+		// Generic upstream chain labels or explicit negative verdicts on an
+		// already-rejected candidate must close cleanly as false_positive
+		// instead of marking the Analyzer stage partially failed.
+		if normalizeVerificationStatus(verified.VerificationStatus) == "rejected" || IsNegativeFindingIdentity(verified.Title) || IsNegativeFindingIdentity(verified.Category) {
+			lang := outputLanguage(validationInput)
+			fallbackName := firstNonEmpty(
+				LocalizedCWEIdentity(verified.CWE, lang),
+				inferredFindingIdentity(verified, validationInput),
+				businessDimensionConcreteIdentity(findingToBusinessChainDimension(verified), lang),
+			)
+			verified.Title = fallbackName
+			verified.Category = fallbackName
+			verified.VulnerabilityType = fallbackName
+			verified.VerificationStatus = "rejected"
+			verified.Status = "false_positive"
+			normalized, validationErrors = validateFindingInputs([]FindingInput{verified}, validationInput)
+		} else if dim := findingToBusinessChainDimension(verified); dim != "" || strings.Contains(strings.Join(verified.Tags, " "), "business_chain_audit") {
+			lang := outputLanguage(validationInput)
+			fallbackName := businessDimensionConcreteIdentity(dim, lang)
+			if strings.TrimSpace(verified.CWE) == "" {
+				verified.CWE = businessDimensionCWE(dim)
+			}
+			verified.Title = fallbackName
+			verified.Category = fallbackName
+			verified.VulnerabilityType = fallbackName
+			normalized, validationErrors = validateFindingInputs([]FindingInput{verified}, validationInput)
+		}
+	}
 	if len(normalized) == 0 {
 		reason := "Analyzer 验证输出未通过证据约束。"
 		if len(validationErrors) > 0 {
