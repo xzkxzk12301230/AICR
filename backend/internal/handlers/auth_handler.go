@@ -30,6 +30,9 @@ type RegisterRequest struct {
 	Username string `json:"username" binding:"required,min=3,max=50"`
 	Password string `json:"password" binding:"required,min=8"`
 	FullName string `json:"full_name" binding:"required"`
+	// DepartmentID is required: a self-registered account always belongs to
+	// a department so its dept_admin can enable and manage it.
+	DepartmentID string `json:"department_id" binding:"required"`
 }
 
 type TokenResponse struct {
@@ -172,6 +175,14 @@ func (h *Handler) Register(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "message": err.Error()})
 		return
 	}
+	deptID := strings.TrimSpace(req.DepartmentID)
+	if deptID == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "department_required", "message": "请选择所属部门"})
+		return
+	}
+	if !h.validateDepartmentID(c, &deptID) {
+		return
+	}
 
 	// 检查邮箱是否已存在
 	var existing models.User
@@ -199,6 +210,7 @@ func (h *Handler) Register(c *gin.Context) {
 		HashedPassword: hashed,
 		FullName:       req.FullName,
 		Role:           models.RoleMember,
+		DepartmentID:   &deptID,
 		IsActive:       false,
 	}
 
@@ -212,6 +224,25 @@ func (h *Handler) Register(c *gin.Context) {
 		"message": "注册成功，请等待超级管理员或所属部门管理员启用账号后登录。",
 		"user":    toUserInfo(&user),
 	})
+}
+
+// ListRegistrationDepartments 公开返回注册表单可选的部门（仅 id 与名称）。
+// 本地账号登录关闭时不开放注册，也不返回部门。
+func (h *Handler) ListRegistrationDepartments(c *gin.Context) {
+	if config.Config != nil && !config.Config.AuthLocalEnabled {
+		c.JSON(http.StatusForbidden, gin.H{"error": "registration_disabled", "message": "未开放注册"})
+		return
+	}
+	type item struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	items := []item{}
+	if err := h.DB.Model(&models.Department{}).Select("id, name").Order("name ASC").Scan(&items).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "list_failed"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"items": items})
 }
 
 // GetCurrentUser 获取当前用户信息

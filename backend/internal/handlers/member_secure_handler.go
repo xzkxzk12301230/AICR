@@ -221,6 +221,10 @@ func (h *Handler) UpdateMemberRole(c *gin.Context) {
 	if !h.requireCanManageMember(c, &user) {
 		return
 	}
+	if user.Role == req.Role {
+		c.JSON(http.StatusConflict, gin.H{"error": "role_unchanged", "message": roleUnchangedMessage(req.Role)})
+		return
+	}
 	if !roleChangeableBy(currentRole, user.Role, req.Role) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden", "message": "部门管理员不能修改审计员或将成员改为其他角色"})
 		return
@@ -437,4 +441,21 @@ func (h *Handler) validateManagerID(c *gin.Context, managerID *string) bool {
 		return false
 	}
 	return true
+}
+
+// roleUnchangedMessage is the 409 message when a role change sets the role
+// the account already has (most often a dept_admin setting member on a
+// member by mistake).
+func roleUnchangedMessage(role string) string {
+	labels := map[string]string{
+		models.RoleSuperAdmin:      "超级管理员",
+		models.RoleDeptAdmin:       "部门管理员",
+		models.RoleMember:          "普通成员",
+		models.RoleSecurityOfficer: "安全运营",
+		models.RoleAuditor:         "审计员",
+	}
+	if label, ok := labels[role]; ok {
+		return "该用户已经是" + label + "了，无需修改"
+	}
+	return "该用户已经是该角色了，无需修改"
 }

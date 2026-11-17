@@ -246,7 +246,11 @@
     "submit": "注册并登录",
     "success": "注册成功",
     "hasAccount": "已有账号？",
-    "backToLogin": "返回登录"
+    "backToLogin": "返回登录",
+    "department": "所属部门",
+    "departmentPlaceholder": "请选择所属部门",
+    "departmentRequired": "请选择所属部门",
+    "noDepartments": "暂无可选部门，请联系管理员创建部门后再注册"
   },
   "dashboard": {
     "welcome": "欢迎回来，{{name}}",

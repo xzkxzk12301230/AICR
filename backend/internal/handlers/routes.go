@@ -61,6 +61,7 @@ func (h *Handler) SetupRoutes(r *gin.Engine) {
 		// 认证相关
 		public.POST("/auth/login", h.Login)
 		public.POST("/auth/register", h.Register)
+		public.GET("/auth/register/departments", h.ListRegistrationDepartments)
 		public.POST("/auth/ldap/login", h.LDAPLogin)
 		public.POST("/auth/2fa/email/send", h.SendEmail2FA)
 		public.POST("/auth/2fa/email/verify", h.VerifyEmail2FA)

@@ -356,6 +356,7 @@ export const authAPI = {
   login: (email: string, password: string, totpCode?: string) =>
     api.post('/auth/login', { email, password, totp_code: totpCode }),
   register: (data: any) => api.post('/auth/register', data),
+  registrationDepartments: () => api.get('/auth/register/departments'),
   logout: () => api.post('/auth/logout'),
   me: () => api.get('/auth/me'),
   updateMe: (data: { full_name?: string; phone?: string; avatar_url?: string }) => api.put('/auth/me', data),
