@@ -48,6 +48,28 @@ func (r *repositoryEvidenceResolver) candidateTableNames(f ai.FindingInput) []st
 // Look up actual DDL declarations rather than guessed migration paths or the
 // first 160 lines of every migration. Deployment/version applicability remains
 // a verification question; a CREATE TABLE declaration is not a live DB schema.
+// Preserve a model's literal table mapping alongside its DDL. A configured
+// prefix and the schema actually deployed still need their own evidence.
+func (r *repositoryEvidenceResolver) modelTableMapping(q ai.EvidenceRequest) (ai.RepositorySourceReference, bool) {
+	var empty ai.RepositorySourceReference
+	if q.Kind != "database_constraint" || q.Symbol == "" || !strings.HasSuffix(q.FilePath, ".php") || q.EndLine > 0 {
+		return empty, false
+	}
+	for _, property := range []string{"$name", "$table"} {
+		members := r.memberDeclarationEvidence(ai.EvidenceRequest{Kind: "source", FilePath: q.FilePath, Symbol: property})
+		for _, ref := range members {
+			tokens, _ := lexSemanticSource(ref.Code)
+			for i := 0; i+2 < len(tokens); i++ {
+				if tokens[i].text == "=" && tokens[i+1].kind == "literal" && tokens[i+2].text == ";" && semanticUnquote(tokens[i+1].text) == q.Symbol {
+					ref.Applicability = "literal model table mapping; verify the connection, table prefix and actual database constraints"
+					return ref, true
+				}
+			}
+		}
+	}
+	return empty, false
+}
+
 func (r *repositoryEvidenceResolver) tableConstraintEvidence(ctx context.Context, f ai.FindingInput, q ai.EvidenceRequest) []ai.RepositorySourceReference {
 	if q.Kind != "database_constraint" {
 		return nil

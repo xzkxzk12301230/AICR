@@ -1,14 +1,18 @@
 package scan
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
@@ -79,49 +83,184 @@ type RecordedLookup struct {
 	Requests []ai.EvidenceRequest `json:"requests"`
 }
 
-// RecordedLookups extracts the lookups of a scan: each round of every final
-// finding's evidence recovery and of every business-chain audit. Chain
-// checkpoints do not record the job's entry location, so their lookups are
-// anchored at the job only.
-func RecordedLookups(input ScanHealthInput) []RecordedLookup {
-	var lookups []RecordedLookup
-	seen := map[string]bool{}
-	add := func(origin string, f ai.FindingInput, requests []ai.EvidenceRequest) {
-		if len(requests) == 0 {
-			return
-		}
-		key, _ := json.Marshal([]interface{}{f.FilePath, f.LineNumber, f.CandidateID, requests})
-		if seen[string(key)] {
-			return
-		}
-		seen[string(key)] = true
-		lookups = append(lookups, RecordedLookup{Origin: origin, Finding: f, Requests: requests})
+type recordedRounds struct {
+	Steps []struct {
+		Requests []ai.EvidenceRequest `json:"requests"`
+	} `json:"steps"`
+}
+
+type replayCheckpoint struct {
+	Result struct {
+		JobID   string                         `json:"job_id"`
+		Entry   *ai.BusinessChainEntryIdentity `json:"entry_identity"`
+		Reviews []struct {
+			Requests []ai.EvidenceRequest `json:"requests"`
+		} `json:"source_lookup_reviews"`
+	} `json:"result"`
+}
+type recordedLookupSet struct {
+	lookups []RecordedLookup
+	seen    map[string]bool
+}
+
+func (s *recordedLookupSet) add(origin string, f ai.FindingInput, requests []ai.EvidenceRequest) {
+	if len(requests) == 0 {
+		return
 	}
-	for _, finding := range input.Findings {
-		trace := recoveryTraceFromMetadata(finding.FindingMetadata)
-		if trace == nil {
-			continue
+	key, _ := json.Marshal([]interface{}{f.FilePath, f.LineNumber, f.CandidateID, requests})
+	if s.seen[string(key)] {
+		return
+	}
+	s.seen[string(key)] = true
+	s.lookups = append(s.lookups, RecordedLookup{Origin: origin, Finding: f, Requests: requests})
+}
+func (s *recordedLookupSet) finding(anchor ai.FindingInput, raw json.RawMessage) error {
+	var m struct {
+		Recovery recordedRounds `json:"evidence_recovery"`
+	}
+	if err := decodeReplayColumn(raw, &m); err != nil {
+		return err
+	}
+	for _, step := range m.Recovery.Steps {
+		s.add("recovery", anchor, step.Requests)
+	}
+	return nil
+}
+func (s *recordedLookupSet) chain(raw json.RawMessage) error {
+	var state replayCheckpoint
+	if err := decodeReplayColumn(raw, &state); err != nil {
+		return err
+	}
+	if state.Result.JobID == "" {
+		return nil
+	}
+	anchor := ai.FindingInput{CandidateID: state.Result.JobID}
+	if e := state.Result.Entry; e != nil {
+		anchor.FilePath, anchor.LineNumber = e.FilePath, e.Line
+	}
+	for _, v := range state.Result.Reviews {
+		s.add("chain", anchor, v.Requests)
+	}
+	return nil
+}
+func decodeReplayColumn(raw json.RawMessage, value interface{}) error {
+	if len(raw) > 0 && raw[0] == '"' {
+		var stored string
+		if err := json.Unmarshal(raw, &stored); err != nil {
+			return err
 		}
-		anchor := ai.FindingInput{CandidateID: finding.ID, FilePath: finding.FilePath, LineNumber: finding.LineNumber, CWE: finding.CWE, Title: finding.Title, Category: finding.Category}
-		for _, step := range trace.Steps {
-			add("recovery", anchor, step.Requests)
-		}
+		raw = json.RawMessage(stored)
+	}
+	if len(raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(raw, value)
+}
+
+// RecordedLookups also accepts old chain checkpoints without an entry location.
+func RecordedLookups(input ScanHealthInput) []RecordedLookup {
+	set := recordedLookupSet{seen: map[string]bool{}}
+	for _, f := range input.Findings {
+		_ = set.finding(ai.FindingInput{CandidateID: f.ID, FilePath: f.FilePath, LineNumber: f.LineNumber, CWE: f.CWE, Title: f.Title, Category: f.Category}, json.RawMessage(f.FindingMetadata))
 	}
 	for _, cp := range input.Checkpoints {
-		if cp.AgentName != "Independent Business Chain Audit" {
-			continue
-		}
-		var state struct {
-			Result ai.BusinessChainResult `json:"result"`
-		}
-		if json.Unmarshal([]byte(cp.StateJSON), &state) != nil || state.Result.JobID == "" {
-			continue
-		}
-		for _, review := range state.Result.LookupReviews {
-			add("chain", ai.FindingInput{CandidateID: state.Result.JobID}, review.Requests)
+		if cp.AgentName == "Independent Business Chain Audit" || cp.Phase == "business_chain_audit" {
+			_ = set.chain(json.RawMessage(cp.StateJSON))
 		}
 	}
-	return lookups
+	return set.lookups
+}
+
+// Decode one row at a time. Multi-GB findings exports also contain function
+// bodies, prior replies and remediation; replay needs only anchors and requests.
+func visitReplayRows[T any](file string, visit func(T) error) error {
+	f, err := os.Open(file)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	reader := bufio.NewReader(f)
+	for {
+		first, err := reader.Peek(1)
+		if err != nil {
+			return err
+		}
+		if !strings.ContainsRune(" \n\r\t", rune(first[0])) {
+			break
+		}
+		_, _ = reader.ReadByte()
+	}
+	first, _ := reader.Peek(1)
+	array := first[0] == '['
+	dec := json.NewDecoder(reader)
+	if array {
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+	}
+	for !array || dec.More() {
+		var row T
+		if err := dec.Decode(&row); err != nil {
+			return err
+		}
+		if err := visit(row); err != nil {
+			return err
+		}
+		if !array {
+			break
+		}
+	}
+	if array {
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return fmt.Errorf("%s: unexpected trailing JSON", file)
+	}
+	return nil
+}
+
+func LoadReplayLookups(dir string) (string, []RecordedLookup, error) {
+	var tasks []models.ScanTask
+	if err := loadExportRows(filepath.Join(dir, "task_summary.json"), &tasks); err != nil {
+		return "", nil, err
+	}
+	if len(tasks) == 0 {
+		return "", nil, fmt.Errorf("%s: missing task summary", dir)
+	}
+	type findingRow struct {
+		ID         string          `json:"id"`
+		FilePath   string          `json:"file_path"`
+		LineNumber int             `json:"line_number"`
+		CWE        string          `json:"cwe"`
+		Title      string          `json:"title"`
+		Category   string          `json:"category"`
+		Metadata   json.RawMessage `json:"finding_metadata"`
+	}
+	type checkpointRow struct {
+		AgentName string          `json:"agent_name"`
+		Phase     string          `json:"phase"`
+		State     json.RawMessage `json:"state_json"`
+	}
+	set := recordedLookupSet{seen: map[string]bool{}}
+	if err := visitReplayRows(filepath.Join(dir, "findings.json"), func(f findingRow) error {
+		return set.finding(ai.FindingInput{CandidateID: f.ID, FilePath: f.FilePath, LineNumber: f.LineNumber, CWE: f.CWE, Title: f.Title, Category: f.Category}, f.Metadata)
+	}); err != nil {
+		return "", nil, fmt.Errorf("findings.json: %w", err)
+	}
+	if err := visitReplayRows(filepath.Join(dir, "agent_checkpoints.json"), func(cp checkpointRow) error {
+		if cp.AgentName == "Independent Business Chain Audit" || cp.Phase == "business_chain_audit" {
+			return set.chain(cp.State)
+		}
+		return nil
+	}); err != nil {
+		return "", nil, fmt.Errorf("agent_checkpoints.json: %w", err)
+	}
+	return tasks[0].Config, set.lookups, nil
 }
 
 // LookupReplay is the outcome of replaying recorded lookups against the
@@ -143,21 +282,74 @@ func ReplaySourceFiles(root, config string) ([]string, error) {
 // export (cmd/scancheck replay) or from the regression corpus under
 // internal/services/scan/testdata/lookupreplay.
 func ReplayLookups(ctx context.Context, root string, files []string, lookups []RecordedLookup) LookupReplay {
+	return replayLookups(ctx, root, files, lookups, "", true)
+}
+
+// ReplayLookupSummary checks every request without retaining every source
+// excerpt from a multi-gigabyte export after its invariants have been checked.
+func ReplayLookupSummary(ctx context.Context, root string, files []string, lookups []RecordedLookup, selection string) LookupReplay {
+	return replayLookups(ctx, root, files, lookups, selection, false)
+}
+
+func replayLookups(ctx context.Context, root string, files []string, lookups []RecordedLookup, selection string, keepResults bool) LookupReplay {
 	index := buildRepositorySemanticIndex(ctx, root, files)
 	resolver := newRepositoryEvidenceResolver(root, files, index)
-	replay := LookupReplay{Counts: map[string]int{}}
-	for _, lookup := range lookups {
+	resolver.selectionConfig = selection
+	type outcome struct {
+		checked    bool
+		result     *ai.EvidenceLookupResult
+		violations []LookupViolation
+	}
+	outcomes := make([]outcome, len(lookups))
+	run := func(i int) {
 		if ctx.Err() != nil {
-			break
+			return
 		}
+		lookup := lookups[i]
 		f := lookup.Finding
 		f.EvidenceRecovery = nil
 		result := resolver.resolve(ctx, f, lookup.Requests)
+		outcomes[i].checked = true
+		if keepResults {
+			outcomes[i].result = &result
+		}
+		outcomes[i].violations = resolver.lookupViolations(f, lookup.Requests, result)
+	}
+	// Page ledgers are scoped to a candidate. Keep its requests in order,
+	// while independent candidates share the scan's immutable source index.
+	groups := make(map[string][]int)
+	for i, lookup := range lookups {
+		groups[lookup.Finding.CandidateID] = append(groups[lookup.Finding.CandidateID], i)
+	}
+	jobs := make(chan []int)
+	var workers sync.WaitGroup
+	for range min(12, runtime.GOMAXPROCS(0), len(groups)) {
+		workers.Go(func() {
+			for group := range jobs {
+				for _, i := range group {
+					run(i)
+				}
+			}
+		})
+	}
+	for _, group := range groups {
+		jobs <- group
+	}
+	close(jobs)
+	workers.Wait()
+	replay := LookupReplay{Counts: map[string]int{}}
+	for i, o := range outcomes {
+		if !o.checked {
+			continue
+		}
 		replay.Lookups++
-		replay.Results = append(replay.Results, result)
-		for _, violation := range resolver.lookupViolations(f, lookup.Requests, result) {
+		if keepResults {
+			replay.Results = append(replay.Results, *o.result)
+		}
+		for _, violation := range o.violations {
+			lookup := lookups[i]
 			if violation.Anchor == "" && lookup.Origin == "chain" {
-				violation.Anchor = "chain:" + f.CandidateID
+				violation.Anchor = "chain:" + lookup.Finding.CandidateID
 			}
 			replay.Counts[violation.Kind]++
 			replay.Violations = append(replay.Violations, violation)

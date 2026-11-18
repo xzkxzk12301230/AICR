@@ -122,7 +122,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	runtime = ai.AgentRuntimeConfig(runtime)
 	executionMode := scanLLMExecutionMode(task)
 	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
-	resumeAgent, resumeFindings := restoreAgentCheckpoint(db, task.ID, srcScope)
+	resumeAgent, resumeFindings, resumeErr := restoreAgentCheckpoint(db.WithContext(baseCtx), task.ID, srcScope)
+	if resumeErr != nil {
+		return nil, fmt.Errorf("读取 Agent 续扫检查点失败: %w", resumeErr)
+	}
 	semanticCtx, stopSemanticIndex := context.WithTimeout(baseCtx, codeSagTimeout())
 	_, finishIndex := startPreparationProgress(db, task, "semantic_index", "跨文件语义索引", -1)
 	semanticIndex := buildRepositorySemanticIndex(semanticCtx, rootPath, files)
@@ -496,6 +499,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 	input := ai.AgentInput{
 		BusinessChainLimits: chainLimits,
+		BusinessInvariants:  parseScanSelection(task.Config).BusinessInvariants,
 		DependencyFacts:     evidenceResolver.dependencyFacts(""),
 		// The physical workspace contains the task UUID. It is not usable by the
 		// remote model and made otherwise identical paired scans receive
@@ -867,9 +871,9 @@ func agentStageChineseName(agent string) string {
 	}
 }
 
-func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) (string, []models.Finding) {
+func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) (string, []models.Finding, error) {
 	if db == nil || strings.TrimSpace(taskID) == "" {
-		return "", nil
+		return "", nil, nil
 	}
 	srcScope := resolveCheckpointSourceScope(nil, sourceScopes...)
 	type agentResumeCheckpointState struct {
@@ -896,28 +900,27 @@ func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) 
 	if srcScope == "" {
 		stageQuery = db.Where("task_id = ? AND phase = ?", taskID, "agent_stage_resume").Order("created_at DESC").Limit(1)
 	}
-	var state agentResumeCheckpointState
-	matched := false
-	if stageQuery.Find(&checkpoints).Error == nil && len(checkpoints) > 0 {
-		state, matched = pickState(checkpoints)
+	if err := stageQuery.Find(&checkpoints).Error; err != nil {
+		return "", nil, err
 	}
+	state, matched := pickState(checkpoints)
 	if !matched {
 		checkpoints = nil
-		analysisQuery := db.Where("task_id = ? AND phase = ? AND state_json LIKE ? AND state_json LIKE ?", taskID, "analysis", "%next_agent%", "%snapshot%").Order("created_at DESC, id DESC")
+		analysisQuery := db.Where("task_id = ? AND phase = ? AND jsonb_exists(state_json, 'next_agent') AND jsonb_exists(state_json, 'snapshot')", taskID, "analysis").Order("created_at DESC, id DESC")
 		if srcScope == "" {
-			analysisQuery = db.Where("task_id = ? AND phase = ? AND state_json LIKE ? AND state_json LIKE ?", taskID, "analysis", "%next_agent%", "%snapshot%").Order("created_at DESC").Limit(1)
+			analysisQuery = analysisQuery.Limit(1)
 		}
-		if analysisQuery.Find(&checkpoints).Error != nil || len(checkpoints) == 0 {
-			return "", nil
+		if err := analysisQuery.Find(&checkpoints).Error; err != nil {
+			return "", nil, err
 		}
 		state, matched = pickState(checkpoints)
 		if !matched {
-			return "", nil
+			return "", nil, nil
 		}
 	}
 	var task models.ScanTask
-	if db.Select("id", "project_id").First(&task, "id = ?", taskID).Error != nil {
-		return "", nil
+	if err := db.Select("id", "project_id").First(&task, "id = ?", taskID).Error; err != nil {
+		return "", nil, err
 	}
 	result := make([]models.Finding, 0, len(state.Snapshot))
 	for _, item := range state.Snapshot {
@@ -941,7 +944,7 @@ func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) 
 			Tags: marshalFindingList(item.Tags), ChainNodes: agentChainNodesJSON(item.ChainNodes),
 		})
 	}
-	return state.NextAgent, result
+	return state.NextAgent, result, nil
 }
 func compactAIEventMessage(event ai.Event) string {
 	if event.Type == "agent_complete" && event.Agent == "recon" && event.Metadata["planning_mode"] == "deterministic_full_inventory" {

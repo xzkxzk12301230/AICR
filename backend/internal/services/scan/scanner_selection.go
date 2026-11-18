@@ -2,6 +2,7 @@ package scan
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -11,6 +12,7 @@ import (
 )
 
 type scanSelectionConfig struct {
+	ComposerSourcePackages []string                    `json:"composer_source_packages"`
 	TargetFiles            []string                    `json:"target_files"`
 	ExcludePatterns        []string                    `json:"exclude_patterns"`
 	Dimensions             []string                    `json:"dimensions"`
@@ -24,6 +26,43 @@ type scanSelectionConfig struct {
 type logicTestProfileSelection struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
+}
+
+// Names are relative to vendor/. Descend only through a selected package's
+// ancestors and its own tree. A nested vendor is a separate dependency.
+func (cfg scanSelectionConfig) composerSourcePath(rel string) (inVendor, included bool) {
+	_, suffix, ok := strings.Cut("/"+filepath.ToSlash(rel)+"/", "/vendor/")
+	if !ok {
+		return false, false
+	}
+	suffix = strings.TrimSuffix(suffix, "/")
+	for _, pkg := range cfg.ComposerSourcePackages {
+		if !composerSourcePackage.MatchString(pkg) {
+			continue
+		}
+		owner, _, _ := strings.Cut(pkg, "/")
+		if suffix == "" || suffix == owner || suffix == pkg || strings.HasPrefix(suffix, pkg+"/") && !strings.Contains("/"+suffix+"/", "/vendor/") {
+			return true, true
+		}
+	}
+	return true, false
+}
+
+var composerSourcePackage = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*$`)
+
+func (cfg scanSelectionConfig) skipSourceDir(rel, name string) bool {
+	if vendor, included := cfg.composerSourcePath(rel); vendor && (!included || name == "vendor") {
+		return !included
+	}
+	return sourceDirectoryExcluded(name)
+}
+
+// Preserve the normal build-output exclusions inside opted-in PHP packages.
+func (cfg scanSelectionConfig) generatedSourceFile(path, rel string, info os.FileInfo) bool {
+	if _, included := cfg.composerSourcePath(rel); included && strings.EqualFold(filepath.Ext(rel), ".php") {
+		return isGeneratedOrBundledSourcePath(strings.Replace("/"+filepath.ToSlash(rel), "/vendor/", "/", 1))
+	}
+	return isGeneratedOrBundledSourceFile(path, info)
 }
 
 func parseScanSelection(raw string) scanSelectionConfig {

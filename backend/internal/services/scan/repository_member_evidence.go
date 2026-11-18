@@ -1,10 +1,103 @@
 package scan
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/aicr/platform/internal/services/ai"
 )
+
+var phpDocMethodAnnotation = regexp.MustCompile(`^\s*(?:/\*\*|\*)\s*@method\s+(?:[^\s(]+\s+)*([A-Za-z_]\w*)\s*\(`)
+
+// A ThinkPHP registration can name a controller without resolving its runtime
+// dispatch. Return its literal action from the requested application's route file.
+func (r *repositoryEvidenceResolver) routeActionContext(q ai.EvidenceRequest) []ai.RepositorySourceReference {
+	if q.Kind != "thinkphp_route" || q.EndLine > 0 || !evidenceIdentifierSymbol(q.Symbol) {
+		return nil
+	}
+	path := normalizeRelativePath(q.FilePath)
+	src := r.index.sources[path]
+	if _, _, scoped := thinkPHPApplicationScope(path); !scoped || src == nil {
+		return nil
+	}
+	owner, method, member := strings.Cut(strings.ReplaceAll(q.Symbol, "::", "#"), "#")
+	owner = owner[strings.LastIndexAny(owner, ".\\")+1:]
+	var sites []symbolReferenceSite
+	for _, statement := range thinkPHPRouteStatements(src) {
+		if statement.verb == "group" {
+			continue
+		}
+		tok, ok := statement.literalAction(src.tokens)
+		if !ok {
+			continue
+		}
+		action := thinkPHPAction.FindStringSubmatch(semanticUnquote(tok.text))
+		if len(action) == 3 && action[1][strings.LastIndexByte(action[1], '.')+1:] == owner && (!member || action[2] == method) {
+			sites = append(sites, symbolReferenceSite{path, tok.line})
+			if len(sites) == 3 {
+				break
+			}
+		}
+	}
+	refs, _ := r.referenceWindows(q.Symbol, sites)
+	for i := range refs {
+		refs[i].Kind = "route_action_context"
+		refs[i].Applicability = "literal action in the selected route file; verify registration, dispatch and middleware independently"
+	}
+	return refs
+}
+
+// Names without a method ID can still identify a class header or a standalone
+// PHP function. Use the parsed tokens in the requested file, so a call, comment
+// or similarly named method in another class cannot stand in for a declaration.
+func (r *repositoryEvidenceResolver) namedFileDeclaration(q ai.EvidenceRequest) (ai.RepositorySourceReference, bool) {
+	var ref ai.RepositorySourceReference
+	path := normalizeRelativePath(q.FilePath)
+	s := r.index.sources[path]
+	if s == nil || q.Symbol == "" || q.EndLine > 0 || !explicitIntervalKind(q.Kind) {
+		return ref, false
+	}
+	first, last := 0, 0
+	for _, c := range s.classes {
+		if q.Symbol == c.name || strings.TrimPrefix(q.Symbol, "\\") == c.qualified {
+			if first != 0 {
+				return ref, false
+			}
+			first, last = s.tokens[c.declaration].line, s.tokens[c.open].line
+		}
+	}
+	kind := "requested_class_header"
+	if first == 0 && s.language == "php" && (q.Kind == "source" || q.Kind == "service_callee") {
+		kind = "requested_function"
+		for i, token := range s.tokens {
+			if token.text != "function" || i+2 >= len(s.tokens) || s.tokens[i+1].text != q.Symbol || s.tokens[i+2].text != "(" {
+				continue
+			}
+			inClass := false
+			for _, c := range s.classes {
+				inClass = inClass || c.open < i && i < c.close
+			}
+			end := s.tokens[i+2].pair
+			if inClass || end < i+2 {
+				continue
+			}
+			for end++; end < len(s.tokens) && s.tokens[end].text != "{" && s.tokens[end].text != ";"; end++ {
+			}
+			if end >= len(s.tokens) || s.tokens[end].text != "{" || s.tokens[end].pair <= end {
+				continue
+			}
+			if first != 0 {
+				return ref, false
+			}
+			first, last = token.line, s.tokens[s.tokens[end].pair].line
+		}
+	}
+	if first == 0 {
+		return ref, false
+	}
+	lines := strings.Split(s.code, "\n")
+	return ai.RepositorySourceReference{Kind: kind, FilePath: path, Symbol: q.Symbol, Line: first, EndLine: last, FocusLine: first, Code: strings.Join(lines[first-1:last], "\n"), Applicability: "declaration in the selected file; invocation and runtime scope require separate evidence"}, true
+}
 
 // Properties and constants are source declarations too. Only inspect direct
 // class members in the explicitly selected file; method locals, comments and

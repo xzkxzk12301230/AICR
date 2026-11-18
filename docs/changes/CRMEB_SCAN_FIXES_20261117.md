@@ -1,46 +1,65 @@
-# CRMEB / CRMEB-UPPER 扫描告警全量根因修复说明（2026-11-17）
+# CRMEB 扫描告警与修复记录
 
-针对 `crmeb-1116-16h12`（PHP）与 `CRMEB-UPPER-1116-16h12`（Java）最新扫描日志中的业务链未闭合、Analyzer 证据约束丢弃、大文件分页/引用窗口死循环及 MyBatis-Plus SQL 确认缺口，本次修复共更新 13 个核心源码/配置文件并新增 2 组单元回归测试与 CRMEB 专用扫描配置模板。
+`scan-tasks-since-1116-1611` 包含一次 Java 扫描和一次 PHP 扫描。两份上传源码的文件数量和源码树 SHA-256 都与各自任务快照一致。
 
-## 1. 修复清单与对应告警
+| 历史任务 | 源码文件 | 未完成业务链 | 未知检查维度 | 自动补证未完成的候选 | 检索契约违例 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| crmeb-1116-16h12（Java） | 2,352 | 34 | 49 | 65 | 101 |
+| CRMEB-UPPER-1116-16h12（PHP） | 3,233 | 107 | 162 | 104 | 206 |
 
-1. **修复 Analyzer 泛化标题丢弃与 CWE 字典/契约缺口（消除 `Analyzer 验证输出未通过证据约束 dropped` 及 `外部可控性` 误判）**
-   - `backend/internal/services/ai/agent_finding_identity.go`：补齐 `CWE-266/354/472/602/662/799/840` 中英文标准漏洞名称，新增 `businessDimensionConcreteIdentity` 映射业务链六大维度的具体漏洞名称，并将 `CWE-840/799/662/472` 纳入业务逻辑证据识别。
-   - `backend/internal/services/ai/finding_evidence_contract.go`：将 `CWE-840/799/662/472` 路由至 `business_state` 证据契约，避免业务逻辑候选被错误要求传统污点 `external_controllability` source/sink 字段。
-   - `backend/internal/services/ai/business_chain_contract.go` & `business_chain_audit.go`：业务链自动合成候选改用具体漏洞类名，不再生成被 `IsGenericFindingIdentity` 拦截的 `"业务链安全风险: <dimension>"`。
-   - `backend/internal/services/ai/agent_analyzer.go`：已判定 `rejected` 的假阳性或带泛化标题的业务链候选不再触发 `singleFindingAnalysisFailure` 导致阶段 `partial: true`。
+每条业务链只有一个主停止原因。最后一次检索可以同时遇到分页、引用窗口和符号定位问题。候选补证和 Analyzer 输出校验另行计数。PHP 另有两次 Analyzer 输出缺少可识别的漏洞类型。
 
-2. **修复外部依赖/部署事实路由（消除 `补证计划或外部事实尚未闭合` 卡死）**
-   - `backend/internal/services/ai/business_chain_audit.go`：新增 `hasBlockingExternalPacketGaps`，允许仅存在 `source_window_capped:` 或 `chain_navigation_window` 等非阻塞窗口标记的业务链正常归类至 `supply_external_evidence`，同时保留 `source_missing:` 等真实本地缺口的强阻断；扩展 `external_service:` 与 `database_constraint:` 外部缺口前缀。
-   - `backend/internal/services/ai/business_chain_contract.go`：同步更新 `EXTERNAL GAP ROUTING` 提示契约。
+## 告警应如何处理
 
-3. **修复大文件分页上限后的检索引用窗口死循环与方法目录提示（消除 `大文件分页已达上限` + `检索引用窗口已满` 连锁空转）**
-   - `backend/internal/services/ai/evidence_continuations.go`、`evidence_page_drain.go`、`evidence_recovery.go`：当文件触发 `lookup_page_cap:<file>` 时，自动清理该文件的整文件 `Continuations`、`lookup_source_continuation:<file>` 与空的 `lookup_reference_window` 标记，防止候选补证阶段（`Requests=47`）重复重排已封顶大文件。
-   - `backend/internal/services/scan/repository_evidence_page_cap.go` & `repository_evidence_lookup.go`：触发 `lookup_page_cap` 时直接附带该文件已索引的 `Class#method(startLine..endLine)` 精确行号目录（最多 36 个），省去额外一轮 `search_declarations` 往返。
+| 告警 | 处理方式与验证依据 |
+| --- | --- |
+| 旧检查点恢复报 PostgreSQL `42883` | 使用 `jsonb_exists` 检查 `state_json` 的顶层键，保留任务和源码范围约束。读取失败向上返回错误，防止将数据库故障当作新任务。 |
+| 精确声明、路由或调用位置未送达 | 保留原始请求和目标文件，优先交付声明、调用点或显式行区间。错误的行号提示不会覆盖已识别的符号。PHP 路由字符串可以作为注册位置的上下文，未定位的声明仍记录缺口。 |
+| 大文件反复分页，调用方只收到窗口上限 | 沿用每个候选的分页上限和方法目录。已定位调用点时可返回该行，整段方法的覆盖状态单独记录。 |
+| PHP SQL 执行与参数绑定缺口 | 区分过程式 MySQLi 的连接、SQL 文本与绑定参数。安装器的实际执行语句可作为执行节点。查询构造器和服务转调仍需相应的执行及绑定证据。业务调用可控性也需独立证明。 |
+| ORM 实现随包上传，默认依赖目录被排除 | CRMEB 模板选择 `topthink/framework` 和 `topthink/think-orm` 的 PHP 源码，保留应用源码、安装器和 SQL。依赖选择遵守用户指定的文件过滤规则。 |
+| 业务规则、运行配置、外部服务或数据库约束缺失 | 独立记录所缺事实及其本地依据。项目方提供的 `business_invariants` 随对应任务进入业务链审计和验证。模板默认为空。生产配置、支付回调约束、数据库实际唯一键等应使用对应部署版本的证据。 |
+| 泛化标题、否定性标题或不完整验证字段 | 仅对有明确维度或 CWE 的候选恢复类型。否定性标题本身不能作为驳回证据。缺少证明或反证的候选保留待核验状态。 |
+| 模型耗尽输出预算且没有返回正文 | 当相同任务、模型路由、阶段和单元通过关闭推理恢复出结构化 JSON 后，后续请求可复用已验证的模式。拒绝参数或返回不完整结果时恢复正常处理。业务链的轮次、调用数和 token 预算继续生效。 |
 
-4. **增强 MyBatis-Plus `ServiceImpl` / 框架父类未命中导航（消除 `调用目标存在歧义` / `符号引用未定位` 重复检索）**
-   - `backend/internal/services/scan/repository_lookup_navigation.go`：在 `declarationMissNavigation` 中输出 `unindexed_superclasses`（如 `com.baomidou.mybatisplus.extension.service.impl.ServiceImpl`），明确指示模型不要在本地反复重查外部 ORM 基类 CRUD 方法。
+## 2026 年 11 月 19 日离线复核结果
 
-5. **支持 Java MyBatis-Plus 动态 SQL 片段与 Mapper 接口联动确认（消除 `真实 SQL 执行与参数绑定=4` 未闭合）**
-   - `backend/internal/services/ai/blind_confirmation.go`：针对 `.java` 文件识别 MyBatis-Plus `QueryWrapper`/`LambdaQueryWrapper` 的 `.last`/`.apply`/`.inSql`/`.having`/`.orderBySql` 动态拼接与 `selectPage`/`selectList`/`selectOne`/`list`/`page` 执行调用组合、`@Select` 注解 SQL，以及 Java Mapper 接口调用与已提供 `.xml` `<select id="...">` 动态语句的跨文件匹配（严格限定 `.java`，不影响 PHP ThinkPHP `Db::raw` 规则）。
+使用两个原始任务目录中的 `findings.json` 和 `agent_checkpoints.json`，以历史任务的文件选择配置回放。每个候选或业务链内的检索保持原顺序，重复记录按任务归并。
 
-6. **提升大型单体仓库默认窗口与扫描参数预设（消除 `业务链导航窗口已满=19` 与大文件跳过）**
-   - `backend/internal/services/scan/business_chain_index.go`：支持通过环境变量 `AICR_BUSINESS_CHAIN_NAVIGATION_WINDOW`（范围 `32..256`，未设置时保持默认 `64` 以兼容既有基准哈希）扩容单条业务链 BFS 函数导航上限。
-   - `.env.example` & `deploy/crmeb-scan-config.json`：调优 `MAX_FILE_SIZE_KB=512`、`AI_AGENT_MAX_SOURCE_MB=256`、`AICR_BUSINESS_CHAIN_NAVIGATION_WINDOW=128` 与业务链轮次/预算，并提供开箱即用的 CRMEB 扫描任务配置 JSON（含 `business_invariants` 与 `exclude_patterns`）。
+| 项目 | 历史记录的检索契约违例 | 回放的历史检索轮次 | 新回放的检索契约违例 | 单独复核的已留存违例样例 |
+| --- | ---: | ---: | ---: | ---: |
+| Java | 101 | 2,752 | 0 | 53 |
+| PHP | 206 | 5,718 | 0 | 53 |
 
-## 2. 本地验证与重新扫描步骤
+原包选入的源码树与 `task_summary.json` 的 `snapshot_json.source.repositories[].tree_fingerprint` 一致。Java 为 `53c07a78be742ba5c569c78e0eafb7a1b0bc3376558edb7880c8eb3c58e6ea18`，PHP 为 `73bfff9a46482cfcad3a7441de41ed3ce1f8c7014790d870d95f022bb184385b`。另行使用更新后的 PHP 模板，选入文件从 3,233 增至 3,462，增加 `topthink/framework` 的 164 个文件和 `topthink/think-orm` 的 65 个文件。
 
-```bash
-# 1. 运行后端单元回归测试
-cd backend
-go test ./internal/services/ai ./internal/services/scan -count=1
+`go test ./... -count=1` 全部通过，覆盖带行号的 JavaScript 声明及其调用参数、精确区间分页、模型输出恢复和检查点读取。修正后的检查点过滤条件另在 PostgreSQL 18.6 的 PGlite 内存实例上执行，6 条样本中仅选中了目标任务、目标阶段且顶层键齐全的记录。
 
-# 2. 同步 .env 新增配置项并重新构建启动后端服务
-# （建议合并 .env.example 中的 MAX_FILE_SIZE_KB=512 及 AICR_BUSINESS_CHAIN_* 参数）
-docker compose up -d --build backend
+0 条检索契约违例表示检查器接受了此次返回的源码、导航或结构化缺口。历史业务链和候选的结论仍以原任务记录为准。本次没有生成新的在线模型扫描结果。
 
-# 3. 创建扫描任务时传入 deploy/crmeb-scan-config.json 中的配置项重新扫描对比
+## 原检查点明确列出的外部补证
+
+下表取自以 `chain_external_evidence_required` 为主停止原因的 8 个任务。管理员端和用户端使用同一份依赖时，可复用同版本的材料。其余未完成任务仍应按各自的 `missing_fact` 和检索轨迹复核。
+
+| 原包入口 | 任务数 | 需向对应部署方或服务方核对的材料 |
+| --- | ---: | --- |
+| Java 管理端 `OnePassController.java:37` | 1 | 取消寄件接口允许哪些订单状态、同一订单重复取消时的处理约定及对应版本实现。 |
+| Java 管理端 `SafetyController.java:44`；用户端 `SafetyController.java:44` 和 `:50` | 3 | 部署版本中 `CaptchaService.check` 与 `verification` 校验、消费令牌及处理并发重复请求的实现。原包 POM 声明 `com.anji-plus:spring-boot-starter-captcha:1.3.0`，可用部署依赖清单核对版本。 |
+| PHP `adminapi/controller/Common.php:98` | 1 | 授权平台 `auth_apply` 接口处理重复提交的接口约定或实现。 |
+| PHP `adminapi/controller/v1/serve/Serve.php:74` 和 `:199` | 2 | 第 74 行对应平台支付接口的重复下单语义。第 199 行对应一号通换绑手机号接口的账户归属校验、状态变更、重复提交处理及事务边界。 |
+| PHP `adminapi/controller/v1/serve/Sms.php:43` | 1 | 外部短信平台对重复开通请求的业务约定。 |
+
+## 如何复核
+
+从 `backend` 运行以下命令。源码根目录的第一层应保留上传包中的 `crmeb_java-3.1/` 或 `CRMEB-6.0.0/`。默认采用导出任务的扫描选择配置。
+
+```text
+go test ./... -count=1
+go run ./cmd/scancheck replay -export "../scan-tasks-since-1116-1611/crmeb-1116-16h12" -source "<Java 原包解压根目录>"
+go run ./cmd/scancheck replay -export "../scan-tasks-since-1116-1611/CRMEB-UPPER-1116-16h12" -source "<PHP 原包解压根目录>"
 ```
+
+要核对生产告警，先在已配置数据库和模型服务的扫描实例部署更新后的后端。使用原 ZIP 和原任务 `config` 新建扫描，以同一源码范围比较业务链未完成数、未知检查、Analyzer 拒收数和待补证候选数。PHP 如需补入框架实现，在 `POST /api/v1/scan/upload-zip` 的 `scan_config` 表单字段中传入 `deploy/crmeb-scan-config.json` 的完整内容，并将它记录为不同源码范围的一次扫描。项目方确认的规则可填入 `business_invariants`，运行时事实应保留独立的版本和证据来源。
 
 ## 3. 收尾加速与高并发内存优化（追加合入）
 

@@ -29,6 +29,35 @@ func TestCollectFilesExcludesMiniProgramDependencies(t *testing.T) {
 	}
 }
 
+func TestCollectExplicitComposerSources(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{
+		"app/public/install/index.php", "app/vendor/topthink/think-orm/src/Query.php",
+		"app/vendor/topthink/think-orm/src/Excluded.php", "app/vendor/topthink/think-orm/vendor/other/Inner.php",
+		"app/vendor/topthink/other/Other.php", "app/vendor/topthink/think-orm-extra/Other.php",
+		"app/vendor/topthink/think-orm/src/generated/Generated.php", "app/vendor/topthink/think-orm/coverage/index.php",
+	} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte("<?php"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := collectFiles(root, "", `{"composer_source_packages":["topthink/think-orm"],"exclude_patterns":["**/Excluded.php"]}`)
+	if err != nil || len(files) != 2 {
+		t.Fatalf("unexpected selected files %v, error %v", files, err)
+	}
+	if filepath.Base(files[0]) != "index.php" || filepath.Base(files[1]) != "Query.php" {
+		t.Fatalf("wrong dependency scope %v", files)
+	}
+	files, err = collectFiles(root, "")
+	if err != nil || len(files) != 1 {
+		t.Fatalf("unexpected default selection %v, %v", files, err)
+	}
+}
+
 func TestScanSelectionIncludesConfigAndCrossLanguageFiles(t *testing.T) {
 	extensions := getFileExtensions("go")
 	for _, name := range []string{"app.go", "web.tsx", "server.mjs", "server.cjs", "server.vue", "page.svelte", "mapper.xml", "routes.php", "views/input.jsp", "views/result.jspx", "templates/page.ftl", ".env.production", "Dockerfile", "terraform.tf", "package-lock.json"} {

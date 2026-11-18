@@ -19,6 +19,33 @@ func sourceExecutionRegions(path, source string) string {
 	return vueSourceRegions(path, source, true)
 }
 
+func vueTemplateTagLine(source, tag string) int {
+	z := html.NewTokenizer(strings.NewReader(source))
+	line, depth := 1, 0
+	for {
+		kind := z.Next()
+		start := line
+		line += strings.Count(string(z.Raw()), "\n")
+		switch kind {
+		case html.ErrorToken:
+			return 0
+		case html.StartTagToken, html.SelfClosingTagToken:
+			name, _ := z.TagName()
+			if depth > 0 && strings.EqualFold(string(name), tag) {
+				return start
+			}
+			if kind == html.StartTagToken && string(name) == "template" {
+				depth++
+			}
+		case html.EndTagToken:
+			name, _ := z.TagName()
+			if string(name) == "template" && depth > 0 {
+				depth--
+			}
+		}
+	}
+}
+
 // Template expressions remain available to sink scanners, but must never
 // become function declarations or independent business-chain entries.
 func sourceDeclarationRegions(path, source string) string {

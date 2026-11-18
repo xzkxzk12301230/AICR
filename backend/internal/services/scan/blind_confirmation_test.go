@@ -30,18 +30,21 @@ func TestBlindContractFailureIsAutomaticWorkNotConfirmedOrRejected(t *testing.T)
 }
 
 func TestRecoveryContractInvalidatesOldVerdictPolicy(t *testing.T) {
-	const currentPolicy = "aicr-exact-verdict-v27-source-integrity-repair"
+	const currentPolicy = "aicr-exact-verdict-v28-project-rules-and-sql-binding"
 	if automatedVerdictContractVersion != currentPolicy {
 		t.Fatal("legacy cached verdicts can bypass updated recovery, blind and framework guard review")
 	}
 	finding := models.Finding{Scanner: "ai_llm", MatchedRuleCode: "CWE-89"}
-	version := automatedVerdictRuleVersion(finding)
+	version := automatedVerdictRuleVersion(finding, nil)
 	if !strings.HasPrefix(version, currentPolicy+":") {
 		t.Fatalf("verdict identity does not include the current recovery policy: %s", version)
 	}
-	legacyVersion := strings.Replace(version, currentPolicy, "aicr-exact-verdict-v23-source-only-repair-and-reconciliation", 1)
+	legacyVersion := strings.Replace(version, currentPolicy, "aicr-exact-verdict-v27-source-integrity-repair", 1)
 	if exactVerdictCacheKey("same-source-candidate", version) == exactVerdictCacheKey("same-source-candidate", legacyVersion) {
 		t.Fatal("previous recovery verdict can be reused under the new evidence contract")
+	}
+	if automatedVerdictRuleVersion(finding, &models.ScanTask{Config: `{"business_invariants":["drafts require approval"]}`}) == version {
+		t.Fatal("changed project rules reused a previous verdict")
 	}
 }
 

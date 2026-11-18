@@ -107,21 +107,21 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	input, err := scan.LoadScanExport(*exportDir)
+	taskConfig, lookups, err := scan.LoadReplayLookups(*exportDir)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
 	selection := *config
 	if selection == "" {
-		selection = input.Task.Config
+		selection = taskConfig
 	}
 	files, err := scan.ReplaySourceFiles(*sourceDir, selection)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	replay := scan.ReplayLookups(context.Background(), *sourceDir, files, scan.RecordedLookups(input))
+	replay := scan.ReplayLookupSummary(context.Background(), *sourceDir, files, lookups, selection)
 	if *asJSON {
 		replay.Results = nil
 		encoder := json.NewEncoder(stdout)

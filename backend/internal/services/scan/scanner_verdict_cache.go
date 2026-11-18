@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const automatedVerdictContractVersion = "aicr-exact-verdict-v27-source-integrity-repair"
+const automatedVerdictContractVersion = "aicr-exact-verdict-v28-project-rules-and-sql-binding"
 
 type exactVerdictCacheStats struct {
 	Eligible  int
@@ -46,7 +46,7 @@ func scanTaskSourceFingerprint(task *models.ScanTask) string {
 	return value
 }
 
-func automatedVerdictRuleVersion(finding models.Finding) string {
+func automatedVerdictRuleVersion(finding models.Finding, task *models.ScanTask) string {
 	appVersion := "unknown-app-version"
 	if config.Config != nil {
 		appVersion = firstNonEmpty(strings.TrimSpace(config.Config.AppVersion), appVersion)
@@ -62,6 +62,12 @@ func automatedVerdictRuleVersion(finding models.Finding) string {
 		appVersion,
 		strings.ToLower(strings.TrimSpace(finding.Scanner)),
 		strings.ToLower(strings.TrimSpace(ruleID)),
+	}
+	if task != nil && task.Config != "" {
+		if rules := parseScanSelection(task.Config).BusinessInvariants; len(rules) > 0 {
+			encoded, _ := json.Marshal(rules)
+			components = append(components, string(encoded))
+		}
 	}
 	digest := sha256.Sum256([]byte(strings.Join(components, "|")))
 	return fmt.Sprintf("%s:%x", automatedVerdictContractVersion, digest[:12])
@@ -114,7 +120,7 @@ func exactAutomatedVerdictIdentity(task *models.ScanTask, finding models.Finding
 	if candidateFingerprint == "" {
 		return "", "", "", false
 	}
-	return sourceFingerprint, candidateFingerprint, automatedVerdictRuleVersion(finding), true
+	return sourceFingerprint, candidateFingerprint, automatedVerdictRuleVersion(finding, task), true
 }
 
 func exactVerdictCacheKey(candidateFingerprint, ruleVersion string) string {

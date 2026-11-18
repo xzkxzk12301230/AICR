@@ -10,7 +10,7 @@ import (
 	"sync"
 )
 
-const BusinessChainPolicy = "business-chain-v21-frozen-configured-limits"
+const BusinessChainPolicy = "business-chain-v22-source-scope"
 
 // A job only reaches the round limit while every lookup still delivers new
 // source (a stalled one ends as no_new_chain_source first). Frontend entries
@@ -74,6 +74,7 @@ type BusinessChainJob struct {
 }
 
 type BusinessChainPacket struct {
+	BusinessInvariants  []string                    `json:"project_business_invariants,omitempty"`
 	DependencyFacts     []RepositoryDependencyFact  `json:"dependency_facts,omitempty"`
 	RequestedDimensions []string                    `json:"-"`
 	Summaries           []FunctionSecuritySummary   `json:"navigation_summaries"`
@@ -376,6 +377,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
 		}
 	}
+	packet.BusinessInvariants = input.BusinessInvariants
 	// Revalidate a resumed nonterminal checkpoint before reusing its misses.
 	lookupReuseStart := len(result.LookupReviews)
 	save := func() error {
@@ -952,20 +954,15 @@ func retainBusinessChainCandidates(result *BusinessChainResult, decision busines
 		return
 	}
 	var discovered []FindingInput
-	fallbackDim := ""
-	for _, d := range businessChainDimensions {
-		if validCandidates[d] {
-			fallbackDim = d
-			break
-		}
-	}
 	for _, finding := range decision.Findings {
 		dim := findingToBusinessChainDimension(finding)
 		if dim != "" && !validCandidates[dim] {
 			continue
 		}
-		if dim == "" {
-			dim = fallbackDim
+		if dim == "" && len(validCandidates) == 1 {
+			for d := range validCandidates {
+				dim = d
+			}
 		}
 		if IsNegativeFindingIdentity(finding.Title) || IsNegativeFindingIdentity(finding.Category) || IsNegativeFindingIdentity(finding.VulnerabilityType) {
 			continue

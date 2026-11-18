@@ -7,6 +7,7 @@ import (
 )
 
 func appendAgentAuditInfo(prompt string, input AgentInput) string {
+	prompt = appendProjectBusinessRules(prompt, input.BusinessInvariants)
 	if input.Context == nil {
 		return prompt
 	}
@@ -18,6 +19,14 @@ func appendAgentAuditInfo(prompt string, input AgentInput) string {
 	prompt = appendAgentContextBlock(prompt, "Retrieved project context. Use it only to resolve code relationships and never report the context block as a file:", input.Context["rag_context"])
 	prompt = appendAgentContextBlock(prompt, "Incremental change risk profile. Use tags for prioritization only; never convert a risk tag into a finding without source evidence:", input.Context["change_risk_profile"])
 	return prompt
+}
+
+func appendProjectBusinessRules(prompt string, rules []string) string {
+	if len(rules) == 0 {
+		return prompt
+	}
+	raw, _ := json.Marshal(rules)
+	return appendAgentContextBlock(prompt, "Project-supplied intended business rules. Verify implementation, applicability and deployment separately against evidence:", string(raw))
 }
 
 func appendScannerAuditInfo(prompt string, input AgentInput) string {

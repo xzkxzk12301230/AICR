@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v12-thinking-off-first"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v13-reuse-unit-json-recovery"
 
 const (
 	completionRecoveryStateLimit = 512
@@ -22,9 +22,10 @@ const (
 )
 
 type completionRecoveryState struct {
-	highest int
-	runaway bool // the unit's last reply ran away (see chatWithCompletionRecoveryObserved)
-	updated time.Time
+	highest    int
+	runaway    bool // the unit's last reply ran away (see chatWithCompletionRecoveryObserved)
+	directJSON bool // this unit recovered an empty reasoning-only response with valid JSON
+	updated    time.Time
 }
 
 // Task-scoped numeric budgets and provider identity hashes only; no prompt, source,
@@ -309,6 +310,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		output = learned
 	}
 	remembered := rememberedCompletionState(scope)
+	reuseDirect := remembered.directJSON && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 	if inherited := min(remembered.highest, ceiling); inherited > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=budget_inherited output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, inherited)
 		output = inherited
@@ -325,16 +327,38 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	thinkingFirstTried, thinkingFirstPending := false, false
 	for attempt := 0; ; attempt++ {
 		requestCtx := ctx
+		if reuseDirect {
+			requestCtx = withThinkingDisabled(requestCtx)
+		}
 		if output > budget.MaxOutput {
-			requestCtx = context.WithValue(ctx, completionTokensContextKey{}, output)
+			requestCtx = context.WithValue(requestCtx, completionTokensContextKey{}, output)
 		}
 		requestCtx = context.WithValue(requestCtx, completionDiagnosticKey{}, completionDiagnosticContext{ID: diagnostic.ID, Output: output})
 		observedCtx, observation := observeCompletion(requestCtx)
 		response, err := call(observedCtx, adapter, messages)
 		truncated := observation.truncated || errors.Is(err, errEmptyCompletionTruncated)
+		reasoningSpent := observation.reasoningChars > 0 || observation.reportedReasoningTokens != nil && *observation.reportedReasoningTokens > 0
 		diagnostic.Attempts = append(diagnostic.Attempts, completionAttemptDiagnostic{Output: output, Outcome: completionResponseOutcome(response, err, truncated)})
 		if errors.Is(err, errEmptyCompletionTruncated) {
 			err = nil
+		}
+		if reuseDirect {
+			reuseDirect = false
+			if reasoningSpent {
+				markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+			}
+			if err == nil && !truncated && structuredCompletionJSON(response) {
+				return response, nil, false
+			}
+			updateCompletionRecovery(scope, func(s *completionRecoveryState) { s.directJSON = false })
+			if err != nil && !completionLimitRejected(err) && !thinkingParameterRejected(err) {
+				return response, err, truncated
+			}
+			if thinkingParameterRejected(err) && !completionLimitRejected(err) {
+				markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+			}
+			attempt = -1
+			continue // resume the ordinary thinking path for this unit
 		}
 		if thinkingDisabledRequested(ctx) && !thinkingFirstPending {
 			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
@@ -342,6 +366,9 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if thinkingFirstPending {
 			thinkingFirstPending = false
 			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
+			if err == nil && !truncated && !reasoningSpent && structuredCompletionJSON(response) {
+				updateCompletionRecovery(scope, func(s *completionRecoveryState) { s.directJSON = true })
+			}
 			switch {
 			case err != nil || !truncated:
 				return response, err, truncated
@@ -382,7 +409,6 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			standard = min(standard, ceiling)
 			continue
 		}
-		reasoningSpent := observation.reasoningChars > 0 || observation.reportedReasoningTokens != nil && *observation.reportedReasoningTokens > 0
 		thinkingFirst := !thinkingFirstTried && err == nil && truncated && strings.TrimSpace(response) == "" && reasoningSpent && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 		if attempt == 0 && err == nil {
 			// Reasoning that consumed the whole budget is answered without
@@ -452,6 +478,19 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	}
 }
 
+func structuredCompletionJSON(response string) bool {
+	raw := strings.TrimSpace(response)
+	return (strings.HasPrefix(raw, "{") || strings.HasPrefix(raw, "[")) && json.Valid([]byte(raw))
+}
+
+func thinkingParameterRejected(err error) bool {
+	if err == nil {
+		return false
+	}
+	match := llmHTTPStatusPattern.FindStringSubmatch(strings.ToLower(err.Error()))
+	return len(match) > 1 && (match[1] == "400" || match[1] == "422")
+}
+
 // Production scans: 4425 of 4488 LLM failures in the analyzer, confirmer,
 // business_chain_audit and scanner stages were replies whose reasoning used
 // the whole output budget (finish_reason=length, no content, reasoning
@@ -490,7 +529,7 @@ func finishThinkingDisabledFallback(ctx context.Context, scope, route, prior, re
 		// Preserve their identity instead of disguising them as truncation.
 		outcome = "aborted"
 	case err != nil && ctx.Err() == nil && !IsFatalLLMProviderError(err):
-		if match := llmHTTPStatusPattern.FindStringSubmatch(strings.ToLower(err.Error())); len(match) > 1 && (match[1] == "400" || match[1] == "422") {
+		if thinkingParameterRejected(err) {
 			markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route) // the parameter itself was refused
 		}
 		outcome, response, err, truncated = "request_failed", prior, nil, true

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const BlindConfirmationPolicy = "blind-source-contract-v4-unified-evidence"
+const BlindConfirmationPolicy = "blind-source-contract-v5-php-sql-arguments"
 
 var blindConfirmationInstruction = promptText("blind_confirmation.md")
 
@@ -165,6 +165,56 @@ var confirmationJavaIdent = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`
 // does not execute SQL. Keep the execution requirement on query/execute/etc.;
 // where/select and a raw expression alone cannot confirm an injection.
 var confirmationPHPRawBuilder = regexp.MustCompile(`(?i)(?:->|::)\s*raw\s*\(`)
+var mysqliQueryCall = regexp.MustCompile(`(?i)(?:^|[^\w\\:>$])(\\?mysqli_(?:query|real_query|multi_query|execute_query))\s*\(`)
+var phpStringInterpolation = regexp.MustCompile(`(?:^|[^\\])(?:\\\\)*\$(?:[a-zA-Z_]|\{)`)
+var phpSQLArgumentToken = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*|\#[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"`)
+
+// Procedural MySQLi takes its connection first. Read only the SQL argument
+// from the quoted call. Bindings and the connection may contain variables too.
+func confirmationMySQLi(file, code, mask string) (executed, dynamic bool) {
+	if !strings.HasSuffix(strings.ToLower(file), ".php") {
+		return false, false
+	}
+	for _, call := range mysqliQueryCall.FindAllStringSubmatchIndex(mask, -1) {
+		prefix := strings.TrimSpace(mask[:call[2]])
+		decl := strings.TrimSpace(strings.TrimSuffix(prefix, "&"))
+		if strings.HasSuffix(prefix, "->") || strings.HasSuffix(prefix, "::") || strings.HasSuffix(strings.ToLower(decl), "function") {
+			continue
+		}
+		start, depth := -1, 0
+		for i := call[1]; i < len(mask); i++ {
+			c := mask[i]
+			if depth == 0 && (c == ',' || c == ')') {
+				if start >= 0 {
+					arg := strings.TrimSpace(code[start:i])
+					if arg != "" {
+						executed = true
+						// Literal/bound values alone are not dynamic SQL syntax.
+						dynamic = dynamic || strings.Contains(mask[start:i], "$")
+						for _, token := range phpSQLArgumentToken.FindAllString(arg, -1) {
+							if token[0] == '"' && phpStringInterpolation.MatchString(token) {
+								dynamic = true
+							}
+						}
+					}
+					break
+				}
+				if c == ')' {
+					break
+				}
+				start = i + 1
+			} else {
+				switch c {
+				case '(', '[', '{':
+					depth++
+				case ')', ']', '}':
+					depth--
+				}
+			}
+		}
+	}
+	return executed, dynamic
+}
 
 func confirmationSQLExecutionMask(filePath, mask string) string {
 	if !strings.HasSuffix(strings.ToLower(filePath), ".php") {
@@ -412,9 +462,10 @@ func confirmationContractErrors(f FindingInput, d findingVerificationDecision) [
 		if role == "sink" {
 			mapper, dynamicMapper := confirmationMapperSQL(f, n)
 			javaMP, dynamicJavaMP := confirmationJavaMyBatisSQL(f, n, code, mask)
+			mysqli, dynamicMySQLi := confirmationMySQLi(n.FilePath, code, mask)
 			executionMask := confirmationSQLExecutionMask(n.FilePath, mask)
-			sqlExecution = sqlExecution || mapper || javaMP || confirmationSQLCall.MatchString(executionMask)
-			dynamicSQL = dynamicSQL || dynamicJavaMP || dynamicMapper || confirmationHasDynamicSQLSink(code, executionMask)
+			sqlExecution = sqlExecution || mapper || javaMP || mysqli || confirmationSQLCall.MatchString(executionMask)
+			dynamicSQL = dynamicSQL || dynamicJavaMP || dynamicMapper || dynamicMySQLi || confirmationHasDynamicSQLSink(code, executionMask)
 		}
 	}
 	if boundCount == 0 {

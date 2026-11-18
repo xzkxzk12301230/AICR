@@ -568,6 +568,31 @@ func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
 		return 0, 0
 	}
 	tokens, _ := lexJavaScriptSource(code)
+	if owner, member, ok := strings.Cut(symbol, ".prototype."); ok {
+		start, end := 0, 0
+		for i := 0; i+7 < len(tokens); i++ {
+			if tokens[i].text != owner || tokens[i+1].text != "." || tokens[i+2].text != "prototype" ||
+				tokens[i+3].text != "." || tokens[i+4].text != member || tokens[i+5].text != "=" || tokens[i+6].text != "function" {
+				continue
+			}
+			args := i + 7
+			if tokens[args].kind == "identifier" {
+				args++
+			}
+			if args >= len(tokens) || tokens[args].text != "(" || tokens[args].pair <= args {
+				continue
+			}
+			body := tokens[args].pair + 1
+			if body >= len(tokens) || tokens[body].text != "{" || tokens[body].pair <= body {
+				continue
+			}
+			if start != 0 {
+				return 0, 0
+			}
+			start, end = tokens[i].line, tokens[tokens[body].pair].line
+		}
+		return start, end
+	}
 	declarations := 0
 	for i := 1; i < len(tokens); i++ {
 		if tokens[i].text != symbol || tokens[i].kind == "literal" {

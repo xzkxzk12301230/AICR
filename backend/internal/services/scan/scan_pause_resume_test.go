@@ -2,12 +2,26 @@ package scan
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
 )
+
+func TestLegacyCheckpointQueryErrorIsNotAnEmptyCheckpoint(t *testing.T) {
+	db, mock := deletedTaskTestDB(t)
+	failure := errors.New("database unavailable")
+	mock.ExpectQuery(`SELECT .* FROM "agent_checkpoints"`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
+	mock.ExpectQuery(`jsonb_exists\(state_json, 'next_agent'\) AND jsonb_exists\(state_json, 'snapshot'\)`).WillReturnError(failure)
+	if _, _, err := restoreAgentCheckpoint(db, "task"); !errors.Is(err, failure) {
+		t.Fatalf("lost database error: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}
 
 // TestTelemetryCheckpointsDoNotDeleteAgentStageResume verifies that
 // telemetry checkpoints (scanner_response_reuse, perspective_plan, entry_coverage)
@@ -93,7 +107,10 @@ func TestRestoreAgentCheckpointRecoversNextAgentAndSnapshot(t *testing.T) {
 		mock.ExpectQuery(`SELECT .* FROM "scan_tasks"`).
 			WillReturnRows(taskRows)
 
-		nextAgent, findings := restoreAgentCheckpoint(db, taskID)
+		nextAgent, findings, err := restoreAgentCheckpoint(db, taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("expectations failed: %v", err)
 		}
@@ -119,7 +136,7 @@ func TestRestoreAgentCheckpointRecoversNextAgentAndSnapshot(t *testing.T) {
 		legacyRows := sqlmock.NewRows([]string{"id", "task_id", "phase", "state_json"}).
 			AddRow("ckpt-legacy", taskID, "analysis", string(rawState))
 
-		mock.ExpectQuery(`SELECT .* FROM "agent_checkpoints"`).
+		mock.ExpectQuery(`jsonb_exists\(state_json, 'next_agent'\) AND jsonb_exists\(state_json, 'snapshot'\)`).
 			WillReturnRows(legacyRows)
 
 		taskRows := sqlmock.NewRows([]string{"id", "project_id"}).
@@ -128,7 +145,10 @@ func TestRestoreAgentCheckpointRecoversNextAgentAndSnapshot(t *testing.T) {
 		mock.ExpectQuery(`SELECT .* FROM "scan_tasks"`).
 			WillReturnRows(taskRows)
 
-		nextAgent, findings := restoreAgentCheckpoint(db, taskID)
+		nextAgent, findings, err := restoreAgentCheckpoint(db, taskID)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("expectations failed: %v", err)
 		}

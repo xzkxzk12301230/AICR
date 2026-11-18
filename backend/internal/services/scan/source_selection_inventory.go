@@ -9,7 +9,7 @@ import (
 	"github.com/aicr/platform/internal/services/ai"
 )
 
-const SourceSelectionPolicy = "selection-read-provenance-v1"
+const SourceSelectionPolicy = "selection-read-provenance-v2-composer-packages"
 
 type SourceSelectionEntry struct {
 	Path     string `json:"path"`
@@ -46,6 +46,7 @@ func buildSourceSelectionInventory(ctx context.Context, root string, files []str
 		rawConfig = config[0]
 	}
 	out := SourceSelectionInventory{Policy: SourceSelectionPolicy, Complete: true, ReadLimitBytes: maxAuditableSourceBytes, SelectedFiles: len(files), Counts: map[string]int{}, Note: "selected means eligible, not read; excluded subtrees are not enumerated; actual requested intervals and pending pages are recorded in lookup request statuses"}
+	cfg := parseScanSelection(rawConfig)
 	selected := map[string]bool{}
 	for _, f := range files {
 		selected[normalizeRelativePath(relativeDisplayPath(root, f))] = true
@@ -68,7 +69,7 @@ func buildSourceSelectionInventory(ctx context.Context, root string, files []str
 		} else if e.Type()&os.ModeSymlink != 0 {
 			entry.Reason = "symlink"
 		} else if e.IsDir() {
-			if !sourceDirectoryExcluded(e.Name()) {
+			if !cfg.skipSourceDir(entry.Path, e.Name()) {
 				return nil
 			}
 			entry.Reason = "excluded_directory"
@@ -88,7 +89,7 @@ func buildSourceSelectionInventory(ctx context.Context, root string, files []str
 					entry.Reason = "selected_not_yet_read"
 				case !isScannableProjectFile(p, getFileExtensions("")):
 					entry.Reason = "unsupported_file_type"
-				case isGeneratedOrBundledSourceFile(p, info):
+				case cfg.generatedSourceFile(p, entry.Path, info):
 					entry.Reason = "generated_or_bundled_source"
 				default:
 					entry.Reason = sourceSelectionExclusion(entry.Path, rawConfig)
@@ -132,8 +133,10 @@ func (r *repositoryEvidenceResolver) describeSourceScope(s ai.EvidenceRequestSta
 		} else if out.UploadedState != "present" {
 			out.ExclusionReason = "presence_not_verified"
 		} else {
-			for _, segment := range strings.Split(p, "/") {
-				if sourceDirectoryExcluded(segment) {
+			cfg := parseScanSelection(r.selectionConfig)
+			parts := strings.Split(p, "/")
+			for i, segment := range parts[:len(parts)-1] {
+				if cfg.skipSourceDir(strings.Join(parts[:i+1], "/"), segment) {
 					out.ExclusionReason = "excluded_directory"
 					break
 				}

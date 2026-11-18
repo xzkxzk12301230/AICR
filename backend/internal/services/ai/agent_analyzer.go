@@ -702,7 +702,7 @@ Finding:
 		// Generic upstream chain labels or explicit negative verdicts on an
 		// already-rejected candidate must close cleanly as false_positive
 		// instead of marking the Analyzer stage partially failed.
-		if normalizeVerificationStatus(verified.VerificationStatus) == "rejected" || IsNegativeFindingIdentity(verified.Title) || IsNegativeFindingIdentity(verified.Category) {
+		if normalizeVerificationStatus(verified.VerificationStatus) == "rejected" {
 			lang := outputLanguage(validationInput)
 			fallbackName := firstNonEmpty(
 				LocalizedCWEIdentity(verified.CWE, lang),
@@ -715,7 +715,7 @@ Finding:
 			verified.VerificationStatus = "rejected"
 			verified.Status = "false_positive"
 			normalized, validationErrors = validateFindingInputs([]FindingInput{verified}, validationInput)
-		} else if dim := findingToBusinessChainDimension(verified); dim != "" || strings.Contains(strings.Join(verified.Tags, " "), "business_chain_audit") {
+		} else if dim := findingToBusinessChainDimension(verified); dim != "" && !IsNegativeFindingIdentity(verified.Title) && !IsNegativeFindingIdentity(verified.Category) && !IsNegativeFindingIdentity(verified.VulnerabilityType) {
 			lang := outputLanguage(validationInput)
 			fallbackName := businessDimensionConcreteIdentity(dim, lang)
 			if strings.TrimSpace(verified.CWE) == "" {
@@ -1144,7 +1144,7 @@ Targeted evidence:
 	}
 	messages := []Message{
 		{Role: "system", Content: "You are AICR's evidence-closure verifier. Return one JSON object only."},
-		{Role: "user", Content: verificationPromptForFinding(prompt, finding)},
+		{Role: "user", Content: verificationPromptForFinding(appendProjectBusinessRules(prompt, input.BusinessInvariants), finding)},
 	}
 	if EstimateMessageTokens(messages) > AdapterPromptBudget(llm).MaxInput {
 		messages = CompactMessagesToBudget(messages, AdapterPromptBudget(llm).MaxInput*9/10)

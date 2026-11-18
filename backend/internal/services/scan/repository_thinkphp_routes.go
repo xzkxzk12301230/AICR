@@ -64,7 +64,7 @@ func thinkPHPGapInRange(gap string, line, endLine int) bool {
 	return err != nil || at >= line && at <= endLine
 }
 
-func (x *repositorySemanticIndex) bindThinkPHPRoutes(s *semanticSource) {
+func thinkPHPRouteStatements(s *semanticSource) []thinkPHPRouteStatement {
 	t := s.tokens
 	var statements []thinkPHPRouteStatement
 	for i := 0; i+3 < len(t); i++ {
@@ -115,6 +115,20 @@ func (x *repositorySemanticIndex) bindThinkPHPRoutes(s *semanticSource) {
 		}
 		statements = append(statements, statement)
 	}
+	return statements
+}
+
+func (st thinkPHPRouteStatement) literalAction(tokens []semanticToken) (semanticToken, bool) {
+	args := semanticTokenArguments(tokens, st.open+1, st.close, false)
+	if len(args) < 2 || args[1][1]-args[1][0] != 1 || tokens[args[1][0]].kind != "literal" {
+		return semanticToken{}, false
+	}
+	return tokens[args[1][0]], true
+}
+
+func (x *repositorySemanticIndex) bindThinkPHPRoutes(s *semanticSource) {
+	t := s.tokens
+	statements := thinkPHPRouteStatements(s)
 	if len(statements) == 0 {
 		return
 	}
@@ -124,12 +138,12 @@ func (x *repositorySemanticIndex) bindThinkPHPRoutes(s *semanticSource) {
 		if statement.verb == "group" {
 			continue
 		}
-		args := semanticTokenArguments(t, statement.open+1, statement.close, false)
-		if len(args) < 2 || args[1][1]-args[1][0] != 1 || t[args[1][0]].kind != "literal" {
+		token, ok := statement.literalAction(t)
+		if !ok {
 			x.thinkPHPRouteGap(s, "thinkphp_route_target_unresolved", t[statement.start].line)
 			continue
 		}
-		action := semanticUnquote(t[args[1][0]].text)
+		action := semanticUnquote(token.text)
 		parts := thinkPHPAction.FindStringSubmatch(action)
 		if !scoped || !defaultMapping || len(parts) != 3 {
 			code := "thinkphp_route_target_unresolved"

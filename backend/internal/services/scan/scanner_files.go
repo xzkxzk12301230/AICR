@@ -27,6 +27,10 @@ func collectFiles(rootPath, language string, configJSON ...string) ([]string, er
 		return nil, fmt.Errorf("source path is not a directory: %s", rootPath)
 	}
 	extMap := getFileExtensions(language)
+	var selection scanSelectionConfig
+	if len(configJSON) > 0 {
+		selection = parseScanSelection(configJSON[0])
+	}
 	limit := maxAnalyzeFiles()
 	if limit <= 0 {
 		limit = 10000
@@ -40,8 +44,9 @@ func collectFiles(rootPath, language string, configJSON ...string) ([]string, er
 		if entry.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
+		rel := relativeDisplayPath(rootPath, path)
 		if entry.IsDir() {
-			if path != rootPath && sourceDirectoryExcluded(entry.Name()) {
+			if path != rootPath && selection.skipSourceDir(rel, entry.Name()) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -53,7 +58,7 @@ func collectFiles(rootPath, language string, configJSON ...string) ([]string, er
 		if infoErr != nil {
 			return fmt.Errorf("inspect source %s: %w", path, infoErr)
 		}
-		if isGeneratedOrBundledSourceFile(path, fileInfo) {
+		if selection.generatedSourceFile(path, rel, fileInfo) {
 			return nil
 		}
 		if len(files) >= limit {

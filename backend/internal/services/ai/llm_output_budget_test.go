@@ -35,6 +35,8 @@ func (f *thinkingFirstFixture) Chat(ctx context.Context, _ []Message) (string, e
 	f.calls = append(f.calls, call)
 	if call.noThinking {
 		switch f.noThink {
+		case "json":
+			return `{"checks":[]}`, nil
 		case "answer":
 			return "direct answer", nil
 		case "partial":
@@ -52,6 +54,25 @@ func (f *thinkingFirstFixture) Chat(ctx context.Context, _ []Message) (string, e
 	}
 	markCompletionReasoning(ctx, 4096)
 	return "", errEmptyCompletionTruncated
+}
+
+func TestReuseThinkingSwitchOnlyForUnitThatRecoveredJSON(t *testing.T) {
+	isolateCompletionRouteLimits(t)
+	f := &thinkingFirstFixture{noThink: "json"}
+	adapter := thinkingFirstAdapter(f)
+	run := func(unit int) {
+		t.Helper()
+		if _, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "analyzer", unit), adapter, nil); err != nil || truncated {
+			t.Fatalf("unit %d: err=%v truncated=%t", unit, err, truncated)
+		}
+	}
+	run(1)
+	run(1)
+	run(2)
+	want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}, {output: 8192, noThinking: true}, {output: 8192}, {output: 8192, noThinking: true}}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("unexpected unit budgets: %+v", f.calls)
+	}
 }
 
 func thinkingFirstAdapter(f *thinkingFirstFixture) LLMAdapter {

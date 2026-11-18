@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,43 @@ func writeExport(t *testing.T, findingPath string, line int, requests string) st
 		}
 	}
 	return dir
+}
+
+func TestReplayReadsLegacyCheckpointColumnsAndRejectsTrailingData(t *testing.T) {
+	dir := writeExport(t, "src/app.js", 1, "[]")
+	checkpoint := filepath.Join(dir, "agent_checkpoints.json")
+	raw, err := json.Marshal(map[string]string{
+		"agent_name": "Independent Business Chain Audit",
+		"state_json": `{"result":{"job_id":"job","entry_identity":{"file_path":"src/app.js","line":1},"source_lookup_reviews":[{"requests":[{"kind":"source","file_path":"src/app.js","line":1,"end_line":1}]}]}}`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	if err := os.Mkdir(filepath.Join(source, "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "src", "app.js"), []byte("export const value = 1;"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{"\n" + string(raw), 0},
+		{"[" + string(raw) + "," + string(raw) + "]", 0},
+		{string(raw) + " true", 2},
+		{"[" + string(raw), 2},
+	} {
+		if err := os.WriteFile(checkpoint, []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code := run([]string{"replay", "-export", dir, "-source", source}, &out, &errOut)
+		if code != tc.want || code == 0 && !strings.Contains(out.String(), "回放检索 1 次，违例 0 个") {
+			t.Fatalf("replay exit %d, want %d: %s%s", code, tc.want, &out, &errOut)
+		}
+	}
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

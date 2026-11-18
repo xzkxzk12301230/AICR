@@ -52,6 +52,17 @@ func (r *repositoryEvidenceResolver) canonicalEvidenceRequest(q ai.EvidenceReque
 			// Without end_line the line is only a hint when a real symbol is
 			// named. Do not turn buildQuery:59 into the neighbouring method.
 			if !declared && r.qualifiedDeclarationRequest(q) == q {
+				if jsEvidenceFile(p) && jsEvidenceMember.MatchString(q.Symbol) {
+					code := sourceDeclarationRegions(p, r.source(p).code)
+					if first, last := jsEvidenceDeclarationSpan(code, q.Symbol); first > 0 {
+						q.Line, q.EndLine, q.Symbol = first, last, ""
+						return q
+					}
+				}
+				if s := r.index.sources[p]; s != nil && evidenceIdentifierSymbol(q.Symbol) &&
+					(strings.Contains(q.Symbol, "#") || strings.Contains(q.Symbol, "::") || symbolOccurrence(q.Symbol).MatchString(s.code)) {
+					return q // resolve the actual member or deliver its use with an explicit declaration gap
+				}
 				q.Symbol = ""
 				if q.Line == 1 {
 					q.Line = 0 // module/prop labels at line 1 ask for source, not a fictitious method
@@ -66,7 +77,7 @@ func (r *repositoryEvidenceResolver) canonicalEvidenceRequest(q ai.EvidenceReque
 	// implementation file. That spelling is a call expression, not the indexed
 	// declaration. Use the method only when exactly one declaration with the
 	// same terminal name exists in that exact selected file.
-	if q.Kind == "service_callee" && q.FilePath != "" {
+	if q.Kind == "service_callee" && q.FilePath != "" && !strings.ContainsAny(q.Symbol, "#:") {
 		p := normalizeRelativePath(q.FilePath)
 		if _, selected := r.allowed[p]; selected {
 			name := q.Symbol[strings.LastIndexAny(q.Symbol, ".#")+1:]
@@ -91,11 +102,12 @@ func (r *repositoryEvidenceResolver) canonicalEvidenceRequest(q ai.EvidenceReque
 		}
 	}
 	var candidates []*semanticMethod
-	_, pathExists := r.allowed[normalizeRelativePath(q.FilePath)]
-	for _, m := range r.index.sortedMethods() {
-		if pathExists && normalizeRelativePath(q.FilePath) != m.class.source.path {
-			continue
-		}
+	path := normalizeRelativePath(q.FilePath)
+	methods := r.index.methodsByFile[path]
+	if _, selected := r.allowed[path]; !selected {
+		methods = r.index.sortedMethods()
+	}
+	for _, m := range methods {
 		if evidenceSymbolMatches(q.Symbol, m) {
 			return q
 		}

@@ -602,10 +602,7 @@ func businessDimensionConcreteIdentity(dimension, language string) string {
 		}
 		return "并发事务边界与原子性控制不当"
 	default:
-		if english {
-			return "Business logic security flaw"
-		}
-		return "业务逻辑安全缺陷"
+		return ""
 	}
 }
 

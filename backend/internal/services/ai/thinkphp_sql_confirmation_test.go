@@ -19,6 +19,15 @@ func TestThinkPHPQueryBuildersAreNotExecutedSQL(t *testing.T) {
 		{`return Db::query('SELECT * FROM users WHERE id = '.$id);`, true, true},
 		{`return Db::query('SELECT * FROM users WHERE id = ?', [$id]);`, true, false},
 		{`return Db::query($sql, [Db::raw($id)]);`, true, true},
+		{`mysqli_query($conn, "SELECT * FROM records WHERE id = $id");`, true, true},
+		{`mysqli_query(get_connection($settings, $name), 'SELECT count(*) FROM records');`, true, false},
+		{`mysqli_execute_query($cx, 'SELECT id FROM records WHERE name = ?', [$name]);`, true, false},
+		{`mysqli_prepare($cx, 'SELECT id FROM records WHERE name = ?');`, false, false},
+		{`logger('mysqli_query($c, $text)');`, false, false},
+		{`$adapter-> mysqli_query($c, $text);`, false, false},
+		{`function &mysqli_query($conn, $sql) {}`, false, false},
+		{`\mysqli_query($conn, "SELECT " . '$field' /* $note */);`, true, false},
+		{`mysqli_query($conn, 'SELECT ' . "$field");`, true, true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
 			f, d := blindSQLFixture()

@@ -233,9 +233,9 @@ func TestMultiRepoAgentRunCheckpointsIsolation(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "phase", "state_json"}).
 			AddRow("stage-0", task.ID, "agent_stage_resume", string(stageRepo0Raw)))
 	mock.ExpectQuery(`SELECT \* FROM "agent_checkpoints"`).
-		WithArgs(task.ID, "analysis", "%next_agent%", "%snapshot%").
+		WithArgs(task.ID, "analysis").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "phase", "state_json"}))
-	if agent, findings := restoreAgentCheckpoint(db, task.ID, src1); agent != "" || len(findings) != 0 {
+	if agent, findings, err := restoreAgentCheckpoint(db, task.ID, src1); err != nil || agent != "" || len(findings) != 0 {
 		t.Fatalf("expected repo1 not to resume repo0 stage checkpoint, got agent=%q findings=%d", agent, len(findings))
 	}
 
@@ -248,7 +248,10 @@ func TestMultiRepoAgentRunCheckpointsIsolation(t *testing.T) {
 	mock.ExpectQuery(`SELECT "id","project_id" FROM "scan_tasks"`).
 		WithArgs(task.ID, 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "project_id"}).AddRow(task.ID, task.ProjectID))
-	agent1, findings1 := restoreAgentCheckpoint(db, task.ID, src1)
+	agent1, findings1, err := restoreAgentCheckpoint(db, task.ID, src1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if agent1 != "confirmer" || len(findings1) != 1 || findings1[0].FilePath != "repo1/app.go" {
 		t.Fatalf("expected repo1 to restore confirmer/repo1 finding, got agent=%q findings=%#v", agent1, findings1)
 	}

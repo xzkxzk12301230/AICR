@@ -92,6 +92,9 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 	for i, q := range requests {
 		active = i
 		traces[i].request = q
+		if q.Kind == "spring_controller_annotations" {
+			q.Kind = "source"
+		}
 		if target := r.rootedRequestPath(q.FilePath); target != "" {
 			result.Feedback = appendUniqueString(result.Feedback, "请求路径缺少上层目录或后缀："+q.FilePath+"，已按唯一匹配的扫描文件补全为 "+target+"。")
 			q.FilePath = target
@@ -351,9 +354,43 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		active = item.origin
 		request := item.request
 		requestedSymbol := strings.TrimSpace(request.Symbol)
+		for _, ref := range r.routeActionContext(request) {
+			add(ref)
+		}
+		if ref, ok := r.modelTableMapping(request); ok {
+			add(ref)
+		}
 		if corrected, ok := r.correctSelectedComponentRequest(request); ok {
 			result.Feedback = appendUniqueString(result.Feedback, "已定位同一前端源码目录内唯一同名组件："+corrected.FilePath+"；这只定位源码，不证明组件调用或属性来源。")
 			request = corrected
+		}
+		// Class requests may later expand into route bindings or a whole class.
+		// Supply its actual header before those larger excerpts use the window.
+		if ref, ok := r.namedFileDeclaration(request); ok {
+			add(ref)
+			if ref.Kind == "requested_function" {
+				continue
+			}
+		}
+		if request.Kind == "source" && request.EndLine == 0 && strings.EqualFold(filepath.Ext(request.FilePath), ".vue") && javaEvidenceIdentifier(requestedSymbol) {
+			path := normalizeRelativePath(request.FilePath)
+			source := r.source(path)
+			if source.reason == "" {
+				script := sinkCodeMask(sourceDeclarationRegions(path, source.code))
+				focus := declarationLine(script, requestedSymbol)
+				if focus == 0 {
+					mask := sinkCodeMask(sourceExecutionRegions(path, source.code))
+					if at := symbolOccurrence(requestedSymbol).FindStringSubmatchIndex(mask); at != nil {
+						focus = 1 + strings.Count(mask[:at[2]], "\n")
+					}
+				}
+				if focus == 0 {
+					focus = vueTemplateTagLine(source.code, requestedSymbol)
+				}
+				if focus > 0 {
+					request.Line, request.Symbol = focus, ""
+				}
+			}
 		}
 		request = r.canonicalEvidenceRequest(request)
 		if target := r.rootedRequestPath(request.FilePath); target != "" {
@@ -755,7 +792,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			// Location canonicalization may remove a factory/function label.
 			// Keep its real callers for argument provenance, while exact paging
 			// continuations (which have end_line) retain only their requested span.
-			if request.EndLine == 0 && requestedSymbol != "" {
+			if item.request.EndLine == 0 && requestedSymbol != "" {
 				for _, ref := range r.javascriptCallerEvidence(ctx, f, path, requestedSymbol) {
 					add(ref)
 				}
@@ -903,6 +940,39 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 				found = true
 			}
 		}
+		if !found && request.Symbol != "" && path != "" && evidenceIdentifierSymbol(request.Symbol) {
+			// A call in a selected file is useful context even when the declaring
+			// parent or framework is missing. Keep the unresolved gap below.
+			name := request.Symbol[strings.LastIndexAny(request.Symbol, ".#:\\")+1:]
+			occurrence := symbolOccurrence(name)
+			sites := r.fileSymbolSites(path, name, occurrence, 3)
+			// PHP router files also name handlers inside quoted registrations.
+			// Supply those literal occurrences while retaining the declaration gap.
+			if src := r.index.sources[path]; len(sites) == 0 && request.Kind == "source" && src != nil && src.language == "php" {
+				for _, tok := range src.tokens {
+					if tok.kind == "literal" && occurrence.MatchString(tok.text) {
+						sites = append(sites, symbolReferenceSite{path, tok.line})
+						if len(sites) == 3 {
+							break
+						}
+					}
+				}
+			}
+			refs, _ := r.referenceWindows(name, sites)
+			for _, ref := range refs {
+				add(ref)
+			}
+			if len(refs) == 0 && strings.HasSuffix(path, ".php") {
+				for i, line := range strings.Split(r.source(path).code, "\n") {
+					if match := phpDocMethodAnnotation.FindStringSubmatch(line); len(match) == 2 && match[1] == name {
+						add(ai.RepositorySourceReference{Kind: "unresolved_symbol_context", FilePath: path,
+							Line: i + 1, EndLine: i + 1, Symbol: name, Code: line,
+							Applicability: "PHPDoc method annotation only; inspect the actual implementation or dynamic dispatch"})
+						break
+					}
+				}
+			}
+		}
 		if !found && request.Kind == "database_constraint" && request.Symbol == "" {
 			result.Feedback = appendUniqueString(result.Feedback, "数据库约束检索需要实际表名或模型声明；请从已提供的 ORM/Mapper/调用源码中选择准确名称，不要重复无目标 database_constraint 或猜测 migration 路径。")
 		}
@@ -953,9 +1023,57 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		active = item.origin
 		addEvidence(item.ref)
 	}
+	// When the caller file was named but the declaration was supplied from
+	// another file, include the original call expression as context.
+	for i := range traces {
+		q := traces[i].request
+		if q.Kind != "service_callee" || !javaEvidenceIdentifier(q.Symbol) || q.FilePath == "" || q.Line < 1 || q.EndLine > 0 {
+			continue
+		}
+		path := normalizeRelativePath(q.FilePath)
+		for _, target := range traces[i].targets {
+			if target.FilePath == path || !strings.Contains(target.Symbol, "#"+q.Symbol+"(") {
+				continue
+			}
+			var sites []symbolReferenceSite
+			for _, method := range r.index.methodsByFile[path] {
+				if q.Line < method.line || q.Line > method.endLine {
+					continue
+				}
+				for _, call := range method.calls {
+					if call.name == q.Symbol && len(sites) < 3 {
+						sites = append(sites, symbolReferenceSite{path, call.line})
+					}
+				}
+			}
+			refs, _ := r.referenceWindows(q.Symbol, sites)
+			for _, ref := range refs {
+				referenceContext = append(referenceContext, indexedLookupReference{ref, i})
+			}
+			break
+		}
+	}
 	for _, item := range referenceContext {
 		active = item.origin
 		addEvidence(item.ref)
+		// A capped caller's method may span hundreds of lines. Its indexed
+		// call site is still an exact source target, even when paging stops.
+		ref := item.ref
+		if ref.FocusLine > 0 && ref.Line <= ref.FocusLine && ref.FocusLine <= ref.EndLine &&
+			symbolReferenceRequested(traces[active].request) &&
+			!referencesCoverLine(result.References, ref.FilePath, ref.FocusLine) &&
+			!referencesCoverLine(result.RequestedReferences, ref.FilePath, ref.FocusLine) {
+			if ledger := r.pageLedger(f, ref.FilePath); ledger != nil && ledger.isCapped() {
+				source := r.source(ref.FilePath)
+				lines := strings.Split(source.code, "\n")
+				if source.reason == "" && ref.FocusLine <= len(lines) {
+					ref.Line, ref.EndLine = ref.FocusLine, ref.FocusLine
+					ref.Code, ref.Truncated = lines[ref.FocusLine-1], false
+					ref.EvidenceID = ""
+					addRaw(ref)
+				}
+			}
+		}
 	}
 	if len(result.References) == 0 {
 		// Nothing new: the requested declarations were already delivered. A
@@ -994,6 +1112,9 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		result.Complete = false
 		addMissing("lookup_cancelled")
 	}
+	if len(result.References)+len(result.RequestedReferences)+len(result.Feedback) == 0 && len(result.Missing) > 0 {
+		result.Feedback = append(result.Feedback, "本次检索没有返回源码。请按各请求的缺口与下一步操作补证："+strings.Join(result.Missing, "、"))
+	}
 	for i := range traces {
 		if ctx.Err() != nil {
 			traces[i].missing = appendUniqueString(traces[i].missing, "lookup_cancelled")
@@ -1005,7 +1126,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 
 func explicitIntervalKind(kind string) bool {
 	switch kind {
-	case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "quota_usage_point":
+	case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "quota_usage_point", "thinkphp_route", "laravel_route":
 		return true
 	}
 	return false

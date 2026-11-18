@@ -43,6 +43,7 @@ type Agent interface {
 
 // AgentInput Agent 输入
 type AgentInput struct {
+	BusinessInvariants     []string                   `json:"business_invariants,omitempty"`
 	DependencyFacts        []RepositoryDependencyFact `json:"dependency_facts,omitempty"`
 	ProjectPath            string                     `json:"project_path"`
 	WorkspacePath          string                     `json:"-"`          // local scan root, never sent to the model

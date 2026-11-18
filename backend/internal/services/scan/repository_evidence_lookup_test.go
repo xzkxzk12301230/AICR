@@ -60,6 +60,78 @@ func TestEvidenceLookupExplainsUnaddressableGenericServiceRequest(t *testing.T) 
 		t.Fatalf("generic request did not obtain an actionable correction: %#v", got)
 	}
 }
+
+func TestRecordedSourceTargetsWithMisleadingLineHints(t *testing.T) {
+	pad := strings.Repeat("\n", 250)
+	root, files, index := semanticFixture(t, map[string]string{
+		"common.php":   "<?php\n" + pad + "function put_image($item) {\n return $item;\n}\n",
+		"form.vue":     "<template><p>const formContent = example</p></template>\n<script setup>\n" + pad + "const formContent = {};\n</script>",
+		"route.php":    "<?php\n" + pad + "// first line of requested interval\n// last line of requested interval\n",
+		"Example.java": "class Example {\n" + pad + "  static final int MAX_ITEMS = 12;\n}",
+		"parser.js":    "class Lexer {}\n" + pad + "Lexer.prototype.next = function () {\n  return 42;\n};",
+		"carousel.vue": "<template>\n" + pad + "<swiper :items='items'/>\n</template>\n<script setup>\nconst items = []\n</script>",
+	})
+	r := newRepositoryEvidenceResolver(root, files, index)
+	for _, tc := range []struct {
+		q        ai.EvidenceRequest
+		expected string
+	}{
+		{ai.EvidenceRequest{Kind: "source", FilePath: "common.php", Symbol: "put_image", Line: 1}, "return $item;"},
+		{ai.EvidenceRequest{Kind: "source", FilePath: "form.vue", Symbol: "formContent", Line: 1}, "const formContent = {};"},
+		{ai.EvidenceRequest{Kind: "source", FilePath: "Example.java", Symbol: "MAX_ITEMS", Line: 3}, "static final int MAX_ITEMS"},
+		{ai.EvidenceRequest{Kind: "source", FilePath: "parser.js", Symbol: "Lexer.prototype.next", Line: 3}, "return 42;"},
+		{ai.EvidenceRequest{Kind: "source", FilePath: "carousel.vue", Symbol: "swiper", Line: 1}, "<swiper"},
+		{ai.EvidenceRequest{Kind: "thinkphp_route", FilePath: "route.php", Symbol: "optional_label", Line: 252, EndLine: 253}, "last line of requested interval"},
+	} {
+		got := r.resolve(context.Background(), ai.FindingInput{}, []ai.EvidenceRequest{tc.q})
+		found := false
+		for _, ref := range got.References {
+			found = found || ref.FilePath == tc.q.FilePath && strings.Contains(ref.Code, tc.expected)
+		}
+		if !found {
+			t.Fatalf("%+v did not deliver %q: %v", tc.q, tc.expected, got.Missing)
+		}
+	}
+}
+func TestCappedCallerStillDeliversIndexedCallSite(t *testing.T) {
+	code := "class Jobs {\n void run() {\n" + strings.Repeat("// padding\n", 270) + "  refresh();\n }\n void refresh() {}\n}"
+	root, files, index := semanticFixture(t, map[string]string{"Jobs.java": code})
+	r := newRepositoryEvidenceResolver(root, files, index)
+	f := ai.FindingInput{CandidateID: "job-a", FilePath: "Jobs.java"}
+	r.pageLedger(f, "Jobs.java").capped = true
+	requests := []ai.EvidenceRequest{{Kind: "callers", FilePath: "Jobs.java", Symbol: "Jobs#refresh"}}
+	got := r.resolve(context.Background(), f, requests)
+	if got.Complete || !referencesCoverLine(got.References, "Jobs.java", 273) || len(r.lookupViolations(f, requests, got)) != 0 {
+		t.Fatalf("capped caller lost its indexed call site or claimed completion: %+v", got.RequestStatuses)
+	}
+}
+
+func TestPHPRouteAndDocumentedMethodLookupsKeepTheirOriginalTargets(t *testing.T) {
+	filesByPath := map[string]string{
+		"app/demo/route/routes.php":       "<?php\nuse think\\facade\\Route;\n" + strings.Repeat("\n", 120) + "Route::get('list', 'Catalog/items');\n",
+		"app/demo/controller/Catalog.php": "<?php\nnamespace app\\demo\\controller;\nclass Catalog { public function items() {} }",
+		"Service.php":                     "<?php\n" + strings.Repeat("\n", 90) + "/** @method findItem($id) */\nclass Service { public function unrelated() {} }",
+	}
+	root, files, index := semanticFixture(t, filesByPath)
+	r := newRepositoryEvidenceResolver(root, files, index)
+	for _, q := range []ai.EvidenceRequest{
+		{Kind: "thinkphp_route", FilePath: "app/demo/route/routes.php", Symbol: "Catalog#items", Line: 1},
+		{Kind: "source", FilePath: "Service.php", Symbol: "Service#findItem", Line: 1},
+	} {
+		got := r.resolve(context.Background(), ai.FindingInput{}, []ai.EvidenceRequest{q})
+		line := 123
+		if q.FilePath == "Service.php" {
+			line = 92
+			if got.Complete || len(got.Missing) == 0 {
+				t.Fatal("a PHPDoc annotation was treated as an implementation")
+			}
+		}
+		if !referencesCoverLine(got.References, q.FilePath, line) {
+			t.Fatalf("original target missing for %+v: %+v", q, got.RequestStatuses)
+		}
+	}
+}
+
 func TestEvidenceRecoveryPersistsAndBlocksFalsePositiveFinalization(t *testing.T) {
 	trace := &ai.EvidenceRecoveryTrace{Version: "v1", Blocked: true, StopReason: "request_budget_exhausted"}
 	original := `{"repository_semantics":{"version":"p1"},"other":true}`

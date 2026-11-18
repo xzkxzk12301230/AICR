@@ -107,8 +107,14 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		// for lexical occurrences in the requested child. A comment/call in that
 		// child is not the declaration. Still check the actual target was delivered.
 		if q.Symbol != "" && !(q.Line > 0 && q.EndLine >= q.Line) {
-			target := r.qualifiedDeclarationRequest(q)
-			if target != q && target.Symbol != "" && target.Line > 0 {
+			declaration := q
+			if q.Kind == "mapper_query" && strings.HasSuffix(path, ".php") {
+				// An ORM query may deliver its inherited DAO method. Check the
+				// actual declaration before looking for uses in the child.
+				declaration.Kind = "source"
+			}
+			target := r.qualifiedDeclarationRequest(declaration)
+			if target != declaration && target.Symbol != "" && target.Line > 0 {
 				actual := normalizeRelativePath(target.FilePath)
 				if !continued[actual] && !referencesCoverLine(delivered, actual, target.Line) {
 					violations = append(violations, LookupViolation{Kind: LookupDeclarationNotDeliver, Anchor: anchor, Request: q, Detail: fmt.Sprintf("实际声明 %s:%d 未返回", actual, target.Line)})
@@ -172,7 +178,12 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 				continue
 			}
 			fileRefs++
-			if symbolOccurrence(short).MatchString(ref.Code) {
+			// PHP property tokens include '$', which is deliberately not an
+			// identifier boundary for other languages. Accept the exact member
+			// declaration when the request used the conventional bare name.
+			memberToken := ref.Kind == "requested_member" && strings.HasSuffix(path, ".php") &&
+				name == short && strings.HasSuffix(ref.Symbol, "#$"+short) && symbolOccurrence("$"+short).MatchString(ref.Code)
+			if memberToken || symbolOccurrence(short).MatchString(ref.Code) {
 				fileRefs = -1
 				break
 			}

@@ -6,26 +6,17 @@
   "logic_scan_mode": "deep",
   "llm_execution_mode": "production_full",
   "exclude_patterns": [
-    "**/vendor/**",
     "**/node_modules/**",
-    "**/public/install/**",
-    "**/public/admin/**",
-    "**/public/home/**",
-    "**/crmeb/public/**",
-    "**/*.min.js",
-    "**/*.sql"
+    "**/*.min.js"
   ],
   "business_chain_limits": {
     "max_rounds": 16,
     "max_calls": 20,
-    "max_provider_calls": 60,
-    "max_reserved_tokens": 768000
+    "max_provider_calls": 60
   },
-  "business_invariants": [
-    "部署模型（PHP 单商户版 CRMEB）：系统无跨租户 mer_id 隔离设计，后台管理员共享全局运营视图，无 mer_id 过滤不构成多租户越权；仅审计前台 C 端用户按 uid 隔离。",
-    "部署模型（Java 多商户版 CRMEB-UPPER）：商户端接口（/api/admin/merchant/**）必须强制绑定当前登录管理员的 merId，严禁通过请求参数覆盖 merId 访问其他商户订单、商品、结算或优惠券。",
-    "前台 C 端对象归属不变式：/api/front/** 与移动端用户接口操作订单、购物车、收货地址、发票、提现或售后记录时，查询与更新条件必须同时绑定当前登录 uid。",
-    "金额与积分完整性不变式：下单应付金额 payPrice、退款金额 refundPrice、佣金提现、优惠券抵扣与积分抵扣必须由服务端根据商品/订单快照重算，禁止直接信任前端传入金额字段。",
-    "支付与退款回调幂等不变式：微信/支付宝异步通知及余额支付入账必须在数据库事务与行锁或唯一流水约束下校验订单未支付/未退款状态，防止并发重放导致重复发货或超额退款。"
+  "business_invariants": [],
+  "composer_source_packages": [
+    "topthink/think-orm",
+    "topthink/framework"
   ]
 }
