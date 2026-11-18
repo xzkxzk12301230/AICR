@@ -250,7 +250,7 @@ func TestQualityTokenMeterQueryIsTaskScopedAndDoesNotEraseErrors(t *testing.T) {
 	}
 	task := qualityTask("task")
 	mock.ExpectQuery(`(?s)SELECT .*FROM "llm_usage_events" WHERE task_id = \$1`).WithArgs("task").WillReturnRows(sqlmock.NewRows([]string{"input_tokens", "output_tokens", "estimated_input_tokens", "estimated_output_tokens", "requests"}).AddRow(100, 20, 0, 20, 2))
-	mock.ExpectQuery(`(?s)SELECT stage, .*FROM "llm_usage_events" WHERE task_id = \$1 GROUP BY "stage"`).WithArgs("task").WillReturnRows(sqlmock.NewRows([]string{"stage", "input_tokens", "output_tokens", "estimated_input_tokens", "estimated_output_tokens", "cached_input_tokens", "requests"}).AddRow("scanner", 100, 20, 0, 20, 0, 2))
+	mock.ExpectQuery(`(?s)SELECT stage, .*FROM "llm_usage_events" WHERE task_id = \$1.*GROUP BY "stage"`).WithArgs("task").WillReturnRows(sqlmock.NewRows([]string{"stage", "input_tokens", "output_tokens", "estimated_input_tokens", "estimated_output_tokens", "cached_input_tokens", "requests"}).AddRow("scanner", 100, 20, 0, 20, 0, 2))
 	if err := loadBenchmarkTokenUsage(db, task); err != nil {
 		t.Fatal(err)
 	}
