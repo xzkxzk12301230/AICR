@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
 )
 
@@ -75,5 +76,66 @@ func TestCRMEB1117BusinessChainNavigationWindowEnvOverride(t *testing.T) {
 	expandedJob := x.job("entry")
 	if len(expandedJob.FunctionIDs) != 101 || containsString(expandedJob.Gaps, "chain_navigation_window") {
 		t.Fatalf("expected 128-function window to fit all 101 functions without gap, got %d gaps=%v", len(expandedJob.FunctionIDs), expandedJob.Gaps)
+	}
+}
+
+func TestCRMEB1117EagerRemediationDefaultsToHighAndCriticalOnly(t *testing.T) {
+	t.Setenv("AICR_EAGER_REMEDIATION_SCOPE", "")
+	scope := eagerRemediationScope()
+	if scope != "high_critical" {
+		t.Fatalf("expected default eager scope high_critical, got %q", scope)
+	}
+	high := models.Finding{Severity: "high", Status: "confirmed", VerificationStatus: "confirmed", FilePath: "app/OrderService.java"}
+	critical := models.Finding{Severity: "critical", Status: "confirmed", VerificationStatus: "confirmed", FilePath: "app/PayService.java"}
+	medium := models.Finding{Severity: "medium", Status: "confirmed", VerificationStatus: "confirmed", FilePath: "app/LogService.java"}
+	unconfirmed := models.Finding{Severity: "critical", Status: "open", VerificationStatus: "needs_review", FilePath: "app/PayService.java"}
+
+	if !shouldEagerGenerateLLMRemediation(high, scope) || !shouldEagerGenerateLLMRemediation(critical, scope) {
+		t.Fatal("expected high and critical formal findings to be eligible for eager LLM remediation")
+	}
+	if shouldEagerGenerateLLMRemediation(medium, scope) {
+		t.Fatal("medium finding should be deferred to on-demand under high_critical scope")
+	}
+	if shouldEagerGenerateLLMRemediation(unconfirmed, scope) {
+		t.Fatal("needs_review finding should never trigger eager LLM remediation")
+	}
+
+	task := &models.ScanTask{Base: models.Base{ID: "task-remediation-scope"}}
+	out, err := generateScanFindingRepairs(nil, task, []models.Finding{medium})
+	if err != nil || len(out) != 1 || !strings.Contains(out[0].FindingMetadata, "deferred_on_demand") {
+		t.Fatalf("expected medium finding to record deferred_on_demand without LLM call, got %+v err=%v", out, err)
+	}
+}
+
+func TestCRMEB1117BatchChainGraphSkipsRejectedAndPrelinksEdges(t *testing.T) {
+	rejected := models.Finding{
+		Base:               models.Base{ID: "f-rejected"},
+		Status:             "false_positive",
+		VerificationStatus: "rejected",
+		FilePath:           "app/SafeController.java",
+		LineNumber:         12,
+	}
+	if shouldPersistFindingChainGraph(rejected) {
+		t.Fatal("rejected false-positive finding should be skipped during chain-graph persistence")
+	}
+	confirmed := models.Finding{
+		Base:               models.Base{ID: "f-confirmed"},
+		ScanTaskID:         "task-1",
+		ProjectID:          "proj-1",
+		Status:             "confirmed",
+		VerificationStatus: "confirmed",
+		FilePath:           "app/OrderController.java",
+		LineNumber:         30,
+		ChainNodes:         `[{"role":"source","name":"req","file_path":"app/OrderController.java","line":28,"evidence":"req.getId()"},{"role":"sink","name":"dao","file_path":"app/OrderController.java","line":30,"evidence":"dao.deleteById(id)"}]`,
+	}
+	if !shouldPersistFindingChainGraph(confirmed) {
+		t.Fatal("confirmed finding must persist chain graph")
+	}
+	nodes, edges, neoNodes := buildFindingChainGraphRecords(confirmed)
+	if len(nodes) != 2 || len(edges) != 1 || len(neoNodes) != 2 {
+		t.Fatalf("unexpected graph record counts: nodes=%d edges=%d neo=%d", len(nodes), len(edges), len(neoNodes))
+	}
+	if nodes[0].ID == "" || nodes[1].ID == "" || edges[0].SourceNodeID != nodes[0].ID || edges[0].TargetNodeID != nodes[1].ID {
+		t.Fatalf("batch chain graph failed to pre-assign and link node UUIDs: nodes=%+v edges=%+v", nodes, edges)
 	}
 }

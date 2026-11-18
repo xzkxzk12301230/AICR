@@ -149,16 +149,14 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 			// One failed insert rolls the whole candidate set back. The previous
 			// per-row continue path silently produced partial reports whenever
 			// PostgreSQL restarted or entered recovery during finalization.
-			return tx.CreateInBatches(&prepared, 25).Error
+			return tx.CreateInBatches(&prepared, 100).Error
 		})
 	})
 	if err != nil {
 		return nil, fmt.Errorf("persist final findings atomically: %w", err)
 	}
-	for _, finding := range prepared {
-		persistFindingChainGraph(ctx, db, finding)
-		persistFindingAuditInfoKnowledge(db, task, finding)
-	}
+	persistFindingChainGraphsBatch(ctx, db, taskID, prepared)
+	persistFindingsAuditInfoBatch(ctx, db, task, prepared)
 	return prepared, nil
 }
 

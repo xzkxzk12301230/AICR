@@ -76,12 +76,11 @@ func prepareCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath strin
 	recordAgentFindingSetCheckpoint(db, task, "verification", "pre_code_sag", candidates)
 	if !agentPreAnalysisCodeSagComplete(db, task) {
 		candidates = enrichFindingsWithCodeSAG(db, task, codePath, candidates)
+		candidates = mergeScanFindings(candidates)
+		recordAgentFindingSetCheckpoint(db, task, "verification", "post_code_sag", candidates)
+	} else if scanLLMExecutionMode(task) == "stability" {
+		recordAgentFindingSetCheckpoint(db, task, "verification", "post_code_sag", candidates)
 	}
-
-	// Re-run the merge after enrichment so any newly completed semantic
-	// evidence is normalized consistently before the evidence contract.
-	candidates = mergeScanFindings(candidates)
-	recordAgentFindingSetCheckpoint(db, task, "verification", "post_code_sag", candidates)
 
 	return candidates
 }
@@ -130,9 +129,6 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		}
 		return nil, nil
 	}
-	for index := range candidates {
-		candidates[index] = archiveFindingRepairSource(codePath, candidates[index])
-	}
 	// Re-derive claimed flows from the original source before the evidence
 	// contract and persistence (paths are still repository-relative here).
 	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
@@ -151,6 +147,15 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		recordAgentCheckpoint(db, task.ID, "rejection_integrity", "Rejection Integrity Guard", "verification", integrityCounts["reopened"], map[string]interface{}{"policy": rejectionIntegrityPolicy, "counts": integrityCounts, "noop_sanitizers": len(noopSanitizers.facts())})
 		recordScanNotice(db, task, fmt.Sprintf("驳回完整性检查重新打开 %d 个模型驳回的候选：附近源码含面向审计模型的指令 %d 个、仅以注释作为防御 %d 个、引用了空操作净化函数 %d 个。", integrityCounts["reopened"], integrityCounts[rejectionReasonInjection], integrityCounts[rejectionReasonCommentGuard], integrityCounts[rejectionReasonNoopDefense]))
 	}
+	// Archive complete function/config repair source only after rejection-integrity
+	// reopening, skipping definitively rejected false positives to save disk I/O and heap.
+	for index := range candidates {
+		status := strings.ToLower(strings.TrimSpace(candidates[index].Status))
+		if status == "false_positive" || status == "ignored" || normalizeAgentVerificationStatus(candidates[index].VerificationStatus) == "rejected" {
+			continue
+		}
+		candidates[index] = archiveFindingRepairSource(codePath, candidates[index])
+	}
 	candidates = prefixSourceFindings(db, candidates, sourcePrefix)
 	if activeScanCancelled(task) {
 		return nil, errScanCancelled
@@ -165,10 +170,13 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 	log.Printf("[Scan %s] final evidence gate started: auto_reject_unproven=%t source_scope_complete=%t candidate_auto_reject_eligible=%d/%d uncovered_source_files=%d",
 		task.ID, evidencePolicy.AutoRejectUnproven, evidencePolicy.SourceScopeComplete,
 		autoRejectEligible, len(candidates), len(evidencePolicy.UncoveredSourceFiles))
+	isStabilityMode := scanLLMExecutionMode(task) == "stability"
 	candidates = applyFindingEvidenceContractWithPolicy(candidates, evidencePolicy)
-	recordAgentFindingSetCheckpoint(db, task, "verification", "final_evidence_contract", candidates)
+	if isStabilityMode {
+		recordAgentFindingSetCheckpoint(db, task, "verification", "final_evidence_contract", candidates)
+	}
 	var err error
-	if scanLLMExecutionMode(task) != "stability" {
+	if !isStabilityMode {
 		var cacheStats exactVerdictCacheStats
 		candidates, cacheStats, err = applyExactAutomatedVerdictKnowledge(db, task, candidates)
 		if err != nil {
@@ -185,23 +193,29 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		recordAgentCheckpoint(db, task.ID, "verdict_cache", "Stability Mode", "verification", 0, map[string]interface{}{
 			"execution_mode": "stability", "exact_verdict_cache_disabled": true,
 		})
+		recordAgentFindingSetCheckpoint(db, task, "verification", "final_exact_verdict_cache", candidates)
 	}
-	recordAgentFindingSetCheckpoint(db, task, "verification", "final_exact_verdict_cache", candidates)
 	candidates, err = applyFindingReviewKnowledge(db, task, candidates)
 	if err != nil {
 		return nil, err
 	}
-	recordAgentFindingSetCheckpoint(db, task, "verification", "final_review_knowledge", candidates)
+	if isStabilityMode {
+		recordAgentFindingSetCheckpoint(db, task, "verification", "final_review_knowledge", candidates)
+	}
 	candidates, err = applyFindingSuppressionRules(db, task, candidates)
 	if err != nil {
 		return nil, err
 	}
-	recordAgentFindingSetCheckpoint(db, task, "verification", "final_suppression_rules", candidates)
+	if isStabilityMode {
+		recordAgentFindingSetCheckpoint(db, task, "verification", "final_suppression_rules", candidates)
+	}
 	candidates, err = applySimilarFalsePositiveSuppression(db, task, candidates)
 	if err != nil {
 		return nil, err
 	}
-	recordAgentFindingSetCheckpoint(db, task, "verification", "final_similar_suppression", candidates)
+	if isStabilityMode {
+		recordAgentFindingSetCheckpoint(db, task, "verification", "final_similar_suppression", candidates)
+	}
 	candidates, err = applyFindingEvidenceBreakdown(db, task, candidates)
 	if err != nil {
 		return nil, err

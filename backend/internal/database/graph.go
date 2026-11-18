@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/neo4j/neo4j-go-driver/v5/neo4j"
 )
@@ -136,4 +137,91 @@ func SaveFindingCallChain(ctx context.Context, taskID, findingID string, nodes [
 		return nil, err
 	})
 	return err
+}
+
+// FindingCallChainBatchItem describes one finding's call chain for bulk Neo4j persistence.
+type FindingCallChainBatchItem struct {
+	FindingID        string
+	Nodes            []CallChainNode
+	HasVulnerability bool
+}
+
+// SaveTaskCallChainsBatch persists multiple finding call chains in bounded UNWIND
+// transactions over a single Neo4j session, avoiding per-finding session/RTT overhead.
+func SaveTaskCallChainsBatch(ctx context.Context, taskID string, chains []FindingCallChainBatchItem) error {
+	if Neo4jDB == nil {
+		return fmt.Errorf("neo4j not initialized")
+	}
+	if strings.TrimSpace(taskID) == "" || len(chains) == 0 {
+		return nil
+	}
+	session := Neo4jDB.NewSession(ctx, neo4j.SessionConfig{AccessMode: neo4j.AccessModeWrite})
+	defer session.Close(ctx)
+
+	const chunkSize = 200
+	for start := 0; start < len(chains); start += chunkSize {
+		end := start + chunkSize
+		if end > len(chains) {
+			end = len(chains)
+		}
+		chunk := chains[start:end]
+		nodeRows := make([]map[string]any, 0, len(chunk)*3)
+		edgeRows := make([]map[string]any, 0, len(chunk)*2)
+		resultRows := make([]map[string]any, 0, len(chunk))
+		for _, chain := range chunk {
+			if len(chain.Nodes) == 0 || strings.TrimSpace(chain.FindingID) == "" {
+				continue
+			}
+			for i, node := range chain.Nodes {
+				nodeRows = append(nodeRows, map[string]any{
+					"findingId":   chain.FindingID,
+					"nodeId":      node.NodeID,
+					"filePath":    node.FilePath,
+					"lineNum":     node.LineNum,
+					"funcName":    node.FuncName,
+					"codeSnippet": node.CodeSnippet,
+					"order":       i,
+				})
+				if i > 0 {
+					edgeRows = append(edgeRows, map[string]any{
+						"sourceId":  chain.Nodes[i-1].NodeID,
+						"targetId":  node.NodeID,
+						"findingId": chain.FindingID,
+						"order":     i,
+					})
+				}
+			}
+			resultRows = append(resultRows, map[string]any{
+				"nodeId":           chain.Nodes[len(chain.Nodes)-1].NodeID,
+				"findingId":        chain.FindingID,
+				"hasVulnerability": chain.HasVulnerability,
+			})
+		}
+		if len(nodeRows) == 0 {
+			continue
+		}
+		_, err := session.ExecuteWrite(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
+			if _, err := tx.Run(ctx, `MERGE (t:Task {id:$taskId})`, map[string]any{"taskId": taskID}); err != nil {
+				return nil, err
+			}
+			if _, err := tx.Run(ctx, `UNWIND $nodes AS item MATCH (t:Task {id:$taskId}) MERGE (n:CallChainNode {id:item.nodeId}) SET n.findingId=item.findingId,n.filePath=item.filePath,n.lineNum=item.lineNum,n.funcName=item.funcName,n.codeSnippet=item.codeSnippet,n.order=item.order MERGE (t)-[:HAS_CHAIN_NODE]->(n)`, map[string]any{"taskId": taskID, "nodes": nodeRows}); err != nil {
+				return nil, err
+			}
+			if len(edgeRows) > 0 {
+				if _, err := tx.Run(ctx, `UNWIND $edges AS edge MATCH (src:CallChainNode {id:edge.sourceId}),(tgt:CallChainNode {id:edge.targetId}) MERGE (src)-[r:FLOW {findingId:edge.findingId}]->(tgt) SET r.order=edge.order`, map[string]any{"edges": edgeRows}); err != nil {
+					return nil, err
+				}
+			}
+			if len(resultRows) > 0 {
+				if _, err := tx.Run(ctx, `UNWIND $results AS res MATCH (n:CallChainNode {id:res.nodeId}) MERGE (n)-[:HAS_RESULT]->(r:AnalysisResult {id:res.findingId}) SET r.hasVulnerability=res.hasVulnerability,r.status='completed',r.taskId=$taskId`, map[string]any{"taskId": taskID, "results": resultRows}); err != nil {
+					return nil, err
+				}
+			}
+			return nil, nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

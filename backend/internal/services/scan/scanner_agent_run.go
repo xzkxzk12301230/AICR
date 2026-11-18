@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,6 +305,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	sourceCoverage := aiAgentAuditableInputCoverageReport(
 		rootPath, files, uncappedAgentFiles, agentFiles, inputBuildReport,
 	)
+	uncappedAgentFiles = nil
 	sourceFilesSelected, sourceFilesTotal := sourceCoverage.SelectedFiles, sourceCoverage.TotalFiles
 	sourceChunksSelected, sourceChunksTotal := sourceCoverage.SelectedChunks, sourceCoverage.TotalChunks
 	sourceScopeComplete := sourceCoverage.Complete
@@ -426,6 +428,7 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 	if len(entrySlices) > 0 {
 		agentFiles = append(append([]string(nil), entrySlices...), agentFiles...)
+		entrySlices = nil
 	}
 	if plan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode); plan != nil {
 		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(plan)
@@ -584,6 +587,13 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		}
 	})
 	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
+	// Release large repository indexes and source chunk slices before finalization.
+	input.Files = nil
+	agentFiles = nil
+	chainIndex = nil
+	semanticIndex = nil
+	prefetcher = nil
+	goruntime.GC()
 	if err == nil {
 		recordEntryCoverage(db, task, entryReport)
 		if continuation := scheduleCoverageContinuation(db, task, sourceCoverage.UncoveredFiles, sourceCoverage.UncoveredReasons); continuation.Files > 0 {

@@ -41,3 +41,18 @@ docker compose up -d --build backend
 
 # 3. 创建扫描任务时传入 deploy/crmeb-scan-config.json 中的配置项重新扫描对比
 ```
+
+## 3. 收尾加速与高并发内存优化（追加合入）
+
+1. **收尾入库全面批量化并跳过误报图谱写入（消除上万次串行 PG / Neo4j 网络往返）**
+   - `backend/internal/services/scan/scanner_persistence.go`：主表 `CreateInBatches` 批大小提升至 `100`，并替换为批量图谱/知识库写入。
+   - `backend/internal/services/scan/chain_graph.go` & `backend/internal/database/graph.go`：预分配节点 UUID 并在内存中组装 `FindingChainNode` 与 `FindingChainEdge` 执行 `CreateInBatches(200)`；新增 `SaveTaskCallChainsBatch` 使用单次 Neo4j 会话 + `UNWIND` 批量写入调用链，并自动跳过 `false_positive` / `ignored` / `rejected` 项的无用图谱落库。
+   - `backend/internal/services/scan/audit_info.go`：新增 `persistFindingsAuditInfoBatch` 按签名分块预查并批量 `CreateInBatches` / 单事务更新 `FindingReviewKnowledge`。
+
+2. **扫描收尾默认仅对 `Critical` / `High` 预生成修复代码（消除中低危整函数重写长尾阻塞）**
+   - `backend/internal/services/scan/finding_remediation.go`：新增 `AICR_EAGER_REMEDIATION_SCOPE`（默认 `high_critical`，可选 `all` / `off`）；非确认/模板/Trivy 项不再进入 worker 队列，中低危确认项优先复用零耗时本地确定性推导，其余标记 `deferred_on_demand` 留待详情页点击按需生成；高危修复并发度自动对齐 `max(PerTaskBurst, PerTaskConcurrent)`（上限 8 路）。
+
+3. **精简收尾冗余全量快照与提前释放全仓索引内存（压低 20 线程及大仓库 RSS 峰值）**
+   - `backend/internal/services/scan/scanner_finalize.go`：非 `stability` 模式下跳过 5 次中间态全量 `[]Finding` JSON 快照哈希写库（保留 `pre_code_sag` 与 `pre_persistence`），并将 `archiveFindingRepairSource` 移至驳回完整性检查之后且跳过已驳回误报项。
+   - `backend/internal/services/scan/scanner_agent_run.go`：分片构建完成后即释放 `uncappedAgentFiles` / `entrySlices`，并在进入收尾阶段前主动清空 `semanticIndex`、`chainIndex`、`agentFiles` 引用并触发 `runtime.GC()`。
+   - `docker-compose.yml` & `.env.example`：默认注入 `GOMEMLIMIT=6GiB`、`GOGC=75`、`AICR_EAGER_REMEDIATION_SCOPE=high_critical` 及并发甜点参数。

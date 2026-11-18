@@ -264,6 +264,37 @@ func projectSourceRoot(project *models.Project) string {
 	return ""
 }
 
+func eagerRemediationScope() string {
+	raw := strings.ToLower(strings.TrimSpace(os.Getenv("AICR_EAGER_REMEDIATION_SCOPE")))
+	switch raw {
+	case "off", "false", "0", "none", "disabled":
+		return "off"
+	case "all", "full":
+		return "all"
+	default:
+		return "high_critical"
+	}
+}
+
+func isHighOrCriticalSeverityFinding(finding models.Finding) bool {
+	sev := strings.ToLower(strings.TrimSpace(finding.Severity))
+	return sev == "critical" || sev == "high"
+}
+
+func shouldEagerGenerateLLMRemediation(finding models.Finding, scope string) bool {
+	if isTrivyFinding(finding) || !FindingIsFormal(finding) || IsTemplateOrStaticResource(finding.FilePath) {
+		return false
+	}
+	switch scope {
+	case "off":
+		return false
+	case "all":
+		return true
+	default:
+		return isHighOrCriticalSeverityFinding(finding)
+	}
+}
+
 func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []models.Finding) ([]models.Finding, error) {
 	if task == nil || len(findings) == 0 {
 		return findings, nil
@@ -276,6 +307,36 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 		}
 	}
 	ctx := ai.WithLLMTaskID(activeScanContext(task.ID), task.ID)
+	scope := eagerRemediationScope()
+	llmJobIndexes := make([]int, 0, len(findings))
+	for index := range findings {
+		if ctx.Err() != nil {
+			return nil, errScanCancelled
+		}
+		if isTrivyFinding(findings[index]) || !FindingIsFormal(findings[index]) || IsTemplateOrStaticResource(findings[index].FilePath) {
+			updated, _, _ := GenerateFindingRemediation(ctx, nil, rootPath, findings[index])
+			findings[index] = updated
+			continue
+		}
+		if !shouldEagerGenerateLLMRemediation(findings[index], scope) {
+			updated, res, _ := GenerateFindingRemediation(ctx, nil, rootPath, findings[index])
+			if res.Status != "ready" {
+				deferred := ai.FindingRemediation{
+					Status:   "deferred_on_demand",
+					Reason:   "扫描收尾默认仅对 Critical/High 级别预生成修复代码；可在漏洞详情页按需一键生成。",
+					FilePath: findings[index].FilePath,
+					Line:     findings[index].LineNumber,
+				}
+				updated = storeFindingRemediation(updated, deferred)
+			}
+			findings[index] = updated
+			continue
+		}
+		llmJobIndexes = append(llmJobIndexes, index)
+	}
+	if len(llmJobIndexes) == 0 {
+		return findings, nil
+	}
 	runtime := ai.EffectiveRuntimeConfig(db, task.UserID)
 	if runtime.AnalyzerModel != "" {
 		runtime.Model = runtime.AnalyzerModel
@@ -286,14 +347,14 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 		tracked = ai.NewFatalLLMTrackingAdapter(ai.NewAdapterWithRuntimeConfig(runtime))
 		llm = tracked
 	}
-	progress, finish := startPreparationProgress(db, task, "remediation", "正在生成可复制修复代码", len(findings))
+	progress, finish := startPreparationProgress(db, task, "remediation", "正在为高危已确认漏洞生成可复制修复代码", len(llmJobIndexes))
 	defer finish()
 	var processed atomic.Int64
-	workers := runtime.PerTaskConcurrent
+	workers := max(runtime.PerTaskBurst, runtime.PerTaskConcurrent)
 	if workers < 1 {
 		workers = runtime.Concurrent
 	}
-	workers = min(len(findings), max(1, min(workers, 8)))
+	workers = min(len(llmJobIndexes), max(1, min(workers, 8)))
 	jobs := make(chan int)
 	var wait sync.WaitGroup
 	for range workers {
@@ -316,7 +377,7 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 			}
 		}()
 	}
-	for index := range findings {
+	for _, index := range llmJobIndexes {
 		select {
 		case jobs <- index:
 		case <-ctx.Done():

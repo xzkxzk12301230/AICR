@@ -75,6 +75,9 @@ services:
     restart: always
     env_file: .env
     environment:
+      GOMEMLIMIT: ${GOMEMLIMIT:-6GiB}
+      GOGC: ${GOGC:-75}
+      AICR_EAGER_REMEDIATION_SCOPE: ${AICR_EAGER_REMEDIATION_SCOPE:-high_critical}
       DB_HOST: postgres
       REDIS_HOST: redis
       REDIS_PASSWORD: ${REDIS_PASSWORD:-aicr_redis_2026}
