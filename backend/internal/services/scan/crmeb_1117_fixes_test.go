@@ -52,6 +52,9 @@ func TestCRMEB1117DeclarationMissReportsUnindexedFrameworkSuperclass(t *testing.
 	if !strings.Contains(nav, `"unindexed_superclasses":["com.baomidou.mybatisplus.extension.service.impl.ServiceImpl"]`) {
 		t.Fatalf("expected unindexed_superclasses to report MyBatis-Plus ServiceImpl, got: %s", nav)
 	}
+	if !strings.Contains(nav, "retain unknown") || !strings.Contains(nav, "requested_declaration_unresolved") {
+		t.Fatalf("declarationMissNavigation lost existing contract wording: %s", nav)
+	}
 }
 
 func TestCRMEB1117BusinessChainNavigationWindowEnvOverride(t *testing.T) {

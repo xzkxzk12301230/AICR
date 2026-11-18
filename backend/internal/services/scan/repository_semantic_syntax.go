@@ -384,8 +384,18 @@ func parseSemanticSource(path, code string) *semanticSource {
 			for j := i + 2; j < open; j++ {
 				if t[j].text == "extends" || t[j].text == "implements" {
 					start := j + 1
+					angleDepth := 0
 					for k := start; k <= open; k++ {
-						if k == open || t[k].text == "," || t[k].text == "implements" {
+						if k < open {
+							for _, ch := range t[k].text {
+								if ch == '<' {
+									angleDepth++
+								} else if ch == '>' && angleDepth > 0 {
+									angleDepth--
+								}
+							}
+						}
+						if k == open || angleDepth == 0 && (t[k].text == "," || t[k].text == "implements") {
 							if k > start {
 								c.parents = append(c.parents, strings.ReplaceAll(s.span(start, k-1), " ", ""))
 							}

@@ -145,7 +145,7 @@ func (r *repositoryEvidenceResolver) declarationMissNavigation(ctx context.Conte
 		"result": "requested_declaration_unresolved", "actual_local_declarations": alternatives,
 		"alternatives_partial": partial, "matching_imports": imports,
 		"scoped_dependency_manifests": facts,
-		"next_action":                 "Inspect actual declarations, imports, registrations and local overrides; dependency manifests do not prove method ownership or behavior. When unindexed_superclasses lists an external framework base class (e.g. MyBatis-Plus ServiceImpl/BaseMapper or ThinkPHP BaseDao/Model), do not re-query the missing inherited CRUD helper locally; evaluate standard framework semantics or record an explicit external gap if custom external behavior is required. Do not repeat this identical target or infer not_applicable/safety from absence.",
+		"next_action":                 "Inspect actual declarations, imports, registrations and local overrides; dependency manifests do not prove method ownership or behavior. When unindexed_superclasses lists an external framework base class (e.g. MyBatis-Plus ServiceImpl/BaseMapper or ThinkPHP BaseDao/Model), do not re-query the missing inherited CRUD helper locally. If required implementation/runtime facts are unavailable, retain unknown with that exact gap. Do not repeat this identical target or infer not_applicable/safety from absence.",
 	}
 	if len(unindexedSuper) > 0 {
 		payload["unindexed_superclasses"] = unindexedSuper
@@ -187,10 +187,10 @@ func (r *repositoryEvidenceResolver) unindexedSuperclasses(scope, factScope, sym
 		supers := append(append([]string(nil), cls.parents...), cls.traits...)
 		for _, rawParent := range supers {
 			base := strings.TrimSpace(rawParent)
-			if idx := strings.IndexByte(base, '<'); idx > 0 {
+			if idx := strings.IndexByte(base, '<'); idx >= 0 {
 				base = strings.TrimSpace(base[:idx])
 			}
-			if base == "" {
+			if base == "" || strings.ContainsAny(base, "<>,(){}[]") {
 				continue
 			}
 			qualified := base
