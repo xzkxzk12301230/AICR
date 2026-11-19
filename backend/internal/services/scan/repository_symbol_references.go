@@ -65,6 +65,16 @@ func (r *repositoryEvidenceResolver) referenceIdentifier(q ai.EvidenceRequest) s
 			if symbolOccurrence(token).MatchString(fileCode) {
 				return token
 			}
+			// A Vue SFC component is often named by its filename (e.g. JUpload.vue
+			// with <script setup> or template-only) rather than repeating the name
+			// inside its own file body.
+			if strings.HasSuffix(strings.ToLower(path), ".vue") {
+				base := path[strings.LastIndex(path, "/")+1:]
+				stem := strings.TrimSuffix(base, base[strings.LastIndex(base, "."):])
+				if strings.EqualFold(stem, token) {
+					return token
+				}
+			}
 			continue
 		}
 		if len(r.symbolReferenceSites(context.Background(), token, "", 1)) > 0 {
@@ -157,10 +167,58 @@ func (r *repositoryEvidenceResolver) symbolSites(ctx context.Context, name strin
 	return sites
 }
 
+// vueKebabCaseName converts a PascalCase Vue component name (e.g. JUpload,
+// BillExcelIframe) into its template kebab-case tag name (j-upload,
+// bill-excel-iframe). Returns "" when name is not multi-word PascalCase.
+func vueKebabCaseName(name string) string {
+	if len(name) < 3 || name[0] < 'A' || name[0] > 'Z' {
+		return ""
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+			return ""
+		}
+	}
+	var b strings.Builder
+	dashes := 0
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 'A' && c <= 'Z' {
+			if i > 0 {
+				prev := name[i-1]
+				nextLower := i+1 < len(name) && name[i+1] >= 'a' && name[i+1] <= 'z'
+				if (prev >= 'a' && prev <= 'z') || (prev >= '0' && prev <= '9') || nextLower {
+					b.WriteByte('-')
+					dashes++
+				}
+			}
+			b.WriteByte(c + ('a' - 'A'))
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	if dashes == 0 {
+		return ""
+	}
+	return b.String()
+}
+
 // fileSymbolSites lists occurrences in one file, skipping comment-only lines.
 func (r *repositoryEvidenceResolver) fileSymbolSites(path, name string, occurrence *regexp.Regexp, limit int) []symbolReferenceSite {
 	source := r.source(path)
-	if source.reason != "" || !strings.Contains(source.code, name) {
+	if source.reason != "" {
+		return nil
+	}
+	kebab := ""
+	var kebabOccurrence *regexp.Regexp
+	if strings.HasSuffix(strings.ToLower(path), ".vue") {
+		if k := vueKebabCaseName(name); k != "" && strings.Contains(source.code, k) {
+			kebab = k
+			kebabOccurrence = regexp.MustCompile(`</?(` + regexp.QuoteMeta(kebab) + `)(?:[\s/>]|$)`)
+		}
+	}
+	if !strings.Contains(source.code, name) && kebab == "" {
 		return nil
 	}
 	var sites []symbolReferenceSite
@@ -169,7 +227,7 @@ func (r *repositoryEvidenceResolver) fileSymbolSites(path, name string, occurren
 		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "<!--") {
 			continue
 		}
-		if referenceInCode(line, occurrence) {
+		if referenceInCode(line, occurrence) || (kebabOccurrence != nil && kebabOccurrence.MatchString(line)) {
 			sites = append(sites, symbolReferenceSite{path: path, line: i + 1})
 			if len(sites) >= limit {
 				break

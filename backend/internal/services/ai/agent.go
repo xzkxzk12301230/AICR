@@ -561,7 +561,18 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 					message = "pipeline analyzer candidate batch failed"
 					failedAnalyzerInputs += len(job.findings)
 				} else {
-					completedAnalyzerInputs += len(job.findings)
+					failedInputs := 0
+					if partial, units := agentOutputPartial(output); partial {
+						for _, finding := range output.Findings {
+							if containsChainString(finding.MissingEvidence, "analyzer_request_failed") {
+								failedInputs++
+							}
+						}
+						failedInputs = min(len(job.findings), max(units, failedInputs))
+						status, message = "failed", "pipeline analyzer batch returned incomplete decisions"
+					}
+					failedAnalyzerInputs += failedInputs
+					completedAnalyzerInputs += len(job.findings) - failedInputs
 					analyzerFindingsTotal += len(output.Findings)
 				}
 				input.Progress(AgentProgress{

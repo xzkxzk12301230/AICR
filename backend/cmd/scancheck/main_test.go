@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -68,6 +70,29 @@ func TestReplayReadsLegacyCheckpointColumnsAndRejectsTrailingData(t *testing.T) 
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+func TestReplayRejectsChangedBytesWhenSourceVerificationRequested(t *testing.T) {
+	source := t.TempDir()
+	export := writeExport(t, "app.js", 1, "[]")
+	const content = "const value = 1;"
+	fingerprint := sha256.Sum256([]byte("app.js\x00" + content + "\x00"))
+	snapshot := fmt.Sprintf(`{"snapshot_json":{"source":{"repositories":[{"tree_fingerprint":"%x"}]}}}`, fingerprint)
+	if err := os.WriteFile(filepath.Join(export, "task_summary.json"), []byte(snapshot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body string
+		code int
+	}{{content, 0}, {content + "\n", 2}} {
+		if err := os.WriteFile(filepath.Join(source, "app.js"), []byte(tc.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		if got := run([]string{"replay", "-verify-source", "-export", export, "-source", source}, &out, &stderr); got != tc.code {
+			t.Fatalf("exit %d, want %d: %s", got, tc.code, stderr.String())
+		}
+	}
+}
 
 func TestHealthReadsAnExportBundle(t *testing.T) {
 	export := writeExport(t, "backend/src/helpers.js", 24, `[{"kind": "source", "symbol": "image", "file_path": "backend/src/pdf/Quote.pug", "line": 10}]`)

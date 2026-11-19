@@ -221,13 +221,17 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		return nil, err
 	}
 	candidates = restoreToolFindingPresentations(candidates)
-	recordUnfinishedEvidenceWarning(db, task, candidates)
 	recordAgentFindingSetCheckpoint(db, task, "verification", "pre_persistence", candidates)
 	candidates, err = generateScanFindingRepairs(db, task, candidates)
 	if err != nil {
 		return nil, err
 	}
-	return saveFinalFindings(db, task, candidates)
+	saved, err := saveFinalFindings(db, task, candidates)
+	if err != nil {
+		return nil, err
+	}
+	recordUnfinishedEvidenceWarning(db, task, saved)
+	return saved, nil
 }
 
 // Count unfinished automated evidence on the set that is actually saved. The

@@ -67,6 +67,56 @@ func (r *repositoryEvidenceResolver) namedFileDeclaration(q ai.EvidenceRequest) 
 		}
 	}
 	kind := "requested_class_header"
+	if first == 0 && s.language == "xml" && s.mapperHeaderStart > 0 &&
+		(q.Kind == "source" || q.Kind == "mapper_query" || q.Kind == "persistence_mapping") &&
+		(q.Symbol == s.namespace || q.Symbol == semanticSimpleType(s.namespace)) {
+		first, last, kind = s.mapperHeaderStart, s.mapperHeaderEnd, "requested_mapper_namespace"
+	}
+	if first == 0 && s.language == "java" && (q.Kind == "source" || q.Kind == "mapper_query" || q.Kind == "persistence_mapping") {
+		// Generated MyBatis examples declare Criteria and Criterion inside their outer class.
+		// Walk type bodies only; a word in a comment, method or initializer is not a member type.
+		symbol := strings.ReplaceAll(q.Symbol, "$", ".")
+		for _, c := range s.classes {
+			var walk func(int, int, string)
+			walk = func(lo, hi int, owner string) {
+				for i := lo; i+2 < hi; i++ {
+					tok := s.tokens[i]
+					if tok.text == "{" && tok.pair > i {
+						i = tok.pair
+						continue
+					}
+					if tok.text != "class" && tok.text != "interface" && tok.text != "enum" && tok.text != "record" {
+						continue
+					}
+					name := s.tokens[i+1]
+					if name.kind != "identifier" {
+						continue
+					}
+					j := i + 2
+					for j < hi && s.tokens[j].text != "{" && s.tokens[j].text != ";" {
+						j++
+					}
+					if j >= hi || s.tokens[j].text != "{" || s.tokens[j].pair <= j {
+						continue
+					}
+					qualified := owner + "." + name.text
+					if symbol == name.text || symbol == qualified || symbol == strings.TrimPrefix(qualified, s.namespace+".") {
+						if first != 0 {
+							first = -1
+						} else {
+							first, last = tok.line, s.tokens[j].line
+						}
+					}
+					walk(j+1, s.tokens[j].pair, qualified)
+					i = s.tokens[j].pair
+				}
+			}
+			walk(c.open+1, c.close, c.qualified)
+		}
+		if first < 0 {
+			return ref, false
+		}
+	}
 	if first == 0 && s.language == "php" && (q.Kind == "source" || q.Kind == "service_callee") {
 		kind = "requested_function"
 		for i, token := range s.tokens {

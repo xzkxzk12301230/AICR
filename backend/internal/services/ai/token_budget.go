@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -357,6 +359,23 @@ var llmTransientRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second, 
 // retries all fell inside it, so they share this outage-length backoff.
 var llmGatewayRetryDelays = []time.Duration{30 * time.Second, 60 * time.Second, 120 * time.Second}
 
+func httpPeerReset(err error) bool {
+	var requestError *url.Error
+	return errors.As(err, &requestError) && errors.Is(requestError.Err, syscall.ECONNRESET)
+}
+
+func isPeerResetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	return httpPeerReset(err) || strings.Contains(strings.ToLower(err.Error()), "connection reset by peer")
+}
+
+func isPlainHTTPRequestError(err error) bool {
+	var requestError *url.Error
+	return errors.As(err, &requestError) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(requestError.URL)), "http://")
+}
+
 var llmHTTPStatusPattern = regexp.MustCompile(`(?i)(?:LLM error|Claude error|Gemini error|API 错误|HTTP(?: error| status)?)\s+([0-9]{3})(?:[^0-9]|$)`)
 
 func IsRetryableGatewayError(err error) bool {
@@ -397,6 +416,8 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 	}
 	var response string
 	var err error
+	previousReset := false
+	consecutiveFastPlainHTTPResets := 0
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -408,7 +429,9 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		if observed, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && observed != nil {
 			observed.truncated = false
 		}
+		attemptStart := time.Now()
 		response, err = adapter.Chat(attemptCtx, messages)
+		attemptElapsed := time.Since(attemptStart)
 		// A successful HTTP/SSE exchange without any assistant content is not a
 		// usable model result. Treat it as transient provider pressure so Scanner,
 		// Analyzer and Confirmer retry it instead of recording a completed but
@@ -417,10 +440,22 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 			err = errors.New("LLM provider returned an empty response")
 		}
 		delays := llmTransientRetryDelays
-		if IsRetryableGatewayError(err) {
+		// An isolated stale connection gets a quick retry. Consecutive socket
+		// resets from the HTTP peer need the upstream outage interval.
+		reset := httpPeerReset(err)
+		if reset && attemptElapsed < 3*time.Second && isPlainHTTPRequestError(err) {
+			consecutiveFastPlainHTTPResets++
+		} else {
+			consecutiveFastPlainHTTPResets = 0
+		}
+		if IsRetryableGatewayError(err) || (reset && previousReset) {
 			delays = llmGatewayRetryDelays
 		}
+		previousReset = reset
 		if err == nil || !isTransientLLMError(err) || attempt >= len(delays) {
+			if err != nil && consecutiveFastPlainHTTPResets >= 2 {
+				err = fmt.Errorf("%w [疑似明文 HTTP 链路被网关 WAF/IPS 规则阻断代码内容，建议切换 HTTPS 或为 LLM API 路径配置 WAF 白名单]", err)
+			}
 			return response, err
 		}
 		delay := delays[attempt]
@@ -468,6 +503,9 @@ func isTransientLLMError(err error) bool {
 		}
 	}
 	if IsRetryableGatewayError(err) {
+		return true
+	}
+	if httpPeerReset(err) {
 		return true
 	}
 	if IsContextOverflow(err) {

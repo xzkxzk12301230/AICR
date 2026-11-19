@@ -14,7 +14,7 @@ func findingClaimsCleartextStorage(f FindingInput) bool {
 	return textContainsAnyAgent(text, "cwe-312", "明文存储", "明文保存", "明文持久化", "cleartext storage", "plaintext storage", "cleartext keyset persistence")
 }
 
-var storageWriteCall = regexp.MustCompile(`(?i)(?:(?:\.|->|::)\s*(?:save\w*|insert\w*|update\w*|findOneAndUpdate|findByIdAndUpdate|findOneAndReplace|replaceOne|bulkWrite|executeUpdate|batchUpdate|create|persist|store\w*|write\w*|setItem|put)|\b(?:file_put_contents|fwrite|writeFile|writeFileSync))\s*\(`)
+var storageWriteCall = regexp.MustCompile(`(?i)(?:(?:\.|->|::)\s*(?:save\w*|insert\w*|update\w*|findOneAndUpdate|findByIdAndUpdate|findOneAndReplace|replaceOne|bulkWrite|executeUpdate|batchUpdate|create|persist|store\w*|write\w*|setItem|put)|\b(?:ls|storage|localStorage|sessionStorage|cookie|cookies|cache|store|redis)\s*\.\s*set|\b(?:file_put_contents|fwrite|writeFile|writeFileSync))\s*\(|\bdocument\s*\.\s*cookie\s*=`)
 var numberedStorageLine = regexp.MustCompile(`^\s*(?:Line\s+)?(\d+)\s*[|:]\s?(.*)$`)
 
 // This is a necessary operation check, not a positive plaintext verdict. The

@@ -277,6 +277,34 @@ func ReplaySourceFiles(root, config string) ([]string, error) {
 	return collectFiles(root, "", config)
 }
 
+// VerifyReplaySource compares the selected bytes and relative paths with the
+// single repository recorded by an uploaded-source task.
+func VerifyReplaySource(dir, root string, files []string) error {
+	var tasks []models.ScanTask
+	if err := loadExportRows(filepath.Join(dir, "task_summary.json"), &tasks); err != nil {
+		return err
+	}
+	var snapshot struct {
+		Source struct {
+			Repositories []struct {
+				Fingerprint string `json:"tree_fingerprint"`
+			} `json:"repositories"`
+		} `json:"source"`
+	}
+	if len(tasks) != 1 || json.Unmarshal([]byte(tasks[0].SnapshotJSON), &snapshot) != nil ||
+		len(snapshot.Source.Repositories) != 1 || snapshot.Source.Repositories[0].Fingerprint == "" {
+		return fmt.Errorf("replay requires one recorded repository tree fingerprint for source verification")
+	}
+	actual, err := sourceTreeFingerprint(root, files)
+	if err != nil {
+		return err
+	}
+	if expected := snapshot.Source.Repositories[0].Fingerprint; expected != actual {
+		return fmt.Errorf("replay source mismatch: selected %d files, fingerprint %s, expected %s", len(files), actual, expected)
+	}
+	return nil
+}
+
 // ReplayLookups answers each recorded lookup with the current resolver over
 // root and checks the lookup invariants. Recorded lookups come from a scan
 // export (cmd/scancheck replay) or from the regression corpus under

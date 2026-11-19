@@ -17,7 +17,7 @@ type completionTokensContextKey struct{}
 const CompletionRecoveryPolicy = "sec-completion-recovery-v13-reuse-unit-json-recovery"
 
 const (
-	completionRecoveryStateLimit = 512
+	completionRecoveryStateLimit = 4096
 	completionRecoveryStateTTL   = 12 * time.Hour
 )
 
@@ -69,16 +69,35 @@ func completionRecoveryAdapterIdentity(ctx context.Context, adapter LLMAdapter) 
 	return identity
 }
 
+func canonicalCompletionUnitID(unitID string) string {
+	unitID = strings.TrimSpace(unitID)
+	idx := strings.LastIndex(unitID, "-evidence-")
+	if idx <= 0 {
+		return unitID
+	}
+	suffix := unitID[idx+len("-evidence-"):]
+	if len(suffix) == 0 {
+		return unitID
+	}
+	for i := 0; i < len(suffix); i++ {
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return unitID
+		}
+	}
+	return unitID[:idx]
+}
+
 func completionRecoveryScope(ctx context.Context, adapter LLMAdapter, budget PromptBudget) string {
 	metadata := llmRequestMetadata(ctx)
-	if adapter == nil || adapter.Name() != SECLLMProvider || llmTaskID(ctx) == "unscoped" || metadata.Stage == "" || metadata.UnitID == "" {
+	unitID := canonicalCompletionUnitID(metadata.UnitID)
+	if adapter == nil || adapter.Name() != SECLLMProvider || llmTaskID(ctx) == "unscoped" || metadata.Stage == "" || unitID == "" {
 		return ""
 	}
 	identity := completionRecoveryAdapterIdentity(ctx, adapter)
 	if identity == "" {
 		return ""
 	}
-	scopeRaw, _ := json.Marshal([]interface{}{llmTaskID(ctx), metadata.Stage, metadata.UnitID, identity, budget.ContextWindow, budget.MaxOutput, budget.SafetyMargin})
+	scopeRaw, _ := json.Marshal([]interface{}{llmTaskID(ctx), metadata.Stage, unitID, identity, budget.ContextWindow, budget.MaxOutput, budget.SafetyMargin})
 	return fmt.Sprintf("%x", sha256.Sum256(scopeRaw))
 }
 

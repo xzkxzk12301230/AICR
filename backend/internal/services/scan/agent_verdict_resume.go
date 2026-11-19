@@ -43,6 +43,7 @@ func agentVerdictCheckpointScope(task *models.ScanTask, sourceScopes ...string) 
 	_ = json.Unmarshal([]byte(task.SnapshotJSON), &payload)
 	parts := []string{
 		agentVerdictCheckpointVersion,
+		automatedVerdictContractVersion,
 		fingerprint,
 		strings.TrimSpace(task.Config),
 		strings.TrimSpace(payload.PromptVersion),

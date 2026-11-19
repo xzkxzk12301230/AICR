@@ -130,7 +130,7 @@ func recordScanSnapshot(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			"evidence_recovery_high_risk_max_rounds":                      10,
 			"evidence_recovery_integrity_repairs_per_candidate_per_stage": 1,
 			"evidence_lookup_max_requests_per_batch":                      24,
-			"evidence_lookup_policy":                                      "bounded-navigation-exact-source-20261118",
+			"evidence_lookup_policy":                                      "bounded-navigation-real-source-20261119",
 			"recovery_experiments":                                        ai.RecoveryExperimentSettings(),
 			"business_chain_usage_policy":                                 ai.BusinessChainUsagePolicy,
 			"dependency_navigation_policy":                                ai.DependencyNavigationPolicy,

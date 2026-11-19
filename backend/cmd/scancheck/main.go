@@ -98,6 +98,7 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	exportDir := flags.String("export", "", "task directory of a scan export bundle")
 	sourceDir := flags.String("source", "", "the uploaded source root the scan read (request paths are relative to it)")
+	verifySource := flags.Bool("verify-source", false, "require the selected source to match the exported repository fingerprint")
 	config := flags.String("config", "", "scan selection config JSON (default: the task's own config)")
 	perKind := flags.Int("examples", 10, "examples printed per violation kind")
 	asJSON := flags.Bool("json", false, "print violations as JSON")
@@ -120,6 +121,12 @@ func runReplay(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
+	}
+	if *verifySource {
+		if err := scan.VerifyReplaySource(*exportDir, *sourceDir, files); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 2
+		}
 	}
 	replay := scan.ReplayLookupSummary(context.Background(), *sourceDir, files, lookups, selection)
 	if *asJSON {

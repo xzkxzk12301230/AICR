@@ -151,6 +151,9 @@ func (x *repositorySemanticIndex) bindMyBatis(s *semanticSource) {
 				for _, a := range t.Attr {
 					if a.Name.Local == "namespace" {
 						namespace = a.Value
+						s.namespace = namespace
+						s.mapperHeaderStart = 1 + strings.Count(s.code[:start], "\n")
+						s.mapperHeaderEnd, _ = decoder.InputPos()
 					}
 				}
 			}
@@ -378,6 +381,7 @@ func (x *repositorySemanticIndex) bindLaravelCall(call *semanticCall) {
 		if kind == "job_dispatch" {
 			targets = append(targets, x.methodIDs(typ, "__construct")...)
 			targets = append(targets, x.methodIDs(typ, "handle")...)
+			targets = append(targets, x.methodIDs(typ, "execute")...)
 		}
 		x.bindings = append(x.bindings, semanticFrameworkBinding{kind: kind, path: m.class.source.path, line: call.line, endLine: call.endLine, code: semanticCallSource(call), symbol: typ + "#" + call.name, targets: targets, applicability: applicability})
 	}

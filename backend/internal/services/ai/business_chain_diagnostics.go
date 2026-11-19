@@ -77,6 +77,7 @@ var businessChainDetailLabels = map[string]string{
 	"chain_navigation_window":           "业务链导航窗口已满",
 	"unsupported_request":               "不支持的检索请求类型",
 	"inventory_not_found":               "源码清单查询未命中",
+	"selected_extension_absent":         "当前扫描范围内没有所请求扩展名的文件",
 	"inventory_partial":                 "源码清单查询尚未完整",
 	"invalid_discovery_symbol":          "源码清单查询符号无效",
 	"invalid_request_symbols":           "检索符号无效",

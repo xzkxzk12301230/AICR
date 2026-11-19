@@ -147,11 +147,6 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		}
 		if symbolReferenceRequested(q) {
 			q = r.anchorMapperCaller(f, q)
-			if ref, fb, ok := r.frameworkExternalContract(q); ok {
-				referenceContext = append(referenceContext, indexedLookupReference{ref, i})
-				result.Feedback = appendUniqueString(result.Feedback, fb)
-				continue
-			}
 			if refs, feedback, issue, handled := r.semanticCallerEvidenceWithFinding(ctx, f, q); handled {
 				if issue != "" {
 					addMissing(issue + ":" + q.Symbol + ":" + q.FilePath)
@@ -368,7 +363,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		// Supply its actual header before those larger excerpts use the window.
 		if ref, ok := r.namedFileDeclaration(request); ok {
 			add(ref)
-			if ref.Kind == "requested_function" {
+			if ref.Kind == "requested_function" || ref.Kind == "requested_mapper_namespace" {
 				continue
 			}
 		}
@@ -456,11 +451,6 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			continue
 		}
 		found := false
-		if ref, fb, ok := r.frameworkExternalContract(request); ok {
-			add(ref)
-			result.Feedback = appendUniqueString(result.Feedback, fb)
-			continue
-		}
 		if refs, missing, handled := r.thinkPHPORMEvidence(ctx, f, request); handled {
 			for _, ref := range refs {
 				add(ref)
@@ -626,7 +616,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 					path = resolvedPath
 				}
 			}
-			if isLockFile(path) {
+			if isLockFile(path) && request.Line == 0 && request.EndLine == 0 {
 				if treeJSON, _, ok := r.lockFileDependencyTree(path, request.Symbol); ok {
 					add(ai.RepositorySourceReference{
 						Kind:          "dependency_lock_facts",
@@ -784,7 +774,11 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 						start, end = 0, len(lines)
 					}
 				}
-				add(ai.RepositorySourceReference{Kind: "requested_source", FilePath: path, Line: start + 1, EndLine: end, FocusLine: focus, Code: strings.Join(lines[start:end], "\n"), Truncated: start > 0 || end < len(lines), Applicability: "source excerpt, not a claim about omitted branches"})
+				kind := "requested_source"
+				if isLockFile(path) && (request.Line > 0 || request.EndLine > 0) {
+					kind = "requested_source_interval"
+				}
+				add(ai.RepositorySourceReference{Kind: kind, FilePath: path, Line: start + 1, EndLine: end, FocusLine: focus, Code: strings.Join(lines[start:end], "\n"), Truncated: start > 0 || end < len(lines), Applicability: "source excerpt, not a claim about omitted branches"})
 				found = true
 			}
 		}
@@ -817,7 +811,9 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 				found = true
 			}
 			for _, b := range r.index.bindings {
-				matches := b.symbol == request.Symbol || strings.HasSuffix(b.symbol, "#"+request.Symbol)
+				ability := strings.TrimPrefix(request.Symbol, "can:")
+				matches := b.symbol == request.Symbol || strings.HasSuffix(b.symbol, "#"+request.Symbol) ||
+					(b.kind == "gate_registration" && b.symbol == ability)
 				if strings.HasPrefix(b.kind, "mybatis_") {
 					matches = matches || mapperEvidenceSymbolMatches(request.Symbol, b.symbol)
 				}
@@ -830,9 +826,12 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 				}
 				mapperBinding := (request.Kind == "mapper_query" || request.Kind == "persistence_mapping") && strings.HasPrefix(b.kind, "mybatis_")
 				routeBinding := request.Kind == "thinkphp_route" && strings.HasPrefix(b.kind, "thinkphp_")
+				gateBinding := request.Kind == "policy" && b.kind == "gate_registration"
 				// Statement IDs such as selectByPrimaryKey repeat in every mapper.
 				// Cross-file XML lookup requires an exact namespace->Java binding.
-				if (path == "" || b.path == path || (mapperBinding || routeBinding) && boundToRequestedFile) && matches {
+				// Gate abilities are registered globally in providers while requested
+				// from the controller/route that references them.
+				if (path == "" || b.path == path || gateBinding || (mapperBinding || routeBinding) && boundToRequestedFile) && matches {
 					add(ai.RepositorySourceReference{Kind: b.kind, Symbol: b.symbol, FilePath: b.path, Line: b.line, EndLine: b.endLine, Code: b.code, Applicability: b.applicability})
 					found = true
 				}
@@ -1126,7 +1125,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 
 func explicitIntervalKind(kind string) bool {
 	switch kind {
-	case "source", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "quota_usage_point", "thinkphp_route", "laravel_route":
+	case "source", "business_rule", "service_callee", "mapper_query", "policy", "global_auth_config", "model_scope", "database_constraint", "tenant_plugin", "transaction_locking", "binding_allowlist", "persistence_mapping", "payment_callback_validation", "quota_usage_point", "thinkphp_route", "laravel_route":
 		return true
 	}
 	return false

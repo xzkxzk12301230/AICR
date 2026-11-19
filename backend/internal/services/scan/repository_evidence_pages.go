@@ -34,7 +34,7 @@ func (r *repositoryEvidenceResolver) evidencePagesLimited(ref ai.RepositorySourc
 	if start >= end {
 		return []ai.RepositorySourceReference{ref}, false
 	}
-	if isLockFile(ref.FilePath) {
+	if isLockFile(ref.FilePath) && ref.Kind != "requested_source_interval" {
 		if treeJSON, _, ok := r.lockFileDependencyTree(ref.FilePath, ref.Symbol); ok {
 			page := ai.RepositorySourceReference{
 				Kind:          "dependency_lock_facts",

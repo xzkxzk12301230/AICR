@@ -232,6 +232,42 @@ func (r *repositoryEvidenceResolver) semanticCallerEvidenceWithFinding(ctx conte
 				}
 			}
 		}
+		// Include Laravel job_dispatch callers (e.g. Service::dispatch / dispatchSync)
+		// bound to this job/service's __construct, handle, or execute method.
+		for _, b := range r.index.bindings {
+			if b.kind != "job_dispatch" || len(b.targets) < 2 {
+				continue
+			}
+			matchesTarget := false
+			for _, tid := range b.targets[1:] {
+				if targetIDSet[tid] {
+					matchesTarget = true
+					break
+				}
+			}
+			if !matchesTarget {
+				continue
+			}
+			caller := r.index.methods[b.targets[0]]
+			if caller == nil {
+				continue
+			}
+			ref := ai.RepositorySourceReference{
+				Kind: "symbol_reference_source", Symbol: caller.id, FilePath: caller.class.source.path,
+				Line: caller.line, EndLine: caller.endLine, FocusLine: b.line, Code: semanticMethodSource(caller),
+				Applicability: "indexed Laravel job/service dispatch site for " + target.id + "; inspect dispatch payload, queue/sync semantics and authorization independently",
+			}
+			if !seenAll[caller.id] {
+				seenAll[caller.id] = true
+				allRefs = append(allRefs, ref)
+			}
+			if path == "" || path == target.class.source.path || callerPathMatches(caller.class.source.path, path) {
+				if !seenScoped[caller.id] {
+					seenScoped[caller.id] = true
+					scopedRefs = append(scopedRefs, ref)
+				}
+			}
+		}
 
 		pathDowngraded := false
 		var refs []ai.RepositorySourceReference
@@ -433,6 +469,7 @@ func (r *repositoryEvidenceResolver) rankCallerEntryEvidence(ctx context.Context
 func (r *repositoryEvidenceResolver) unboundCallerNavigation(ctx context.Context, target *semanticMethod) ([]ai.RepositorySourceReference, string) {
 	var refs []ai.RepositorySourceReference
 	sites := 0
+	isJavaStatic := target.class != nil && target.class.source != nil && target.class.source.language == "java" && semanticMethodIsStatic(target)
 	for _, method := range r.index.sortedMethods() {
 		if ctx.Err() != nil {
 			return refs, "lookup_cancelled"
@@ -440,6 +477,9 @@ func (r *repositoryEvidenceResolver) unboundCallerNavigation(ctx context.Context
 		focus := 0
 		for _, call := range method.calls {
 			if call.name != target.name || len(call.targets) != 0 {
+				continue
+			}
+			if !unboundCallCompatibleWithTarget(call, target, isJavaStatic) {
 				continue
 			}
 			sites++
@@ -462,6 +502,54 @@ func (r *repositoryEvidenceResolver) unboundCallerNavigation(ctx context.Context
 		return refs, "reference_dispatch_ambiguous"
 	}
 	return nil, ""
+}
+
+func semanticMethodIsStatic(m *semanticMethod) bool {
+	if m == nil || m.class == nil || m.class.source == nil {
+		return false
+	}
+	tokens := m.class.source.tokens
+	end := m.body
+	if end < 0 || end > len(tokens) {
+		end = min(len(tokens), m.start+16)
+	}
+	for i := max(0, m.start); i < end; i++ {
+		if tokens[i].text == "(" {
+			break
+		}
+		if tokens[i].text == "static" {
+			return true
+		}
+	}
+	return false
+}
+
+func unboundCallCompatibleWithTarget(call *semanticCall, target *semanticMethod, isJavaStatic bool) bool {
+	if call == nil || target == nil {
+		return false
+	}
+	// Reject calls whose argument count cannot match the target signature.
+	if len(call.args) < target.minArgs || (!target.variadic && len(call.args) > len(target.params)) {
+		return false
+	}
+	// Reject calls whose resolved receiver type plainly belongs to a different type.
+	if call.receiverType != "" && target.class != nil {
+		rt := strings.TrimPrefix(strings.Split(call.receiverType, "<")[0], "\\")
+		simpleRT := rt[strings.LastIndexAny(rt, ".\\")+1:]
+		if simpleRT != "" && simpleRT != target.class.name && rt != target.class.qualified && !strings.HasSuffix(target.class.qualified, "."+simpleRT) {
+			return false
+		}
+	}
+	// For Java static methods (e.g. QueryUtils.filter), an unbound call on an
+	// unrelated receiver (such as stream().filter(...) or a lowercase variable
+	// other than the declaring class) is not a static invocation of that class.
+	if isJavaStatic && target.class != nil && call.receiver != "" {
+		recv := strings.TrimSpace(call.receiver)
+		if recv != target.class.name && recv != target.class.qualified && !strings.HasSuffix(target.class.qualified, "."+recv) && recv != "this" {
+			return false
+		}
+	}
+	return true
 }
 
 // Preserve explicit class/member identity when the member is missing. Token
@@ -518,15 +606,52 @@ func callerMethodIdentityMatches(symbol string, m *semanticMethod) bool {
 	if symbol == m.id || symbol == m.class.qualified+"."+m.name || symbol == m.class.qualified+"#"+m.name || symbol == m.class.qualified+"::"+m.name || symbol == m.class.name+"."+m.name || symbol == m.class.name+"#"+m.name || symbol == m.class.name+"::"+m.name {
 		return true
 	}
-	cls, meth, _ := parseCallerTargetSymbol(symbol)
+	cls, meth, sig := parseCallerTargetSymbol(symbol)
 	if cls != "" && meth != "" {
 		normQualified := strings.ReplaceAll(m.class.qualified, "/", "\\")
 		normCls := strings.ReplaceAll(cls, "/", "\\")
 		if (m.name == meth || (m.class.source.language == "php" && strings.EqualFold(m.name, meth))) &&
 			(m.class.name == cls || m.class.qualified == cls || normQualified == normCls ||
 				strings.HasSuffix(m.class.qualified, "."+cls) || strings.HasSuffix(normQualified, "\\"+normCls)) {
+			if sig != "" && !semanticMethodMatchesSig(m, sig) {
+				return false
+			}
 			return true
 		}
 	}
 	return false
+}
+
+func semanticMethodMatchesSig(m *semanticMethod, sig string) bool {
+	trimmed := strings.TrimSpace(sig)
+	if trimmed == "" {
+		return len(m.params) == 0
+	}
+	parts := strings.Split(trimmed, ",")
+	if len(parts) != len(m.params) {
+		return false
+	}
+	simplifyType := func(t string) string {
+		t = strings.TrimSpace(t)
+		t = strings.TrimPrefix(t, "final ")
+		t = strings.TrimSpace(t)
+		if lt := strings.Index(t, "<"); lt > 0 {
+			t = t[:lt]
+		}
+		t = strings.TrimSuffix(t, "...")
+		t = strings.TrimPrefix(t, "?")
+		t = strings.TrimPrefix(t, "\\")
+		if idx := strings.LastIndexAny(t, ".\\"); idx >= 0 {
+			t = t[idx+1:]
+		}
+		return strings.ToLower(strings.TrimSpace(t))
+	}
+	for i, part := range parts {
+		want := simplifyType(part)
+		got := simplifyType(m.params[i].Type)
+		if want == "" || got == "" || want != got {
+			return false
+		}
+	}
+	return true
 }

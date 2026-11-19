@@ -18,11 +18,12 @@ type semanticToken struct {
 }
 
 type semanticSource struct {
-	path, language, code, namespace string
-	tokens                          []semanticToken
-	imports                         map[string]string
-	classes                         []*semanticClass
-	parseGaps                       []string
+	path, language, code, namespace    string
+	tokens                             []semanticToken
+	imports                            map[string]string
+	classes                            []*semanticClass
+	mapperHeaderStart, mapperHeaderEnd int
+	parseGaps                          []string
 }
 
 type semanticClass struct {

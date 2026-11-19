@@ -595,8 +595,17 @@ func confirmationNodeQuote(f FindingInput, n FindingChainNode) (window, executab
 			start = end
 		}
 		mask := strings.Split(string(masked), "\n")
+		allowHashComment := !strings.HasSuffix(strings.ToLower(ref.FilePath), ".xml") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".java") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".js") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".jsx") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".ts") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".tsx") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".vue") &&
+			!strings.HasSuffix(strings.ToLower(ref.FilePath), ".jsp")
 		for j, line := range mask {
-			if strings.HasPrefix(strings.TrimSpace(line), "#") && !strings.HasPrefix(strings.TrimSpace(line), "#[") {
+			trimmedLine := strings.TrimSpace(line)
+			if allowHashComment && strings.HasPrefix(trimmedLine, "#") && !strings.HasPrefix(trimmedLine, "#[") && !strings.HasPrefix(trimmedLine, "#{") {
 				mask[j] = strings.Repeat(" ", len(line))
 			}
 		}

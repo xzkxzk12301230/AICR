@@ -596,7 +596,8 @@ func (a *ConfirmerAgent) executeParallel(ctx context.Context, input AgentInput) 
 					activeProgress--
 					status := "completed"
 					message := "confirmer finding review completed"
-					if results[index].err != nil || results[index].output == nil || len(results[index].output.Findings) == 0 {
+					partial, _ := agentOutputPartial(results[index].output)
+					if results[index].err != nil || results[index].output == nil || len(results[index].output.Findings) == 0 || partial {
 						status = "failed"
 						message = "confirmer finding review failed"
 						failedProgress++

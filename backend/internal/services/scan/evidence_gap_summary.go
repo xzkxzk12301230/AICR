@@ -16,6 +16,13 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 		case "input_budget_exhausted", "no_new_evidence_after_compaction":
 			return "证据输入窗口不足"
 		case "no_new_evidence":
+			for _, step := range trace.Steps {
+				for _, gap := range step.Missing {
+					if strings.HasPrefix(gap, "selected_extension_absent:") {
+						return "指定模块的扫描文件中缺少所请求类型的源码，仍需补证"
+					}
+				}
+			}
 			return "请求的本地证据尚未检索完整"
 		case "integrity_repair_incomplete":
 			return "注释反证的源码复核尚未完成"
@@ -79,6 +86,9 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 	// Request failures (gateway outage, network) are execution failures, not an
 	// unfinished model verification; name the stage that must be rerun.
 	if strings.Contains(f.MissingEvidence, "confirmer_request_failed") {
+		if strings.Contains(f.MissingEvidence, "analyzer_request_failed") {
+			return "分析与确认模型请求均失败，需重跑这两个阶段"
+		}
 		return "确认模型请求失败（网关或网络），需重跑确认阶段"
 	}
 	if strings.Contains(f.MissingEvidence, "analyzer_request_failed") {

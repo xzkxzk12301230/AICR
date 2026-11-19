@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const automatedVerdictContractVersion = "aicr-exact-verdict-v28-project-rules-and-sql-binding"
+const automatedVerdictContractVersion = "aicr-exact-verdict-v29-real-source-targets"
 
 type exactVerdictCacheStats struct {
 	Eligible  int

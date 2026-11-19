@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -160,8 +161,17 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 			continue
 		}
 		short := name[strings.LastIndexAny(name, ".#\\:")+1:]
-		if len(short) < 3 || !symbolOccurrence(short).MatchString(source.code) {
+		occurrence := symbolOccurrence(short)
+		if len(short) < 3 || !occurrence.MatchString(source.code) {
 			continue // a label the file does not contain is the model's guess
+		}
+		// A PHPDoc sentence can mention a method absent from the selected
+		// implementation. Only accept the host's exact unresolved lookup
+		// when the token stream also has no matching code or string literal.
+		if src := r.index.sources[path]; src != nil && src.language == "php" && len(src.tokens) > 0 &&
+			q.Kind == "source" && slices.Contains(result.Missing, unresolvedLookupCode(q.Kind, q.Symbol, path)) &&
+			!slices.ContainsFunc(src.tokens, func(tok semanticToken) bool { return occurrence.MatchString(tok.text) }) {
+			continue
 		}
 		// The declaration pattern knows JavaScript-style declarations; for a
 		// member it finds the class line (RSA#RSA() matched "class RSA").
@@ -180,9 +190,10 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 			fileRefs++
 			// PHP property tokens include '$', which is deliberately not an
 			// identifier boundary for other languages. Accept the exact member
-			// declaration when the request used the conventional bare name.
+			// declaration for both bare names and qualified Class#prop requests.
 			memberToken := ref.Kind == "requested_member" && strings.HasSuffix(path, ".php") &&
-				name == short && strings.HasSuffix(ref.Symbol, "#$"+short) && symbolOccurrence("$"+short).MatchString(ref.Code)
+				(name == short || strings.HasSuffix(name, "#"+short) || strings.HasSuffix(name, "::"+short)) &&
+				strings.HasSuffix(ref.Symbol, "#$"+short) && symbolOccurrence("$"+short).MatchString(ref.Code)
 			if memberToken || symbolOccurrence(short).MatchString(ref.Code) {
 				fileRefs = -1
 				break

@@ -30,7 +30,7 @@ func TestBlindContractFailureIsAutomaticWorkNotConfirmedOrRejected(t *testing.T)
 }
 
 func TestRecoveryContractInvalidatesOldVerdictPolicy(t *testing.T) {
-	const currentPolicy = "aicr-exact-verdict-v28-project-rules-and-sql-binding"
+	const currentPolicy = "aicr-exact-verdict-v29-real-source-targets"
 	if automatedVerdictContractVersion != currentPolicy {
 		t.Fatal("legacy cached verdicts can bypass updated recovery, blind and framework guard review")
 	}

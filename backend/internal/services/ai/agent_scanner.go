@@ -404,11 +404,11 @@ function_code 返回包含问题的完整函数或方法。
 				resp, err, truncated = chatWithTransientRetryObserved(requestCtx, a.llm, compacted)
 				messages = compacted
 			}
-			if err != nil && isProviderRequestTimeout(err) && len(batch) > 1 {
-				// A provider-side HTTP timeout is commonly caused by one oversized
-				// generation even when the prompt fits the advertised context. Retry
-				// the same source range as smaller deterministic batches instead of
-				// losing all five files from coverage.
+			if err != nil && (isProviderRequestTimeout(err) || isPeerResetError(err)) && len(batch) > 1 {
+				// A provider-side HTTP timeout or deterministic content-triggered
+				// peer reset (e.g. WAF/IPS RST on one file's command snippet) must
+				// not fail the whole batch. Retry as smaller deterministic batches
+				// so sibling files keep coverage and only the offending file isolates.
 				forcedBatchSize = max(1, len(batch)/2)
 				continue
 			}

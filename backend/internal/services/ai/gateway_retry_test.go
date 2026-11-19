@@ -6,9 +6,28 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestRepeatedHTTPResetsUseOutageBackoffWithinOriginalAttemptLimit(t *testing.T) {
+	err := fmt.Errorf("LLM request failed: %w", &url.Error{Op: "Post", URL: "http://fixture.invalid", Err: syscall.ECONNRESET})
+	if !isTransientLLMError(err) || httpPeerReset(errors.New("unrelated reset text")) || httpPeerReset(syscall.ECONNRESET) {
+		t.Fatal("HTTP and non-HTTP errors were not distinguished")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		base := &budgetTestLLM{err: err}
+		_, got := ChatWithTransientRetry(ctx, base, nil)
+		if !errors.Is(got, context.DeadlineExceeded) || base.calls != 2 {
+			t.Fatalf("second reset exhausted quick retries or ignored cancellation: calls=%d err=%v", base.calls, got)
+		}
+	})
+}
 
 func TestGateway403And500OverrideAuthorizationBody(t *testing.T) {
 	for _, text := range []string{"LLM error 403: forbidden", "LLM error 500: authorization failed", "Claude error 403: denied", "HTTP 500: unavailable", "MiniMax API 错误 403: forbidden"} {

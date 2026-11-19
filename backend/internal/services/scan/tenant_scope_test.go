@@ -34,7 +34,7 @@ func TestTenantScopeFactListsScopingIdentifiers(t *testing.T) {
 func TestBusinessChainPacketCarriesTheTenantScopeFact(t *testing.T) {
 	x, job, _ := fixtureBusinessChain(t, loadCrossFileBusinessCases(t)[0])
 	packet := x.prepare(context.Background(), job, 16000)
-	if len(packet.RepositoryFacts) != 1 || !strings.HasPrefix(packet.RepositoryFacts[0], "主机检索：") {
+	if len(packet.RepositoryFacts) == 0 || !strings.HasPrefix(packet.RepositoryFacts[0], "主机检索：") {
 		t.Fatalf("the chain packet lacks the tenant scope fact: %v", packet.RepositoryFacts)
 	}
 }

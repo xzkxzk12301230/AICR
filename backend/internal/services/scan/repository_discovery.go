@@ -32,6 +32,31 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 	targets := make([]ai.EvidenceRequest, 0)
 	var gaps []string
 	symbol := strings.TrimSpace(q.Symbol)
+	// A filename extension is an inventory filter. A directory named ".java"
+	// or a servlet name in a template is not an implementation file.
+	if q.Kind == "search_files" && discoveryFileExtension.MatchString(symbol) {
+		extension := strings.TrimPrefix(symbol, "*")
+		for _, p := range paths {
+			if ctx.Err() != nil {
+				return nil, []string{"lookup_cancelled"}
+			}
+			if strings.EqualFold(path.Ext(p), extension) {
+				if len(targets) == 24 {
+					return targets, []string{"inventory_partial"}
+				}
+				targets = append(targets, ai.EvidenceRequest{Kind: "source", FilePath: p, Line: 1, EndLine: 60})
+			}
+		}
+		if len(targets) == 0 {
+			gaps = []string{"inventory_not_found"}
+			if scope != "" && len(paths) == 0 && r.sourceTreeAbsent(scope) {
+				gaps = append(gaps, "source_not_in_scan:"+scope)
+			} else if scope != "" && len(paths) > 0 && paths[0] != scope {
+				gaps = append(gaps, "selected_extension_absent:"+path.Join(scope, "*"+extension))
+			}
+		}
+		return targets, gaps
+	}
 	// Named framework registrations (e.g. Laravel's vault-viewer Gate) are
 	// declarations too. Only exact indexed registrations may satisfy them;
 	// matching an authorization invocation or a comment is not sufficient.
@@ -206,6 +231,7 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 }
 
 var discoveryRegistrationName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.:-]*$`)
+var discoveryFileExtension = regexp.MustCompile(`(?i)^\*?\.(java|kt|php|py|go|js|jsx|ts|tsx|cs|rb|rs|xml|sql|jsp)$`)
 var discoveryDeclarationLabel = regexp.MustCompile(`^(?:class|interface|trait|enum|function)\s+([A-Za-z_][A-Za-z0-9_]*)$`)
 
 // An unsuccessful name filter is not an empty directory. Return nearby real

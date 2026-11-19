@@ -77,44 +77,34 @@ public class MaterialController {
 	}
 }
 
-// TestStep2FrameworkExternalContractDirectResolution verifies:
-// External framework dependencies (TenantSqlParser, PluginOperator, BaseService, DavClient, Laravel Facades)
-// deliver structured framework contract facts and never fail into no_new_chain_source.
-func TestStep2FrameworkExternalContractDirectResolution(t *testing.T) {
+// Framework names in an application namespace are ordinary local symbols.
+func TestFrameworkNamesRequireRepositoryEvidence(t *testing.T) {
 	root, files, index := semanticFixture(t, map[string]string{
-		"pom.xml": `<project><dependencies><dependency><groupId>com.baomidou</groupId><artifactId>mybatis-plus</artifactId><version>3.5.3</version></dependency></dependencies></project>`,
+		"app/Sync.php":        "<?php\nnamespace App\\DavClient;\nclass Sync { public function execute() {} }",
+		"app/BaseService.php": "<?php\nnamespace App\\Services;\nclass BaseService {}",
+		"pom.xml":             "<project/>",
 	})
 	r := newRepositoryEvidenceResolver(root, files, index)
-
-	testCases := []struct {
-		kind     string
-		symbol   string
-		path     string
-		wantFact string
-	}{
-		{"source", "TenantSqlParser", "", "TenantSqlParser"},
-		{"callers", "com.baomidou.mybatisplus.extension.plugins.tenant.TenantSqlParser#processInsert", "", "TenantSqlParser"},
-		{"service_callee", "PluginOperator", "", "PluginOperator"},
-		{"source", "App\\Services\\BaseService", "", "BaseService"},
-		{"source", "DavClient", "", "WebDAV"},
-		{"service_callee", "DB::transaction", "", "Facade"},
+	requests := []ai.EvidenceRequest{
+		{Kind: "callers", FilePath: "app/Sync.php", Symbol: `App\DavClient\Sync#execute`},
+		{Kind: "source", FilePath: "app/BaseService.php", Symbol: `App\Services\BaseService`},
+		{Kind: "source", Symbol: "TenantSqlParser"},
 	}
-
-	for _, tc := range testCases {
-		out := r.resolve(context.Background(), ai.FindingInput{}, []ai.EvidenceRequest{{
-			Kind:     tc.kind,
-			Symbol:   tc.symbol,
-			FilePath: tc.path,
-		}})
-		if len(out.References) == 0 {
-			t.Fatalf("framework contract for %s was not delivered: %+v", tc.symbol, out)
+	for _, q := range requests {
+		out := r.resolve(context.Background(), ai.FindingInput{}, []ai.EvidenceRequest{q})
+		for _, ref := range out.References {
+			if _, ok := r.allowed[ref.FilePath]; !ok {
+				t.Fatalf("non-repository evidence: %+v", ref)
+			}
 		}
-		ref := out.References[0]
-		if ref.Kind != "framework_external_contract" {
-			t.Fatalf("expected framework_external_contract but got %s: %+v", ref.Kind, ref)
+		if q.Kind == "callers" && !navigationLookupAnswered(q, out, r.allowed) {
+			t.Fatalf("unanswered callers: %+v", out)
 		}
-		if !strings.Contains(ref.Code, tc.wantFact) {
-			t.Fatalf("expected fact code to contain %q, got: %s", tc.wantFact, ref.Code)
+		if q.FilePath == "app/BaseService.php" && !referencesCoverLine(out.References, q.FilePath, 3) {
+			t.Fatalf("missing real class: %+v", out)
+		}
+		if q.Symbol == "TenantSqlParser" && len(out.Missing) == 0 {
+			t.Fatalf("missing implementation treated as supplied: %+v", out)
 		}
 	}
 }

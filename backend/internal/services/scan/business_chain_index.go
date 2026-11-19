@@ -83,6 +83,9 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 		if method := semantic.methodAt(fn.filePath, fn.startLine); method != nil && method.body < 0 {
 			summary.EntryKind = "declaration_contract"
 		}
+		if !fn.endpoint && isGeneratedQueryExampleClass(fn.filePath, semantic) {
+			summary.EntryKind = "declaration_contract"
+		}
 		x.summaries[id] = summary
 		x.functions[id] = fn
 		x.ordered = append(x.ordered, id)
@@ -368,6 +371,30 @@ func businessChainEntryKind(file string, httpEntry bool) string {
 	}
 }
 
+// isGeneratedQueryExampleClass identifies MyBatis Generator *Example.java query
+// builder boilerplate (containing GeneratedCriteria/oredCriteria without HTTP
+// endpoints or direct I/O execution) so methods like or()/createCriteria() stay
+// retrievable as context rather than scheduled as standalone business chains.
+func isGeneratedQueryExampleClass(file string, semantic *repositorySemanticIndex) bool {
+	if !strings.HasSuffix(file, "Example.java") || semantic == nil {
+		return false
+	}
+	src := semantic.sources[normalizeRelativePath(file)]
+	if src == nil || src.language != "java" {
+		return false
+	}
+	code := src.code
+	if !strings.Contains(code, "oredCriteria") || (!strings.Contains(code, "class GeneratedCriteria") && !strings.Contains(code, "extends GeneratedCriteria")) {
+		return false
+	}
+	for _, marker := range []string{"@RequestMapping", "@GetMapping", "@PostMapping", "@PutMapping", "@DeleteMapping", "@PatchMapping", "executeQuery(", "executeUpdate(", "Runtime.getRuntime(", "ProcessBuilder"} {
+		if strings.Contains(code, marker) {
+			return false
+		}
+	}
+	return true
+}
+
 // Repeated overload/heuristic target sets are immutable navigation data. Share
 // their backing arrays without changing a single target or its ordering.
 func internBusinessChainTargets(cache map[string][]string, targets []string) []string {
@@ -457,6 +484,7 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 		if fact := x.resolver.tenantScopeFact(ctx); fact != "" {
 			packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
 		}
+		packet.RepositoryFacts = append(packet.RepositoryFacts, x.resolver.repositoryArchitectureFacts(ctx)...)
 	}
 	if job.SourceFingerprint != x.fingerprint {
 		packet.Gaps = append(packet.Gaps, "summary_snapshot_mismatch")

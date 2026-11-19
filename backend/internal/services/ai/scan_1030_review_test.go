@@ -37,6 +37,9 @@ func TestScan1030ExternalRoutingRetainsIncompleteCoverage(t *testing.T) {
 		if !localGap && (result.NextAction != "supply_external_evidence" || result.ExternalUnknownChecks != 1 || result.Failure.Retryable) {
 			t.Fatal("external routing lost", result)
 		}
+		if !localGap && (result.PlanRepairs != 0 || adapter.calls != 1) {
+			t.Fatal("validated external gap triggered another local planning call", result, adapter.calls)
+		}
 		if localGap && result.NextAction == "supply_external_evidence" {
 			t.Fatal("pending local source hidden by external routing", result)
 		}

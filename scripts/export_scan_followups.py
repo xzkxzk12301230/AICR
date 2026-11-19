@@ -19,6 +19,8 @@ def obj(value):
 
 
 def category(stop):
+    if stop == "chain_external_evidence_required":
+        return "external_evidence", "按未知检查的 missing_fact 补充该版本的部署配置、DDL 或业务规则，并核对其适用范围。"
     if any(x in stop for x in ("budget", "round_limit", "window")):
         return "budget_or_window", "检查实际用量、重复检索及未读分页，缩小必需证据范围后重新扫描；高风险候选同步安全复核。"
     if "source_not_in_scan" in stop:
@@ -65,12 +67,17 @@ def export_task(folder):
         stop = (result.get("failure") or {}).get("code") or (gaps[-1].split(":", 1)[0] if gaps else "unclosed")
         packet = state.get("packet") or {}
         entry_paths = sorted({s.get("file_path") for s in packet.get("navigation_summaries") or [] if s.get("entry") and s.get("file_path")})
+        entry = result.get("entry_identity") or {}
+        unknown_checks = [c for c in result.get("checks") or [] if c.get("status") == "unknown"]
         compact = dict(status=result.get("status"), severity=severity, stop=stop, entry_paths=entry_paths,
+                       entry=entry, next_action=result.get("next_action"),
+                       external_evidence=[dict(dimension=c.get("dimension"), missing_fact=c["missing_fact"])
+                                          for c in unknown_checks if c.get("gap_scope") == "external_or_deployment" and c.get("missing_fact")],
                        calls=result.get("calls", 0), provider_calls=result.get("provider_calls", 0),
                        reserved_tokens=result.get("reserved_tokens", 0), gaps=gaps,
                        pending_requests=result.get("remaining_evidence_requests") or [],
                        last_lookup=last.get("request_statuses") or [],
-                       unknown_dimensions=[c.get("dimension") for c in result.get("checks") or [] if c.get("status") == "unknown"])
+                       unknown_dimensions=[c.get("dimension") for c in unknown_checks])
         latest[job] = stamp, compact
     for job, (_, r) in sorted(latest.items()):
         if r.pop("status") == "completed":
@@ -91,8 +98,10 @@ def export_task(folder):
                 missing = json.loads(missing)
             except ValueError:
                 missing = [missing]
+        failed_stages = [stage for stage in ("analyzer", "confirmer") if stage + "_request_failed" in missing]
+        stop = trace.get("stop_reason") or ("request_failed" if failed_stages else "evidence_review")
         items.append(work_item(task["id"], "candidate", finding["id"], str(finding.get("severity", "unknown")).lower(),
-                               trace.get("stop_reason") or "evidence_review",
+                               stop, failed_stages=failed_stages,
                                title=finding.get("title"), file_path=finding.get("file_path"), line=finding.get("line_number"),
                                recovery_blocked=bool(trace.get("blocked")), missing=missing,
                                pending_requests=trace.get("pending_requests") or [],

@@ -136,7 +136,7 @@ func checkRejectionIntegrity(checker *chainProofChecker, finding models.Finding,
 		counter++
 		file := firstNonEmpty(node.FilePath, finding.FilePath)
 		located, problem := checker.locate(chainProofNode{File: file, Line: node.Line, Statement: node.Evidence})
-		if problem == "" && isCommentOnlySourceLine(located.Statement) {
+		if problem == "" && isCommentOnlySourceLineForFile(file, located.Statement) {
 			commentOnly++
 			result.CommentNodes = append(result.CommentNodes, fmt.Sprintf("%s:%d", normalizeRelativePath(file), located.Line))
 		}
@@ -185,14 +185,31 @@ func calledNames(text string) []string {
 // isCommentOnlySourceLine is true for a line holding nothing but a comment in
 // any supported language.
 func isCommentOnlySourceLine(line string) bool {
+	return isCommentOnlySourceLineForFile("", line)
+}
+
+func fileAllowsHashLineComment(filePath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filePath))
+	if lower == "" {
+		return true
+	}
+	for _, ext := range []string{".xml", ".java", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".jsp", ".html", ".htm", ".css", ".scss", ".go", ".c", ".h", ".cpp", ".hpp", ".cs", ".kt", ".swift", ".rs"} {
+		if strings.HasSuffix(lower, ext) {
+			return false
+		}
+	}
+	return true
+}
+
+func isCommentOnlySourceLineForFile(filePath, line string) bool {
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return false
 	}
 	for _, prefix := range []string{"//", "/*", "*", "#", "<!--", "--", "'''", `"""`, "{{!--", "<%--", ";"} {
 		if strings.HasPrefix(trimmed, prefix) {
-			// "#[" is a Rust/PHP attribute, "#include" a directive, "*ptr = x" a deref.
-			if prefix == "#" && (strings.HasPrefix(trimmed, "#[") || strings.HasPrefix(trimmed, "#include") || strings.HasPrefix(trimmed, "#define") || strings.HasPrefix(trimmed, "#if")) {
+			// "#[" is a Rust/PHP attribute, "#{" is a MyBatis/EL placeholder, "#include" a directive, "*ptr = x" a deref.
+			if prefix == "#" && (!fileAllowsHashLineComment(filePath) || strings.HasPrefix(trimmed, "#{") || strings.HasPrefix(trimmed, "#[") || strings.HasPrefix(trimmed, "#include") || strings.HasPrefix(trimmed, "#define") || strings.HasPrefix(trimmed, "#if")) {
 				return false
 			}
 			if prefix == "*" && !strings.HasPrefix(trimmed, "*/") && !strings.HasPrefix(trimmed, "* ") && trimmed != "*" {
