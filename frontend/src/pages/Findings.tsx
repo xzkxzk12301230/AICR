@@ -174,6 +174,9 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const scanTaskId = searchParams.get('scan_task_id') || ''
+  const component = searchParams.get('component') || ''
+  const componentProject = searchParams.get('project_id') || ''
+  const manifest = searchParams.get('manifest') || ''
   const [loading, setLoading] = useState(true)
   const [findings, setFindings] = useState<any[]>([])
   const [scanOptions, setScanOptions] = useState<any[]>([])
@@ -203,7 +206,7 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
 
   useEffect(() => {
     loadFindings()
-  }, [page, pageSize, severity, status, scanner, category, keyword, scanTaskId, tier])
+  }, [page, pageSize, severity, status, scanner, category, keyword, scanTaskId, tier, component, componentProject, manifest])
 
   useEffect(() => {
     loadReviewQueue()
@@ -234,6 +237,7 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     try {
       const params: any = { page, page_size: pageSize, grouped: true }
       if (scanTaskId) params.scan_task_id = scanTaskId
+      if (component) { params.component = component; params.project_id = componentProject; params.manifest = manifest }
       if (severity) params.severity = severity
       if (status) params.status = status
       if (scanner) params.scanner = scanner
@@ -417,7 +421,7 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
       <PageHeader
         icon={<BugOutlined />}
         title={t('findings.title.main', '漏洞发现')}
-        description={t('findings.page.desc', '集中查看与处置全部漏洞发现')}
+        description={component ? `${component} · ${manifest}` : t('findings.page.desc', '集中查看与处置全部漏洞发现')}
         extra={(
           <Space>
             <Button icon={<DownloadOutlined />} disabled={!scanTaskId} onClick={handleDownloadSARIF}>

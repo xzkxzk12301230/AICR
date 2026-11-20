@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Outlet, useNavigate, useLocation } from 'react-router-dom'
-import { Layout, Menu, Avatar, Dropdown, Badge, Button, Empty, Popover, Spin, Tag, theme as antdTheme } from 'antd'
+import { Layout, Menu, Drawer, Grid, Avatar, Dropdown, Badge, Button, Empty, Popover, Spin, Tag, theme as antdTheme } from 'antd'
 import {
   DashboardOutlined,
+  MenuOutlined,
+  AppstoreOutlined,
   ProjectOutlined,
   ScanOutlined,
   BugOutlined,
@@ -49,6 +51,8 @@ type NotificationItem = {
 export default function DashboardLayout() {
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const compactMenu = Grid.useBreakpoint().md === false
+  const [menuOpen, setMenuOpen] = useState(false)
   const location = useLocation()
   const { user, logout } = useAuthStore()
   const { language, setLanguage } = useLanguageStore()
@@ -133,6 +137,7 @@ export default function DashboardLayout() {
           // 即时分析会发起扫描，安全运营不显示
           ...(writer ? [{ key: '/instant', icon: <ThunderboltOutlined />, label: t('menu.instantAnalysis') }] : []),
           { key: '/findings', icon: <BugOutlined />, label: t('menu.findings') },
+          { key: '/sbom', icon: <AppstoreOutlined />, label: t('menu.sbom') },
           { key: '/reports', icon: <FileTextOutlined />, label: t('menu.reports') },
         ]
       : [{ key: '/findings', icon: <BugOutlined />, label: t('menu.findingStats', '漏洞统计') }]
@@ -340,15 +345,13 @@ export default function DashboardLayout() {
     </div>
   )
 
-  return (
-    <Layout style={{ minHeight: '100vh' }}>
-      {/* 侧边栏 */}
+  const sidebar = (
       <Sider
         width={248}
         className="app-sider"
         style={{
-          height: '100vh',
-          position: 'fixed',
+          height: compactMenu ? '100%' : '100vh',
+          position: compactMenu ? 'relative' : 'fixed',
           left: 0,
           top: 0,
           bottom: 0,
@@ -382,7 +385,7 @@ export default function DashboardLayout() {
               label: section.label,
               children: section.items,
             }))}
-            onClick={({ key }) => navigate(key)}
+            onClick={({ key }) => { setMenuOpen(false); navigate(key) }}
             style={{ borderRight: 0, background: 'transparent' }}
           />
         </div>
@@ -395,8 +398,13 @@ export default function DashboardLayout() {
           </div>
         </div>
       </Sider>
+  )
 
-      <Layout className="app-shell" style={{ marginLeft: 248 }}>
+  return (
+    <Layout style={{ minHeight: '100vh' }}>
+      {compactMenu ? <Drawer placement="left" title={t('menu.navigation')} open={menuOpen} onClose={() => setMenuOpen(false)} width={248}
+        styles={{ body: { padding: 0 } }}>{sidebar}</Drawer> : sidebar}
+      <Layout className="app-shell" style={{ marginLeft: compactMenu ? 0 : 248, minWidth: 0 }}>
         {/* 顶部栏 */}
         <Header
           className="app-header"
@@ -409,8 +417,9 @@ export default function DashboardLayout() {
             justifyContent: 'space-between',
           }}
         >
-          <div>
-            <div className="text-[17px] font-semibold text-slate-800 tracking-tight">
+          <div className="flex items-center gap-2 min-w-0">
+            {compactMenu && <Button type="text" aria-label={t('menu.navigation')} aria-expanded={menuOpen} icon={<MenuOutlined />} onClick={() => setMenuOpen(true)} />}
+            <div className="text-[17px] font-semibold text-slate-800 tracking-tight truncate">
               {flatMenuItems.find((m) => m.key === activeMenuKey)?.label || appSettings.app_name}
             </div>
           </div>

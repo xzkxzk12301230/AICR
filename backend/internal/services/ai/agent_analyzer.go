@@ -234,6 +234,9 @@ Return a JSON array.`, string(findingsJSON))
 	}
 	prompt = appendAgentAuditInfo(prompt, input)
 	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
+	if factsBlock := renderRepositoryFactsInstruction(input.RepositoryFacts); factsBlock != "" {
+		prompt += "\n" + factsBlock
+	}
 	prompt += "\n" + dependencyNavigationForInput(input)
 
 	prompt += evidenceIDInstruction + structuredLookupInstruction
@@ -615,7 +618,7 @@ Finding:
 	if !strings.Contains(prompt, string(findingJSON)) {
 		prompt += "\n\nImmutable candidate and repository evidence:\n" + string(findingJSON)
 	}
-	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: input.DependencyFacts})
+	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: input.DependencyFacts, RepositoryFacts: input.RepositoryFacts})
 	prompt = appendAgentAuditInfo(prompt, input)
 	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
 	messages := []Message{

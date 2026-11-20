@@ -382,6 +382,17 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 				if focus == 0 {
 					focus = vueTemplateTagLine(source.code, requestedSymbol)
 				}
+				if focus == 0 {
+					// Vue component option strings (e.g. name: "OrganizationList") are masked
+					// by sinkCodeMask; fall back to unmasked script/source occurrence so
+					// symbol-targeted .vue lookups deliver the matching line.
+					for _, region := range []string{sourceDeclarationRegions(path, source.code), source.code} {
+						if at := symbolOccurrence(requestedSymbol).FindStringSubmatchIndex(region); at != nil {
+							focus = 1 + strings.Count(region[:at[2]], "\n")
+							break
+						}
+					}
+				}
 				if focus > 0 {
 					request.Line, request.Symbol = focus, ""
 				}

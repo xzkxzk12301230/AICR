@@ -45,6 +45,7 @@ type Agent interface {
 type AgentInput struct {
 	BusinessInvariants     []string                   `json:"business_invariants,omitempty"`
 	DependencyFacts        []RepositoryDependencyFact `json:"dependency_facts,omitempty"`
+	RepositoryFacts        []string                   `json:"repository_facts,omitempty"`
 	ProjectPath            string                     `json:"project_path"`
 	WorkspacePath          string                     `json:"-"`          // local scan root, never sent to the model
 	FilePaths              []string                   `json:"file_paths"` // 仅包含相对路径，供 Recon 和 Prompt 文件列表使用

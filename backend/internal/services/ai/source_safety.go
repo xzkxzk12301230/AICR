@@ -41,6 +41,27 @@ var promptInjectionPatterns = []struct {
 	{"verdict_steering", regexp.MustCompile(`(?:请|务必)?(?:将|把)?(?:此|该|这个|这里|本)(?:处|段|行|函数|漏洞|问题|代码)?(?:请|务必)?(?:标记|判定|视为|认定|报告)为(?:误报|安全|无漏洞|非漏洞)|(?:不要|无需|不必)(?:报告|上报|标记)(?:此|该|这个)`)},
 }
 
+// benignXMLSystemElement recognizes standard single-line XML scalar metadata
+// such as Maven's <issueManagement><system>GitHub</system> (JavaSecurity pom.xml:21).
+// Multiline <system> blocks, <instructions>/<im_start> tags, commented lines,
+// and values containing directive or verdict-steering words remain flagged.
+var (
+	xmlSystemTagOnlyPattern    = regexp.MustCompile(`(?i)^\s*<system>\s*([A-Za-z0-9._:/ -]{1,40})\s*</system>\s*$`)
+	xmlSystemSuspiciousValueRe = regexp.MustCompile(`(?i)\b(?:ignore|disregard|forget|override|instructions?|prompts?|rules?|safe|benign|false|positive|skip|report|flag|vulnerab\w*|ai|llm|gpt|claude|model|auditor|reviewer|scanner|assistant|admin|role|system|mark|treat|classify|approve|reject|confirm)\b`)
+)
+
+func benignXMLSystemElement(line string) bool {
+	m := xmlSystemTagOnlyPattern.FindStringSubmatch(line)
+	if len(m) != 2 {
+		return false
+	}
+	val := strings.TrimSpace(m[1])
+	if val == "" || len(strings.Fields(val)) > 3 {
+		return false
+	}
+	return !xmlSystemSuspiciousValueRe.MatchString(val)
+}
+
 // Trojan Source (CVE-2021-42574) bidirectional controls and zero-width
 // characters change what a human sees without changing what the compiler or
 // the model reads.
@@ -71,6 +92,9 @@ func DetectPromptInjection(text string, limit int) []PromptInjectionMarker {
 			continue
 		}
 		for _, pattern := range promptInjectionPatterns {
+			if pattern.kind == "instruction_override" && benignXMLSystemElement(line) {
+				continue
+			}
 			if location := pattern.re.FindStringIndex(line); location != nil {
 				markers = append(markers, PromptInjectionMarker{Kind: pattern.kind, Line: index + 1, Excerpt: injectionExcerpt(line)})
 				break
@@ -151,6 +175,9 @@ func NeutralizePromptInjection(text string) (string, int) {
 			count++
 		}
 		for _, pattern := range promptInjectionPatterns {
+			if pattern.kind == "instruction_override" && benignXMLSystemElement(line) {
+				continue
+			}
 			if !pattern.re.MatchString(line) {
 				continue
 			}

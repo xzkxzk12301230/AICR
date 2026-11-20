@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/sbom"
 	"github.com/aicr/platform/internal/services/scan"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -52,6 +53,8 @@ type databaseImportPayload struct {
 	AuditRules             []models.AuditRule              `json:"audit_rules"`
 	PromptTemplates        []models.PromptTemplate         `json:"prompt_templates"`
 	SystemSettings         []models.SystemSetting          `json:"system_settings"`
+	SBOMSnapshots          []models.SBOMSnapshot           `json:"sbom_snapshots"`
+	SBOMComponents         []models.SBOMComponent          `json:"sbom_components"`
 	ScanTasks              []models.ScanTask               `json:"scan_tasks"`
 	BenchmarkCases         []models.BenchmarkCase          `json:"benchmark_cases"`
 	BenchmarkRuns          []models.BenchmarkRun           `json:"benchmark_runs"`
@@ -117,6 +120,9 @@ func (h *Handler) DatabaseExport(c *gin.Context) {
 	h.DB.Find(&payload.PromptTemplates)
 	h.DB.Find(&payload.SystemSettings)
 	h.DB.Find(&payload.ScanTasks)
+	visibleSnapshots := h.DB.Model(&models.SBOMSnapshot{}).Where("scan_id IN (?)", h.DB.Model(&models.ScanTask{}).Select("id"))
+	visibleSnapshots.Session(&gorm.Session{}).Find(&payload.SBOMSnapshots)
+	h.DB.Where("snapshot_id IN (?)", visibleSnapshots.Select("id")).Find(&payload.SBOMComponents)
 	h.DB.Find(&payload.BenchmarkCases)
 	h.DB.Find(&payload.BenchmarkRuns)
 	h.DB.Find(&payload.Findings)
@@ -226,6 +232,13 @@ func (h *Handler) DatabaseImport(c *gin.Context) {
 			func() error { return saveImportedTable(tx, imported, "prompt_templates", payload.PromptTemplates) },
 			func() error { return saveImportedTable(tx, imported, "system_settings", payload.SystemSettings) },
 			func() error { return saveImportedTable(tx, imported, "scan_tasks", payload.ScanTasks) },
+			func() error { return saveImportedTable(tx, imported, "sbom_snapshots", payload.SBOMSnapshots) },
+			func() error {
+				for i := range payload.SBOMComponents {
+					payload.SBOMComponents[i].SemverKey = sbom.VersionKey(payload.SBOMComponents[i].Version)
+				}
+				return saveImportedTable(tx, imported, "sbom_components", payload.SBOMComponents)
+			},
 			func() error { return saveImportedTable(tx, imported, "benchmark_cases", payload.BenchmarkCases) },
 			func() error { return saveImportedTable(tx, imported, "benchmark_runs", payload.BenchmarkRuns) },
 			func() error { return saveImportedTable(tx, imported, "findings", payload.Findings) },

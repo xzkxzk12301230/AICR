@@ -571,6 +571,10 @@ func (h *Handler) UpdateSettings(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
+	if _, ok := req["sbom.license_policy"]; ok {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_setting", "message": "请通过 SBOM 协议风险策略接口修改此设置"})
+		return
+	}
 	if _, ok := req["repository_access.policy"]; ok {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_setting", "message": "请通过 Git 访问白名单专用接口修改策略"})
 		return

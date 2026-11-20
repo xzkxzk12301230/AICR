@@ -11,7 +11,7 @@ var storageVerificationInstruction = promptText("storage_verification.md")
 
 func findingClaimsCleartextStorage(f FindingInput) bool {
 	text := strings.ToLower(strings.Join([]string{f.CWE, f.Title, f.Category, f.VulnerabilityType}, " "))
-	return textContainsAnyAgent(text, "cwe-312", "明文存储", "明文保存", "明文持久化", "cleartext storage", "plaintext storage", "cleartext keyset persistence")
+	return textContainsAnyAgent(text, "cwe-256", "cwe-312", "明文存储", "明文保存", "明文持久化", "cleartext storage", "plaintext storage", "cleartext keyset persistence")
 }
 
 var storageWriteCall = regexp.MustCompile(`(?i)(?:(?:\.|->|::)\s*(?:save\w*|insert\w*|update\w*|findOneAndUpdate|findByIdAndUpdate|findOneAndReplace|replaceOne|bulkWrite|executeUpdate|batchUpdate|create|persist|store\w*|write\w*|setItem|put)|\b(?:ls|storage|localStorage|sessionStorage|cookie|cookies|cache|store|redis)\s*\.\s*set|\b(?:file_put_contents|fwrite|writeFile|writeFileSync))\s*\(|\bdocument\s*\.\s*cookie\s*=`)

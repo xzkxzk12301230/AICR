@@ -21,6 +21,7 @@ type semanticSource struct {
 	path, language, code, namespace    string
 	tokens                             []semanticToken
 	imports                            map[string]string
+	wildcardImports                    []string
 	classes                            []*semanticClass
 	mapperHeaderStart, mapperHeaderEnd int
 	parseGaps                          []string
@@ -356,7 +357,11 @@ func parseSemanticSource(path, code string) *semanticSource {
 						break
 					}
 				}
-				if !strings.Contains(name, "*") && !strings.HasPrefix(name, "static") {
+				if strings.HasSuffix(name, ".*") && !strings.HasPrefix(name, "static") {
+					if pkg := strings.TrimSuffix(name, ".*"); pkg != "" {
+						s.wildcardImports = append(s.wildcardImports, pkg)
+					}
+				} else if !strings.Contains(name, "*") && !strings.HasPrefix(name, "static") {
 					s.imports[alias] = name
 				}
 			}
@@ -750,8 +755,14 @@ func parseSemanticCalls(m *semanticMethod) {
 				}
 			}
 		}
-		if s.language == "java" && t[i].kind == "identifier" && i+2 < m.end && t[i+1].kind == "identifier" && (t[i+2].text == "=" || t[i+2].text == ";") {
-			m.variables[t[i+1].text] = t[i].text
+		if s.language == "java" && t[i].kind == "identifier" {
+			if i+2 < m.end && t[i+1].kind == "identifier" && (t[i+2].text == "=" || t[i+2].text == ";" || t[i+2].text == ":") {
+				m.variables[t[i+1].text] = t[i].text
+			} else if i+4 < m.end && t[i+1].text == "[" && t[i+2].text == "]" && t[i+3].kind == "identifier" && (t[i+4].text == "=" || t[i+4].text == ";") {
+				m.variables[t[i+3].text] = t[i].text + "[]"
+			} else if i+4 < m.end && t[i+1].kind == "identifier" && t[i+2].text == "[" && t[i+3].text == "]" && (t[i+4].text == "=" || t[i+4].text == ";") {
+				m.variables[t[i+1].text] = t[i].text + "[]"
+			}
 		}
 		if t[i].text != "(" || i < 1 || t[i].pair < 0 || t[i].pair > m.end || t[i-1].kind != "identifier" {
 			continue
@@ -853,6 +864,11 @@ func semanticExpressionType(m *semanticMethod, start, end int) string {
 	}
 	if t[start].text == "new" && start+1 < end {
 		return t[start+1].text
+	}
+	if start+2 < end && t[start].kind == "identifier" && t[start+1].text == "[" && t[start+1].pair == end-1 {
+		if arrType := m.variables[t[start].text]; strings.HasSuffix(arrType, "[]") {
+			return strings.TrimSuffix(arrType, "[]")
+		}
 	}
 	return ""
 }

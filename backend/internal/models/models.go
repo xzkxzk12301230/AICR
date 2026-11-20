@@ -1212,6 +1212,8 @@ func AllModels() []interface{} {
 		&LLMConfig{},
 		&LLMUsageEvent{},
 		&ScanTask{},
+		&SBOMSnapshot{},
+		&SBOMComponent{},
 		&Notification{},
 		&BenchmarkRun{},
 		&AgentEvent{},

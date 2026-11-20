@@ -14,7 +14,7 @@ func TestTenantScopeFactReportsAbsentTenancy(t *testing.T) {
 		"app/backend/src/controllers/read.js":         "const result = await Model.findOne({ _id: req.params.id, removed: false });\n",
 	})
 	fact := newRepositoryEvidenceResolver(root, files, index).tenantScopeFact(context.Background())
-	if !strings.Contains(fact, "未发现租户") || !strings.Contains(fact, "全部 2 个扫描源码文件") {
+	if !strings.Contains(fact, "未发现租户") || !strings.Contains(fact, "选定 2 个文件，已读取 2 个") || strings.Contains(fact, "不存在租户模型") {
 		t.Fatalf("absent tenancy not stated: %s", fact)
 	}
 }

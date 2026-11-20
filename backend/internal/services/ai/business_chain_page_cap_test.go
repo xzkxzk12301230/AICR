@@ -63,4 +63,44 @@ func TestExternalDDLMissingIsExternalEvidenceNotNoNewSource(t *testing.T) {
 	if reason := businessChainPrimaryReason(got); reason != "external_evidence" {
 		t.Fatalf("primary reason = %q", reason)
 	}
+	out, err := (&ScannerAgent{llm: llm}).Execute(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit := out.Metadata["business_chain_audit"].(map[string]interface{})
+	if audit["external_only_incomplete"] != 0 || audit["local_incomplete"] != 1 {
+		t.Fatalf("one external lookup was attributed to every unclassified check: %v", audit)
+	}
+}
+
+func TestExternalLookupDoesNotHideLocalPacketGap(t *testing.T) {
+	const external = "external_evidence_required:database_constraint:orders"
+	const local = "source_unavailable:config.java"
+	input := chainFixtureInput()
+	input.BusinessChainJobs[0].Gaps = []string{local}
+	input.ResolveFindingEvidence = func(context.Context, FindingInput, []EvidenceRequest) EvidenceLookupResult {
+		return EvidenceLookupResult{Missing: []string{external}}
+	}
+	llm := &chainAuditFixture{respond: func(id string, _ BusinessChainPacket) string {
+		return chainProgressReply(id, "unknown", EvidenceRequest{Kind: "database_constraint", Symbol: "orders"})
+	}}
+	result := RunBusinessChainAudits(context.Background(), llm, input)[0]
+	if result.Status != "incomplete" || businessChainPrimaryReason(result) != "no_new" || result.Failure == nil || result.Failure.Kind != "retrieval_stalled" || result.NextAction == "supply_external_evidence" || !containsChainString(result.Gaps, local) {
+		t.Fatalf("mixed local/external gaps lost in terminal result: %+v", result)
+	}
+	job := input.BusinessChainJobs[0]
+	old := BusinessChainState{Policy: BusinessChainPolicy, SourceFingerprint: job.SourceFingerprint,
+		Result: BusinessChainResult{JobID: job.ID, Status: "incomplete", Gaps: []string{external, "chain_external_evidence_required"}, Failure: &AuditFailure{Kind: "external_evidence"}},
+		Packet: BusinessChainPacket{Gaps: []string{local}}}
+	if BusinessChainStateTerminal(old, job) {
+		t.Fatal("legacy mixed stop reused as external-only")
+	}
+	old.Packet.Gaps = []string{"source_window:entry.java|1|2"}
+	old.Packet.References = []RepositorySourceReference{{FilePath: "entry.java", Line: 1, EndLine: 2, Code: "entry\nend"}}
+	if !BusinessChainStateTerminal(old, job) {
+		t.Fatal("a fully supplied window blocked a genuine external stop")
+	}
+	if isVendorOutsideSelectionGap("outside_scan_selection:vendor/../app/service.php") {
+		t.Fatal("local application path was treated as an external dependency")
+	}
 }

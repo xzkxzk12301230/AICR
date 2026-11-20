@@ -63,16 +63,20 @@ type dependencyDeclaration struct {
 // dependencyReachabilityIndex is built once per scan from manifests and
 // first-party imports.
 type dependencyReachabilityIndex struct {
-	declarations map[string]map[string]*dependencyDeclaration // ecosystem -> package
-	lockDev      map[string]map[string]bool                   // ecosystem -> package -> dev-only per lockfile
-	imports      map[string]map[string]string                 // ecosystem -> module -> "file:line"
-	references   map[string]string                            // quoted token -> "file:line"
+	declarations   map[string]map[string]*dependencyDeclaration // ecosystem -> package
+	lockDev        map[string]map[string]bool                   // ecosystem -> package -> dev-only per lockfile
+	imports        map[string]map[string]string                 // ecosystem -> module -> "file:line"
+	references     map[string]string                            // quoted token -> "file:line"
+	importEvidence map[string][]string                          // optional bounded evidence, keyed by ecosystem and module
+	configEvidence map[string][]string
+	incomplete     bool
 }
 
 var (
 	jsImportPattern      = regexp.MustCompile(`(?:require\s*\(\s*|from\s+|import\s*\(\s*|import\s+)['"]([^'"./][^'"]*)['"]`)
 	pythonImportPattern  = regexp.MustCompile(`^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import\b|import\s+([A-Za-z_][\w., ]*))`)
 	javaImportPattern    = regexp.MustCompile(`^\s*import\s+(?:static\s+)?([A-Za-z_][\w.]*)`)
+	configModulePattern  = regexp.MustCompile(`(?i)^\s*(?:module|plugin|driver|adapter|loader|provider|extends)\s*[:=]\s*([@A-Za-z0-9_][@A-Za-z0-9_./+-]*)\s*(?:#.*)?$`)
 	goImportLinePattern  = regexp.MustCompile(`^\s*(?:import\s+)?(?:[A-Za-z_.]+\s+)?"([^"]+)"`)
 	quotedTokenPattern   = regexp.MustCompile(`['"]([@A-Za-z0-9_][@A-Za-z0-9_./+-]{1,80})['"]`)
 	gradleDepPattern     = regexp.MustCompile(`^\s*(implementation|api|compile|runtimeOnly|compileOnly|testImplementation|testCompile|testRuntimeOnly|androidTestImplementation|testCompileOnly|kapt|annotationProcessor)\s*\(?\s*['"]([^:'"]+):([^:'"]+)`)
@@ -84,11 +88,19 @@ var (
 )
 
 func buildDependencyReachabilityIndex(rootPath string, files []string) *dependencyReachabilityIndex {
+	return indexDependencyFiles(rootPath, files, false)
+}
+
+func indexDependencyFiles(rootPath string, files []string, inventory bool) *dependencyReachabilityIndex {
 	index := &dependencyReachabilityIndex{
 		declarations: map[string]map[string]*dependencyDeclaration{},
 		lockDev:      map[string]map[string]bool{},
 		imports:      map[string]map[string]string{},
 		references:   map[string]string{},
+	}
+	if inventory {
+		index.importEvidence = make(map[string][]string)
+		index.configEvidence = make(map[string][]string)
 	}
 	for _, file := range files {
 		rel := relativeDisplayPath(rootPath, file)
@@ -352,6 +364,20 @@ func (x *dependencyReachabilityIndex) recordImport(ecosystem, module, location s
 	if _, exists := x.imports[ecosystem][module]; !exists {
 		x.imports[ecosystem][module] = location
 	}
+	recordDependencyEvidence(x.importEvidence, ecosystem+"\x00"+module, location)
+}
+
+func recordDependencyEvidence(evidence map[string][]string, key, location string) {
+	if evidence == nil || len(evidence[key]) >= 5 {
+		return
+	}
+	file, _, _ := strings.Cut(location, ":")
+	for _, prev := range evidence[key] {
+		if strings.HasPrefix(prev, file+":") {
+			return
+		}
+	}
+	evidence[key] = append(evidence[key], location)
 }
 
 func (x *dependencyReachabilityIndex) readImports(file, rel string) {
@@ -363,15 +389,30 @@ func (x *dependencyReachabilityIndex) readImports(file, rel string) {
 	}
 	raw, reason := readAuditableSource(file)
 	if reason != "" || len(raw) > 2<<20 {
+		x.incomplete = true
 		return
 	}
 	inGoImport := false
 	for number, line := range strings.Split(string(raw), "\n") {
 		location := rel + ":" + strconv.Itoa(number+1)
+		if x.importEvidence != nil {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "<!--") {
+				continue
+			}
+			if configLike {
+				if m := configModulePattern.FindStringSubmatch(line); m != nil {
+					recordDependencyEvidence(x.configEvidence, strings.ToLower(m[1]), location)
+				}
+			}
+		}
 		for _, match := range quotedTokenPattern.FindAllStringSubmatch(line, -1) {
 			token := strings.ToLower(match[1])
 			if _, exists := x.references[token]; !exists {
 				x.references[token] = location
+			}
+			if configLike {
+				recordDependencyEvidence(x.configEvidence, token, location)
 			}
 		}
 		switch language {
@@ -386,7 +427,11 @@ func (x *dependencyReachabilityIndex) readImports(file, rel string) {
 					modules = match[2]
 				}
 				for _, module := range strings.Split(modules, ",") {
-					module = strings.TrimSpace(strings.Fields(module + " ")[0])
+					fields := strings.Fields(module)
+					if len(fields) == 0 {
+						continue
+					}
+					module = fields[0]
 					x.recordImport("pypi", module, location)
 					if top := strings.SplitN(module, ".", 2)[0]; top != module {
 						x.recordImport("pypi", top, location)

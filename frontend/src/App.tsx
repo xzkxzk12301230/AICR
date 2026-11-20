@@ -16,6 +16,7 @@ const Scans = lazy(() => import('@/pages/Scans'))
 const AgentTasks = lazy(() => import('@/pages/AgentTasks'))
 const InstantAnalysis = lazy(() => import('@/pages/InstantAnalysis'))
 const Findings = lazy(() => import('@/pages/Findings'))
+const SBOM = lazy(() => import('@/pages/SBOM'))
 const Reports = lazy(() => import('@/pages/Reports'))
 const Rules = lazy(() => import('@/pages/Rules'))
 const Prompts = lazy(() => import('@/pages/Prompts'))
@@ -106,6 +107,7 @@ export default function App() {
             <Route path="scans" element={<Scans />} />
             <Route path="agent-tasks" element={<AgentTasks />} />
             <Route path="instant" element={<InstantAnalysis />} />
+            <Route path="sbom" element={<SBOM />} />
             <Route path="findings" element={<Findings />} />
             <Route path="reports" element={<Reports />} />
             <Route path="rules" element={<Rules />} />

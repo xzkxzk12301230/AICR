@@ -504,7 +504,7 @@ func confirmationContractErrors(f FindingInput, d findingVerificationDecision) [
 		}
 	}
 	if confirmationCategory(f) == "sql" && !sqlExecution {
-		errors = append(errors, "mapper_query: missing original executed SQL operation; request the real executor/mapper, not a function declaration or SQL string alone")
+		errors = append(errors, `mapper_query: missing original executed SQL operation in chain_nodes; include a source-bound chain_node with role="sink" quoting the supplied executed SQL/MyBatis (<select>/<update>/<insert>/<delete>) or JDBC statement, or request the real executor/mapper if not yet supplied`)
 	}
 	if confirmationCategory(f) == "sql" && sqlExecution && !dynamicSQL {
 		errors = append(errors, "mapper_query: supplied sink uses a literal SQL structure; separately bound arguments do not prove injection, reconcile this counterevidence or identify the actual dynamic executor")

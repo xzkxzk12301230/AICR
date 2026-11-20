@@ -63,15 +63,13 @@ func classifyAuditFailure(gaps []string) *AuditFailure {
 		{"contract", "contract", "repair_failed_dimensions", true},
 		{"invalid", "contract", "repair_failed_dimensions", true},
 		{"chain_source_not_in_scan", "source_not_in_scan", "provide_missing_source", false},
-		{"chain_external_evidence_required", "external_evidence", "supply_external_evidence", false},
-		{"external", "external_evidence", "needs_review", false},
-		{"runtime", "external_evidence", "needs_review", false},
 		{"no_new", "retrieval_stalled", "refine_source_target", false},
 		{"unclosed", "unclosed_evidence", "needs_review", false},
 		{"request", "request_failed", "retry_with_remaining_budget", true},
 		{"provider", "provider_failed", "retry_with_remaining_budget", true},
 		{"gateway", "transport", "retry_with_remaining_budget", true},
 		{"queue", "queue", "retry_with_remaining_budget", true},
+		{"chain_external_evidence_required", "external_evidence", "supply_external_evidence", false},
 	} {
 		for _, code := range codes {
 			if strings.Contains(code, "_"+rule.match+"_") || rule.match == "cancel" && (code == "_lookup_cancelled_" || code == "_context_canceled_") {
@@ -80,6 +78,19 @@ func classifyAuditFailure(gaps []string) *AuditFailure {
 		}
 	}
 	if len(gaps) > 0 {
+		// Legacy checkpoints may contain only raw external facts. A single
+		// such fact among local misses does not establish an external-only stop.
+		allExternal := true
+		for _, gap := range gaps {
+			code := businessChainGapCode(gap)
+			if !strings.HasPrefix(code, "runtime_") && !strings.HasPrefix(code, "external_") && !isVendorOutsideSelectionGap(gap) {
+				allExternal = false
+				break
+			}
+		}
+		if allExternal {
+			return &AuditFailure{Code: strings.Trim(codes[0], "_"), Kind: "external_evidence", NextAction: "needs_review", Retryable: false}
+		}
 		return &AuditFailure{Code: strings.Trim(codes[0], "_"), Kind: "source_gap", NextAction: "inspect_missing_source", Retryable: false}
 	}
 	return nil

@@ -377,14 +377,11 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 		finalStatus = "completed_with_warnings"
 		finalPhase = "warning"
 	}
-	var completion *gorm.DB
+	var changed int64
 	completionErr := retryScanDatabaseOperation(activeScanContext(task.ID), task.ID, "complete_scan_task", func() error {
-		completion = db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Updates(map[string]interface{}{
-			"status":       finalStatus,
-			"phase":        finalPhase,
-			"completed_at": completedAt,
-		})
-		return completion.Error
+		var err error
+		changed, err = persistScanCompletion(db, task, finalStatus, finalPhase, completedAt)
+		return err
 	})
 	if completionErr != nil {
 		if errors.Is(completionErr, context.Canceled) || activeScanCancelled(task) {
@@ -394,7 +391,7 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 		failScan(db, task, fmt.Sprintf("persist scan completion: %v", completionErr))
 		return
 	}
-	if completion.RowsAffected == 0 && isScanCancelled(db, task.ID) {
+	if changed == 0 && isScanCancelled(db, task.ID) {
 		markScanCancelled(db, task)
 		return
 	}
@@ -436,12 +433,11 @@ func completeScan(db *gorm.DB, task *models.ScanTask, project *models.Project) {
 		finalStatus = "completed_with_warnings"
 		finalPhase = "warning"
 	}
-	var completion *gorm.DB
+	var changed int64
 	completionErr := retryScanDatabaseOperation(activeScanContext(task.ID), task.ID, "complete_resumed_scan_task", func() error {
-		completion = db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Updates(map[string]interface{}{
-			"status": finalStatus, "phase": finalPhase, "completed_at": completedAt,
-		})
-		return completion.Error
+		var err error
+		changed, err = persistScanCompletion(db, task, finalStatus, finalPhase, completedAt)
+		return err
 	})
 	if completionErr != nil {
 		if errors.Is(completionErr, context.Canceled) || activeScanCancelled(task) {
@@ -451,7 +447,7 @@ func completeScan(db *gorm.DB, task *models.ScanTask, project *models.Project) {
 		failScan(db, task, fmt.Sprintf("persist resumed scan completion: %v", completionErr))
 		return
 	}
-	if completion.RowsAffected == 0 && isScanCancelled(db, task.ID) {
+	if changed == 0 && isScanCancelled(db, task.ID) {
 		markScanCancelled(db, task)
 		return
 	}

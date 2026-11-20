@@ -86,6 +86,15 @@ func failedLookupMissing(repeated []EvidenceRequest) []string {
 	return missing
 }
 
+// A mixed round resolves only the fresh targets. The skipped local misses
+// still belong to that round when classifying its completeness and handoff.
+func includeSkippedLookupMisses(result *EvidenceLookupResult, repeated []EvidenceRequest) {
+	if len(repeated) > 0 {
+		result.Complete = false
+		result.Missing = mergeUniqueFindingStrings(result.Missing, failedLookupMissing(repeated))
+	}
+}
+
 const failedLookupFeedbackPrefix = "already_failed_requests (host-verified terminal lookup misses on this unchanged source snapshot; do NOT request these again — choose a different concrete target from actual source/imports or keep the check unknown; this is not a safety or absence conclusion): "
 
 // withFailedLookupFeedback appends one compact inventory_feedback line naming

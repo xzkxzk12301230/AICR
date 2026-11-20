@@ -49,6 +49,7 @@ func runFullScan(db *gorm.DB, task *models.ScanTask, project *models.Project) er
 		totalFiles += len(files)
 	}
 
+	collectScanSBOM(db, task, sources)
 	task.TotalFiles = totalFiles
 	db.Model(task).Update("total_files", task.TotalFiles)
 	recordScanSourceSnapshot(db, task, sources)
@@ -167,6 +168,7 @@ func runQuickScan(db *gorm.DB, task *models.ScanTask, project *models.Project) e
 		totalFiles += len(files)
 	}
 
+	collectScanSBOM(db, task, sources)
 	task.TotalFiles = totalFiles
 	db.Model(task).Update("total_files", task.TotalFiles)
 
@@ -221,6 +223,7 @@ func runAgentScan(db *gorm.DB, task *models.ScanTask, project *models.Project) e
 		totalFiles += len(files)
 	}
 
+	collectScanSBOM(db, task, sources)
 	task.TotalFiles = totalFiles
 	db.Model(task).Update("total_files", task.TotalFiles)
 	recordScanSourceSnapshot(db, task, sources)
@@ -415,6 +418,7 @@ func runIncrementalScan(db *gorm.DB, task *models.ScanTask, project *models.Proj
 		return fmt.Errorf("收集文件失败: %w", err)
 	}
 
+	collectScanSBOM(db, task, []scanSource{{Name: project.Name, Root: codePath, Branch: project.RepoBranch, Files: allFiles}})
 	files, detected, err := collectIncrementalFiles(task, project, codePath, allFiles)
 	if err != nil {
 		log.Printf("[Scan %s] incremental file detection failed: %v", task.ID, err)
@@ -500,6 +504,7 @@ func runIncrementalMultiScan(db *gorm.DB, task *models.ScanTask, project *models
 		sources[i].Files = files
 		totalFiles += len(files)
 	}
+	collectScanSBOM(db, task, sources)
 	task.TotalFiles = totalFiles
 	db.Model(task).Update("total_files", task.TotalFiles)
 

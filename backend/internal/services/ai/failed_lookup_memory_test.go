@@ -143,6 +143,30 @@ func TestBusinessChainLooksUpOnlyNewTargetsInMixedRound(t *testing.T) {
 	}
 }
 
+func TestMixedRoundRetainsSkippedLocalMissAlongsideExternalFact(t *testing.T) {
+	input := chainFixtureInput()
+	local := EvidenceRequest{Kind: "callers", Symbol: "run", FilePath: "A.java"}
+	external := EvidenceRequest{Kind: "database_constraint", Symbol: "orders"}
+	const externalGap = "external_evidence_required:database_constraint:orders"
+	calls := 0
+	input.ResolveFindingEvidence = func(_ context.Context, _ FindingInput, requests []EvidenceRequest) EvidenceLookupResult {
+		calls++
+		if len(requests) == 1 && requests[0].Kind == "callers" {
+			return EvidenceLookupResult{RequestStatuses: []EvidenceRequestStatus{callersMiss(local)}, Feedback: []string{"local target missing"}}
+		}
+		return EvidenceLookupResult{Missing: []string{externalGap}}
+	}
+	adapter := &repeatedLookupAdapter{requests: [][]EvidenceRequest{{local}, {local, external}}}
+	got := RunBusinessChainAudits(context.Background(), adapter, input)[0]
+	if calls != 2 || got.Failure == nil || got.Failure.Kind != "retrieval_stalled" || got.Status != "incomplete" || !containsChainString(got.Gaps, failedLookupMissing([]EvidenceRequest{local})[0]) {
+		t.Fatalf("mixed request classified using only the fresh target: calls=%d result=%+v", calls, got)
+	}
+	mixed := EvidenceLookupResult{Missing: []string{externalGap}, RequestStatuses: []EvidenceRequestStatus{callersMiss(local)}}
+	if lookupOnlyNeedsExternalEvidence(mixed) {
+		t.Fatal("request-level local miss was hidden by the aggregate external gap")
+	}
+}
+
 func TestBusinessChainFailedLookupsPersistInCheckpoint(t *testing.T) {
 	input := chainFixtureInput()
 	var last BusinessChainState

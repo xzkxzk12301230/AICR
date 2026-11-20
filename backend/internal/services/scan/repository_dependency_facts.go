@@ -52,9 +52,13 @@ func (r *repositoryEvidenceResolver) dependencyFacts(file string) []ai.Repositor
 }
 
 func parseDependencyFacts(p, code string) []ai.RepositoryDependencyFact {
+	return dependencyFactsForPackages(p, code, navigationPackages)
+}
+
+func dependencyFactsForPackages(p, code string, included map[string]bool) []ai.RepositoryDependencyFact {
 	facts := []ai.RepositoryDependencyFact{}
 	add := func(name, version, kind string) {
-		if !navigationPackages[name] || len(version) > 128 || strings.TrimSpace(version) == "" {
+		if (included != nil && !included[name]) || (included != nil && len(version) > 128) || len(version) > 256 || strings.TrimSpace(version) == "" {
 			return
 		}
 		facts = append(facts, ai.RepositoryDependencyFact{Manifest: p, Scope: path.Dir(p), Package: name, Version: version, VersionKind: kind})
@@ -66,11 +70,17 @@ func parseDependencyFacts(p, code string) []ai.RepositoryDependencyFact {
 			Dependencies map[string]string `json:"dependencies"`
 			Dev          map[string]string `json:"devDependencies"`
 			RequireDev   map[string]string `json:"require-dev"`
+			Optional     map[string]string `json:"optionalDependencies"`
+			Peer         map[string]string `json:"peerDependencies"`
 		}
 		if json.Unmarshal([]byte(code), &doc) != nil {
 			return nil
 		}
-		for _, deps := range []map[string]string{doc.Require, doc.Dependencies, doc.Dev, doc.RequireDev} {
+		lists := []map[string]string{doc.Require, doc.Dependencies, doc.Dev, doc.RequireDev}
+		if included == nil {
+			lists = append(lists, doc.Optional, doc.Peer)
+		}
+		for _, deps := range lists {
 			for n, v := range deps {
 				add(n, v, "declared_constraint")
 			}

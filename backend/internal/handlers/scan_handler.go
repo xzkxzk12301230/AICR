@@ -589,6 +589,12 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 
 	// 权限过滤：统一走 access_scope.go（super_admin/security_officer 全局，其余按项目范围）
 	query = h.scopeByProjectColumn(query, role, userID, "findings.project_id")
+	if component := strings.TrimSpace(c.Query("component")); component != "" {
+		query = query.Where("findings.evidence_json->>'finding_type' = 'dependency' AND lower(findings.evidence_json->>'package_name')=lower(?)", component)
+		if manifest := c.Query("manifest"); manifest != "" {
+			query = query.Where("findings.file_path=?", manifest)
+		}
+	}
 
 	if severity != "" {
 		query = query.Where("findings.severity = ?", severity)

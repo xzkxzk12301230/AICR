@@ -238,6 +238,7 @@ type scanSource struct {
 	Name     string
 	Root     string
 	Prefix   string
+	Branch   string
 	RepoType string
 	Files    []string
 }
@@ -267,6 +268,7 @@ func prepareScanSources(db *gorm.DB, task *models.ScanTask, project *models.Proj
 			Name:     firstNonEmpty(name, sourceProject.Name, "primary"),
 			Root:     root,
 			Prefix:   prefix,
+			Branch:   sourceProject.RepoBranch,
 			RepoType: sourceProject.RepoType,
 		})
 		return nil

@@ -385,7 +385,10 @@ Finding:
 			"change_risk_profile": "",
 		})
 		prompt = appendAgentAuditInfo(prompt, promptInput)
-		prompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{finding}})
+		prompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: promptInput.DependencyFacts})
+		if factsBlock := renderRepositoryFactsInstruction(promptInput.RepositoryFacts); factsBlock != "" {
+			prompt += "\n" + factsBlock
+		}
 		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{finding}))
 
 		messages := []Message{

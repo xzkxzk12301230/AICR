@@ -203,6 +203,28 @@ func (x *repositorySemanticIndex) qualifyType(s *semanticSource, typ string) str
 		return imported + strings.TrimPrefix(typ, parts[0])
 	}
 	if s.namespace != "" {
+		candidate := s.namespace + separator + typ
+		if len(x.classes[candidate]) > 0 || len(s.wildcardImports) == 0 {
+			return candidate
+		}
+	}
+	if len(s.wildcardImports) > 0 {
+		var matched string
+		for _, pkg := range s.wildcardImports {
+			candidate := pkg + separator + typ
+			if len(x.classes[candidate]) > 0 {
+				if matched != "" && matched != candidate {
+					matched = ""
+					break
+				}
+				matched = candidate
+			}
+		}
+		if matched != "" {
+			return matched
+		}
+	}
+	if s.namespace != "" {
 		return s.namespace + separator + typ
 	}
 	return typ
@@ -294,18 +316,40 @@ func (x *repositorySemanticIndex) resolveCall(call *semanticCall) ([]*semanticMe
 }
 
 func semanticArgumentTypesCompatible(call *semanticCall, method *semanticMethod) bool {
-	// Use known primitives/literals to disambiguate overloads. Non-primitive
-	// subtyping, null, generics and dynamic PHP arguments stay unresolved.
+	// Use known primitives, literals, and disjoint concrete JDK/value types to
+	// disambiguate overloads. Unknown types, null, generics, Object/interface
+	// supertypes, user class hierarchies, and dynamic PHP arguments stay open.
 	normalize := func(value string) string {
-		switch strings.ToLower(semanticSimpleType(value)) {
+		raw := strings.TrimSpace(value)
+		isArray := strings.HasSuffix(raw, "[]")
+		simple := strings.ToLower(semanticSimpleType(raw))
+		if simple == "" || simple == "var" || simple == "object" || simple == "serializable" || simple == "comparable" || simple == "charsequence" {
+			return ""
+		}
+		if isArray {
+			return simple + "[]"
+		}
+		switch simple {
 		case "string":
 			return "string"
 		case "int", "integer":
 			return "int"
 		case "long":
 			return "long"
+		case "double":
+			return "double"
+		case "float":
+			return "float"
+		case "short":
+			return "short"
+		case "byte":
+			return "byte"
+		case "char", "character":
+			return "char"
 		case "bool", "boolean":
 			return "boolean"
+		case "file", "path", "uri", "url", "date", "localdate", "localdatetime", "bigdecimal", "uuid", "inputstream", "outputstream", "reader", "writer", "bytearrayinputstream", "multipartfile":
+			return simple
 		}
 		return ""
 	}
@@ -314,9 +358,17 @@ func semanticArgumentTypesCompatible(call *semanticCall, method *semanticMethod)
 			break
 		}
 		a, p := normalize(arg), normalize(method.params[i].Type)
-		if a != "" && p != "" && a != p && !(a == "int" && p == "long") {
-			return false
+		if a == "" || p == "" || a == p {
+			continue
 		}
+		if (a == "int" && (p == "long" || p == "double" || p == "float")) ||
+			(a == "short" && (p == "int" || p == "long" || p == "double" || p == "float")) ||
+			(a == "byte" && (p == "short" || p == "int" || p == "long" || p == "double" || p == "float")) ||
+			(a == "float" && p == "double") ||
+			(a == "bytearrayinputstream" && p == "inputstream") {
+			continue
+		}
+		return false
 	}
 	return true
 }

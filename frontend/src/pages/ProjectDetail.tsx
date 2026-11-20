@@ -349,6 +349,7 @@ export default function ProjectDetail() {
         description={[project?.repo_url, project?.repo_type, project?.language].filter(Boolean).join(' · ') || undefined}
         extra={
           <Space>
+            <Button onClick={() => navigate(`/sbom?project_id=${id}`)}>SBOM</Button>
             <Button icon={<ArrowLeftOutlined />} onClick={() => navigate('/projects')}>{t('common.back', '返回')}</Button>
             <Button icon={<ReloadOutlined />} onClick={load}>{t('common.refresh', '刷新')}</Button>
             {writer && (

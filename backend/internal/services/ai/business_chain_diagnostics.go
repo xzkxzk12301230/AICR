@@ -115,6 +115,11 @@ func businessChainDetailKind(gap string) string {
 	return "other_source_gap"
 }
 
+// EvidenceLookupGapLabel describes a host lookup without exposing paths or model output.
+func EvidenceLookupGapLabel(gap string) string {
+	return businessChainDetailLabels[businessChainDetailKind(gap)]
+}
+
 // BusinessChainDiagnosticGaps is the single membership basis for detail
 // reasons of an incomplete job. It is used by the partial-reason text below
 // AND by the scan-health gap_groups, so both report the same causes:

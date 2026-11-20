@@ -1,4 +1,84 @@
 {
+  "sbom": {
+    "more": "More filters",
+    "less": "Fewer filters",
+    "title": "Components & SBOM",
+    "exportError": "Export failed. Please try again.",
+    "exportCsv": "Export project list (CSV)",
+    "project": "Project",
+    "selectProject": "Search for a project",
+    "snapshot": "Snapshot",
+    "entries": "component entries",
+    "manifest": "Manifest",
+    "evidence": "Usage evidence",
+    "noEvidence": "No confirmed production reference",
+    "dependency": "Dependency type / scope",
+    "raw": "Reported license",
+    "revision": "Branch / commit",
+    "owner": "Owner / department",
+    "findings": "Historical findings",
+    "viewFindings": "View component findings",
+    "name": "Component",
+    "version": "Version",
+    "declared": "Declared constraint",
+    "usage": "Usage",
+    "license": "License expression",
+    "risk": "License risk",
+    "policy": "License risk policy",
+    "policyHint": "Allowlisted IDs are low risk and denied IDs are high risk. Changes apply to new snapshots. Historical classifications are preserved.",
+    "saved": "Policy saved",
+    "allow": "Allowed licenses",
+    "deny": "Denied licenses",
+    "history": "Snapshot history",
+    "latest": "Latest snapshot",
+    "coverage": "Projects with an SBOM",
+    "unique": "Distinct component versions",
+    "ratio": "Entries in use",
+    "highEntries": "High-risk entries",
+    "unknownEntries": "Unknown-risk entries",
+    "tab": {
+      "components": "Component lookup",
+      "licenses": "License compliance",
+      "project": "Project SBOM"
+    },
+    "match": "Match",
+    "fuzzy": "Contains",
+    "exact": "Exact",
+    "range": "SemVer range",
+    "dept": "Department",
+    "ecosystem": "Ecosystem",
+    "search": "Filter",
+    "reset": "Reset",
+    "groups": "By component",
+    "details": "Project details",
+    "projects": "Projects",
+    "versions": "Resolved versions",
+    "inUseProjects": "Projects in use",
+    "forbidden": "Your role cannot view the component inventory",
+    "riskLevel": {
+      "high": "High",
+      "medium": "Medium",
+      "low": "Low",
+      "unknown": "Unknown"
+    },
+    "status": {
+      "in_use": "In use",
+      "dev_only": "Development only",
+      "declared_unused": "Declared, no reference",
+      "transitive": "Transitive",
+      "unknown": "Unknown"
+    },
+    "kind": {
+      "direct": "Direct",
+      "transitive": "Transitive",
+      "unknown": "Unknown type"
+    },
+    "scope": {
+      "runtime": "Runtime",
+      "dev": "Development / test",
+      "unknown": "Unknown scope"
+    }
+  },
   "common": {
     "save": "Save",
     "cancel": "Cancel",
@@ -74,6 +154,8 @@
     "completedAt": "Completed At"
   },
   "menu": {
+    "navigation": "Navigation menu",
+    "sbom": "Components & SBOM",
     "dashboard": "Dashboard",
     "findingStats": "Finding Statistics",
     "projects": "Projects",

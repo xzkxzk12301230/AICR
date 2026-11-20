@@ -173,6 +173,49 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 			}
 		}
 	}
+	// For interface/base-class declaration searches (e.g. ImportVCardResource),
+	// also discover concrete implementors/subclasses within scope so callers do
+	// not loop on interface method stubs alone.
+	if q.Kind == "search_declarations" && r.index != nil && cleanSymbol != "" {
+		targetQualified := map[string]bool{}
+		normSymbol := strings.TrimPrefix(symbol, "\\")
+		normClean := strings.TrimPrefix(cleanSymbol, "\\")
+		for qualified, list := range r.index.classes {
+			for _, c := range list {
+				if c.name == normClean || c.name == normSymbol || c.qualified == normClean || c.qualified == normSymbol {
+					targetQualified[qualified] = true
+				}
+			}
+		}
+		if len(targetQualified) > 0 {
+			for _, p := range paths {
+				if ctx.Err() != nil {
+					gaps = appendUniqueString(gaps, "lookup_cancelled")
+					break
+				}
+				src := r.index.sources[p]
+				if src == nil || len(src.classes) == 0 {
+					continue
+				}
+				lines := strings.Split(src.code, "\n")
+				for _, c := range src.classes {
+					if targetQualified[c.qualified] {
+						continue
+					}
+					for target := range targetQualified {
+						if r.index.extendsClass(c, target, map[string]bool{}) {
+							line := 1
+							if c.declaration >= 0 && c.declaration < len(src.tokens) {
+								line = src.tokens[c.declaration].line
+							}
+							add(p, c.name, line, min(len(lines), line+59))
+							break
+						}
+					}
+				}
+			}
+		}
+	}
 	// Models frequently issue search_files with a declaration, method, or
 	// route-annotation symbol (e.g. "PatchMapping" or "@PatchMapping") when
 	// looking for the declaring file. Fall back to declaration/annotation

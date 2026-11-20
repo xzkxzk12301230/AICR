@@ -1,4 +1,84 @@
 {
+  "sbom": {
+    "more": "更多筛选",
+    "less": "收起筛选",
+    "title": "组件与 SBOM",
+    "exportError": "导出失败，请重试",
+    "exportCsv": "导出项目清单 CSV",
+    "project": "项目",
+    "selectProject": "搜索并选择项目",
+    "snapshot": "快照",
+    "entries": "条组件记录",
+    "manifest": "引入清单",
+    "evidence": "引用证据",
+    "noEvidence": "未找到可确认的生产引用",
+    "dependency": "依赖类型 / 作用域",
+    "raw": "原始协议",
+    "revision": "分支 / 提交",
+    "owner": "负责人 / 部门",
+    "findings": "历史漏洞",
+    "viewFindings": "查看组件历史漏洞",
+    "name": "组件名",
+    "version": "版本",
+    "declared": "声明约束",
+    "usage": "使用状态",
+    "license": "协议表达式",
+    "risk": "协议风险",
+    "policy": "协议风险策略",
+    "policyHint": "白名单按低风险处理，黑名单按高风险处理。保存后对新快照生效，历史快照保留采集时的分级。",
+    "saved": "策略已保存",
+    "allow": "白名单",
+    "deny": "黑名单",
+    "history": "历史快照",
+    "latest": "返回最新快照",
+    "coverage": "已覆盖项目",
+    "unique": "去重组件版本",
+    "ratio": "在用记录占比",
+    "highEntries": "高风险协议记录",
+    "unknownEntries": "未知风险协议记录",
+    "tab": {
+      "components": "组件反查",
+      "licenses": "开源协议合规",
+      "project": "项目 SBOM"
+    },
+    "match": "匹配",
+    "fuzzy": "模糊",
+    "exact": "精确",
+    "range": "SemVer 区间",
+    "dept": "部门",
+    "ecosystem": "生态",
+    "search": "筛选",
+    "reset": "重置",
+    "groups": "按组件聚合",
+    "details": "项目明细",
+    "projects": "涉及项目",
+    "versions": "已解析版本数",
+    "inUseProjects": "明确在用项目",
+    "forbidden": "当前角色无权查看组件台账",
+    "riskLevel": {
+      "high": "高风险",
+      "medium": "中风险",
+      "low": "低风险",
+      "unknown": "未知"
+    },
+    "status": {
+      "in_use": "明确在用",
+      "dev_only": "仅开发 / 测试",
+      "declared_unused": "声明未见引用",
+      "transitive": "间接依赖",
+      "unknown": "无法静态确认"
+    },
+    "kind": {
+      "direct": "直接依赖",
+      "transitive": "间接依赖",
+      "unknown": "类型未知"
+    },
+    "scope": {
+      "runtime": "运行时",
+      "dev": "开发 / 测试",
+      "unknown": "范围未知"
+    }
+  },
   "maintenance": {
     "clearWarning": "此操作会取消运行和排队中的扫描，等待执行退出后清理扫描中心 Agent 任务、即时分析、漏洞发现及其调用链和修复建议：清理后页面不再展示，原始记录仍保留在数据库中。项目、忽略规则、扫描计划及配置不受影响；若等待退出超时，不会清理分析数据。请输入 CLEAR 确认。",
     "clearInProgress": "正在取消并等待扫描退出，然后清理数据，请勿重复提交。",
@@ -27,6 +107,8 @@
     "deleteFailed": "删除失败"
   },
   "menu": {
+    "navigation": "导航菜单",
+    "sbom": "组件与 SBOM",
     "dashboard": "仪表盘",
     "findingStats": "漏洞统计",
     "projects": "项目管理",

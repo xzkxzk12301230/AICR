@@ -213,5 +213,22 @@ repository_evidence contains locally indexed source, positional call-argument/fo
 		}
 	}
 	text += "\nScope each requested counterexample to this weakness. For injection, authentication/URL permissions are access prerequisites, not parameter binding, escaping or identifier allowlisting. If a concrete permitted actor controls the dangerous argument and the source-backed sink chain is established, state that actor as a prerequisite; do not require proof that anonymous or every ordinary user can reach it. Conversely, an intentional administrator SQL console is not automatically injection: establish an unintended trust-boundary crossing. For any candidate, first test whether the alleged operation/invariant exists; a scheduler callback is not a payment callback. Reject a source-disproven hypothesis with explicit disproven facets instead of turning it into a different vulnerability or demanding unrelated safeguards. Unknown reachability or missing source remains unknown."
+	if factsBlock := renderRepositoryFactsInstruction(input.RepositoryFacts); factsBlock != "" {
+		text += "\n" + factsBlock
+	}
 	return text + "\n" + frameworkDefenseInstruction(input.Findings) + "\n" + dependencyNavigationForInput(input)
+}
+
+func renderRepositoryFactsInstruction(facts []string) string {
+	var lines []string
+	for _, fact := range facts {
+		fact = strings.TrimSpace(fact)
+		if fact != "" {
+			lines = append(lines, "- "+fact)
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Host architecture inventory from readable selected source. Pattern matches are navigation hints. A missing match does not establish absence from the repository or deployment, and a listed file does not establish runtime protection.\n" + strings.Join(lines, "\n")
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,8 +81,7 @@ type BusinessChainPacket struct {
 	Summaries           []FunctionSecuritySummary   `json:"navigation_summaries"`
 	References          []RepositorySourceReference `json:"source_references"`
 	Gaps                []string                    `json:"gaps,omitempty"`
-	// Repository-wide facts the host established by searching all scanned
-	// source (for example whether any tenant scoping exists); not verdicts.
+	// Navigation hints based on pattern matches in readable selected source.
 	RepositoryFacts []string `json:"repository_facts,omitempty"`
 }
 
@@ -165,7 +165,7 @@ Navigation summaries are local syntactic hints, NOT security evidence. A guard n
 Return ONE JSON object: {"job_id":"exact job id","checks":[{"dimension":"one of six dimensions","status":"no_issue_observed|candidate|unknown|not_applicable","reason":"中文理由","evidence":[{"evidence_id":"exact host ID from supplied source","evidence_line":123,"role":"proof or counterexample role"}]}],"findings":[],"evidence_requests":[],"additional_context_requests":[]}.
 Every dimension must appear exactly once. no_issue_observed is only a bounded audit observation, NEVER proof of global safety. A non-unknown check (including not_applicable) needs real quoted source, not a summary: cite the actual operation establishing its bounded applicability; otherwise use unknown. Code uses ORIGINAL_LINE | source: quote source without the prefix, and use that original line, not the excerpt offset. Use unknown for missing code or unresolved deployment facts. Each remaining LOCAL source gap needs an actionable evidence_requests target; a prose reason without a retrieval target cannot drive lookup. External deployment/runtime facts may remain unknown without invented local requests. Request exact local source with evidence_requests [{"kind":"search_files|search_declarations|search_schema|callers|source|service_callee|policy|mapper_query|global_auth_config|database_constraint|transaction_locking|tenant_plugin|payment_callback_validation","file_path":"...","symbol":"...","line":1,"end_line":20}]. If the file boundary is not known, use line=0 without end_line to request complete source rather than guessing an interval. Do not invent paths. inventory_feedback is host navigation feedback, not security proof; use real paths from it and source_references. source_continuations are unfinished exact intervals.
 evidence_requests are BLOCKING sources still necessary to support the current bounded checks or a concrete candidate's call binding. Request the missing caller/model/policy, not the already-supplied sink or navigation list. Put only optional broader background investigations that do not affect any current check or candidate in additional_context_requests. This classification must reflect the actual source boundary; do not move a required source to additional_context_requests to finish. Unknown checks, missing exact intervals and unresolved required proof remain incomplete. source_lookup_review is host source-availability feedback, not proof: read its current_source in packet.source_references, do not infer protection from a filename or fingerprint.
-tenant_isolation concerns source that scopes data by tenant, organization, company or workspace. packet.repository_facts states what the host found across all scanned source (tenant scope, global Filter/Interceptor/Middleware, transaction manager/middleware, Laravel Gates). When it reports no tenant scoping, mark tenant_isolation not_applicable quoting a supplied query/model; single-tenant deployment is not a source defect. User-level isolation belongs to object_ownership. When repository_facts confirms no global HTTP transaction/idempotency middleware or custom PlatformTransactionManager exists, do not search for absent middleware/beans or keep transaction_boundary unknown for imaginary global wrappers—evaluate supplied chain code directly.
+tenant_isolation concerns source that scopes data by tenant, organization, company or workspace. packet.repository_facts describes pattern matches in readable selected source. Only mark tenant_isolation not_applicable when supplied evidence establishes that this dimension does not apply. A missing identifier, middleware name or bean pattern cannot establish the tenancy model, deployment configuration or transaction boundary. User-level isolation belongs to object_ownership.
 When inventory_feedback reports an absent path or declaration, this establishes only the reported search scope, not that the feature is absent or safe. Follow actual route/registration/import/caller source and local overrides. Do not repeatedly guess equivalent filenames. Required dependency implementation or runtime facts remain unknown; never mark a check not_applicable merely because a framework method or guessed file cannot be retrieved.
 Only produce findings for concrete supported risks, not one candidate per unchecked dimension. Findings must include file_path, line_number, code_snippet (an exact source line), title, description, category, cwe, severity and suggestion in Chinese, plus real chain_nodes when available. These findings will undergo independent Analyzer/Confirmer review. Return findings:[] for no candidate; never write a fake "safe" or "unknown" vulnerability. Do not use outside benchmark labels or previous verdicts.`
 
@@ -188,9 +188,17 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	// can retain an unknown check (e.g. candidate verification deferred);
 	// those are reported separately as unknown_checks_all.
 	failed, unknown, unknownAll, externalUnknown, calls, candidates := 0, 0, 0, 0, 0, 0
+	externalOnlyIncomplete := 0
 	for _, result := range results {
 		if result.Status != "completed" {
 			failed++
+			// The last request can need deployment data while another check
+			// still has an unclassified gap. Count the whole job as external
+			// only if every unknown check has validated external evidence scope.
+			if len(result.Checks) > 0 && businessChainPrimaryReason(result) == "external_evidence" &&
+				result.ExternalUnknownChecks == businessChainUnknownCount(result.Checks) {
+				externalOnlyIncomplete++
+			}
 		}
 		for _, check := range result.Checks {
 			if check.Status == "unknown" {
@@ -207,7 +215,6 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	}
 	gapCounts, gapSummary := businessChainIncompleteSummary(results)
 	detailCounts, detailSummary := businessChainIncompleteDetails(results)
-	externalOnlyIncomplete := gapCounts["external_evidence"]
 	localIncomplete := failed - externalOnlyIncomplete
 	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "local_incomplete": localIncomplete, "external_only_incomplete": externalOnlyIncomplete, "unknown_checks": unknown, "unknown_checks_counting": "incomplete_jobs_only", "unknown_checks_all": unknownAll, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
 	output.Summary += fmt.Sprintf("；独立业务链审计 %d/%d 完成，新增候选 %d", len(results)-failed, len(results), candidates)
@@ -221,8 +228,8 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 			details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + detailSummary
 		}
 		splitNote := ""
-		if externalOnlyIncomplete > 0 {
-			splitNote = fmt.Sprintf("，其中 %d 个已完成本地源码审计、仅待补充外部/部署/业务规则，%d 个存在本地检索/契约/执行未闭合", externalOnlyIncomplete, localIncomplete)
+		if gapCounts["external_evidence"] > 0 {
+			splitNote = fmt.Sprintf("，其中 %d 个任务的剩余缺口均指向扫描范围外的证据，其余 %d 个任务仍有本地检索、校验、执行或范围待确定的缺口", externalOnlyIncomplete, localIncomplete)
 		}
 		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成%s（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点", failed, splitNote, gapSummary, unknown, details))
 	}
@@ -326,6 +333,12 @@ func BusinessChainStateTerminal(saved BusinessChainState, job BusinessChainJob) 
 	if saved.Result.Failure != nil && saved.Result.Failure.Kind == "source_not_in_scan" {
 		return reusableBusinessChainAbsentSource(saved, job.Entry.FilePath)
 	}
+	if saved.Result.Failure != nil && saved.Result.Failure.Kind == "external_evidence" {
+		failure := classifyAuditFailure(saved.Result.Gaps)
+		return !saved.Result.Failure.Retryable && len(saved.Continuations) == 0 &&
+			!hasBlockingExternalPacketGaps(saved.Packet.Gaps, saved.Packet.References...) &&
+			failure != nil && failure.Kind == "external_evidence"
+	}
 	return saved.Result.Status == "completed" || saved.Result.Failure != nil && !saved.Result.Failure.Retryable
 }
 
@@ -373,6 +386,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result = saved.Result
 		result.Status = "incomplete"
 		result.Gaps, result.Failure = nil, nil
+		result.NextAction = ""
 		packet, working, decisionReady = saved.Packet, saved.Working, saved.DecisionReady
 		round, roundRepairs = saved.Round, saved.RoundRepairs
 		sourceGaps, feedback, feedbackSeen, continuations = saved.SourceGaps, saved.Feedback, saved.FeedbackSeen, saved.Continuations
@@ -560,7 +574,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		}
 		externalOnly := func(checks []BusinessChainCheck) bool {
 			return len(decision.Requests) == 0 && len(continuations) == 0 &&
-				!hasOutstandingChainSource(packet) && !hasBlockingExternalPacketGaps(packet.Gaps) &&
+				!hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) &&
 				businessChainAllUnknownsExternal(checks) &&
 				validatedBusinessChainExternalUnknowns(checks, packet.References) == businessChainUnknownCount(checks)
 		}
@@ -668,6 +682,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			lookup, discoveredRequests = resolveDiscoveredEvidence(ctx, anchor, lookup, input.ResolveFindingEvidence)
 			requests = prioritizeExactRecoveryRequests(append(requests, discoveredRequests...))
 			lookup, requests = drainEvidencePages(ctx, anchor, lookup, requests, input.ResolveFindingEvidence)
+			includeSkippedLookupMisses(&lookup, repeatedFailed)
 		}
 		// The resolver normally filters Seen. Enforce progress here too, so a
 		// repeated source payload cannot keep the audit alive by itself.
@@ -753,10 +768,17 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			// repository (e.g. table DDL that only exists in the deployed
 			// database). That is an external-evidence stop, not a local
 			// retrieval stall.
-			if businessChainMissingAllExternal(lookup.Missing) && len(lookup.Continuations) == 0 && !hasOutstandingChainSource(packet) {
-				result.NextAction = "supply_external_evidence"
-				result.Gaps = append(result.Gaps, "chain_external_evidence_required")
-				return result
+			if lookupOnlyNeedsExternalEvidence(lookup) {
+				if !hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) {
+					result.NextAction = "supply_external_evidence"
+					result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+					return result
+				}
+				for _, gap := range packet.Gaps {
+					if !chainSourceWindowCovered(gap, packet.References) {
+						result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{gap})
+					}
+				}
 			}
 			if onlyRepeatedFailures {
 				result.Gaps = append(result.Gaps, failedLookupGap)
@@ -1089,13 +1111,42 @@ const BusinessChainPageCapPrefix = "source_window_capped:"
 // external evidence (external_evidence_required:<kind>:<subject>).
 const ExternalEvidenceRequiredPrefix = "external_evidence_required:"
 
+func isVendorOutsideSelectionGap(gap string) bool {
+	p, ok := strings.CutPrefix(gap, "outside_scan_selection:")
+	if !ok {
+		return false
+	}
+	norm := "/" + strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")))
+	return strings.Contains(norm, "/vendor/") || strings.Contains(norm, "/node_modules/")
+}
+
 func businessChainMissingAllExternal(missing []string) bool {
 	for _, m := range missing {
-		if !strings.HasPrefix(m, ExternalEvidenceRequiredPrefix) {
+		if !strings.HasPrefix(m, ExternalEvidenceRequiredPrefix) && !isVendorOutsideSelectionGap(m) {
 			return false
 		}
 	}
 	return len(missing) > 0
+}
+
+func lookupOnlyNeedsExternalEvidence(lookup EvidenceLookupResult) bool {
+	if len(lookup.Continuations) != 0 || !businessChainMissingAllExternal(lookup.Missing) {
+		return false
+	}
+	for _, status := range lookup.RequestStatuses {
+		switch status.Status {
+		case "failed", "ambiguous", "partial":
+			return false
+		case "not_found":
+			if len(status.Missing) == 0 {
+				return false
+			}
+		}
+		if len(status.Missing) > 0 && !businessChainMissingAllExternal(status.Missing) {
+			return false
+		}
+	}
+	return true
 }
 
 func dropPageCappedChainSource(missing, sourceGaps []string, continuations []EvidenceRequest) ([]string, []EvidenceRequest) {
@@ -1137,9 +1188,15 @@ func dropPageCappedChainSource(missing, sourceGaps []string, continuations []Evi
 	return gaps, kept
 }
 
-func hasBlockingExternalPacketGaps(gaps []string) bool {
+func hasBlockingExternalPacketGaps(gaps []string, refs ...RepositorySourceReference) bool {
 	for _, gap := range gaps {
-		if strings.HasPrefix(gap, BusinessChainPageCapPrefix) || gap == "chain_navigation_window" {
+		if chainSourceWindowCovered(gap, refs) ||
+			strings.HasPrefix(gap, BusinessChainPageCapPrefix) ||
+			strings.HasPrefix(gap, "lookup_page_cap:") ||
+			strings.HasPrefix(gap, ExternalEvidenceRequiredPrefix) ||
+			gap == "chain_navigation_window" ||
+			gap == "inventory_not_found" ||
+			isVendorOutsideSelectionGap(gap) {
 			continue
 		}
 		return true

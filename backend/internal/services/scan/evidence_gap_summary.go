@@ -6,7 +6,47 @@ import (
 	"strings"
 
 	"github.com/aicr/platform/internal/models"
+	"github.com/aicr/platform/internal/services/ai"
 )
+
+func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
+	const unspecified = "本轮未新增证据，验证仍待完成"
+	if len(steps) == 0 {
+		return unspecified
+	}
+	// Earlier rounds may have resolved their misses. Only the terminal
+	// lookup and its request-level statuses describe this stop.
+	last := steps[len(steps)-1]
+	var reasons []string
+	addGap := func(gap string) {
+		if label := ai.EvidenceLookupGapLabel(gap); label != "" {
+			reasons = appendUniqueString(reasons, label)
+		}
+	}
+	for _, gap := range last.Missing {
+		addGap(gap)
+	}
+	alreadyAvailable := len(last.RequestStatuses) > 0
+	for _, status := range last.RequestStatuses {
+		for _, gap := range status.Missing {
+			addGap(gap)
+		}
+		if status.Status != "already_supplied" && status.Status != "inventoried" {
+			alreadyAvailable = false
+		}
+	}
+	if len(reasons) > 0 {
+		sort.Strings(reasons)
+		return strings.Join(reasons, "、")
+	}
+	if alreadyAvailable {
+		if len(last.RepeatedFailedRequests) > 0 {
+			return "重复请求已知未命中目标，其余请求仅涉及已提供源码或清单"
+		}
+		return "本轮仅涉及已提供源码或清单，验证仍待完成"
+	}
+	return unspecified
+}
 
 func automatedEvidenceGapLabel(f models.Finding) string {
 	if trace := recoveryTraceFromMetadata(f.FindingMetadata); trace != nil && trace.Blocked {
@@ -16,14 +56,7 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 		case "input_budget_exhausted", "no_new_evidence_after_compaction":
 			return "证据输入窗口不足"
 		case "no_new_evidence":
-			for _, step := range trace.Steps {
-				for _, gap := range step.Missing {
-					if strings.HasPrefix(gap, "selected_extension_absent:") {
-						return "指定模块的扫描文件中缺少所请求类型的源码，仍需补证"
-					}
-				}
-			}
-			return "请求的本地证据尚未检索完整"
+			return noNewEvidenceLabel(trace.Steps)
 		case "integrity_repair_incomplete":
 			return "注释反证的源码复核尚未完成"
 		case "round_limit":

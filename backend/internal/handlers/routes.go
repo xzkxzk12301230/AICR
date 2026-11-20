@@ -88,6 +88,7 @@ func (h *Handler) registerAuthenticatedRoutes(r *gin.Engine) {
 	authed := r.Group("/api/v1")
 	authed.Use(middleware.JWTAuth(h.DB))
 	authed.Use(middleware.AuditLog(h.DB))
+	h.registerSBOMRoutes(authed)
 	{
 		// 用户信息
 		// Role lists live in access_scope.go. canWrite: project/scan/config

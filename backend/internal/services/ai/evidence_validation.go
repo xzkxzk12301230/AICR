@@ -154,7 +154,7 @@ func verificationRepairErrors(f FindingInput, d findingVerificationDecision) []s
 		errors = append(errors, "defense_effectiveness: unresolved; inspect relevant guards or request exact missing source")
 	}
 	if findingClaimsCleartextStorage(f) && !storageDecisionHasWrite(f, d) {
-		errors = append(errors, "persistence_mapping: missing source-backed write operation; a field declaration, VARCHAR or ORM annotation is not plaintext storage proof; inspect the exact writer and transform")
+		errors = append(errors, `persistence_mapping: missing source-backed write operation; a field declaration, VARCHAR or ORM annotation is not plaintext storage proof; include a chain_node with role="sink" (or "effect"/"commit", NOT "propagation") quoting the exact supplied persistence write call (e.g. insert/save/update/setItem) or request the writer`)
 	}
 	if findingUsesLogicEvidence(f) {
 		nodes := d.ChainNodes

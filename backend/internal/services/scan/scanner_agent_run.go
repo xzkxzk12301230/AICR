@@ -497,10 +497,16 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	if !taskHasExplicitBusinessChainBudget(task.Config) && runtime.ContextWindow > 32768 && chainLimits.MaxReservedTokens < 2048000 {
 		chainLimits.MaxReservedTokens = 2048000
 	}
+	var repoFacts []string
+	if tenantFact := evidenceResolver.tenantScopeFact(baseCtx); tenantFact != "" {
+		repoFacts = append(repoFacts, tenantFact)
+	}
+	repoFacts = append(repoFacts, evidenceResolver.repositoryArchitectureFacts(baseCtx)...)
 	input := ai.AgentInput{
 		BusinessChainLimits: chainLimits,
 		BusinessInvariants:  parseScanSelection(task.Config).BusinessInvariants,
 		DependencyFacts:     evidenceResolver.dependencyFacts(""),
+		RepositoryFacts:     repoFacts,
 		// The physical workspace contains the task UUID. It is not usable by the
 		// remote model and made otherwise identical paired scans receive
 		// different prompts (and therefore different seeded generations).
