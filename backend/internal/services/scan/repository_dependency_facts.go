@@ -58,7 +58,8 @@ func parseDependencyFacts(p, code string) []ai.RepositoryDependencyFact {
 func dependencyFactsForPackages(p, code string, included map[string]bool) []ai.RepositoryDependencyFact {
 	facts := []ai.RepositoryDependencyFact{}
 	add := func(name, version, kind string) {
-		if (included != nil && !included[name]) || (included != nil && len(version) > 128) || len(version) > 256 || strings.TrimSpace(version) == "" {
+		version = strings.TrimSpace(version)
+		if (included != nil && !included[name]) || (included != nil && len(version) > 128) || len(version) > 256 || (version == "" && (included != nil || path.Base(p) != "pom.xml")) {
 			return
 		}
 		facts = append(facts, ai.RepositoryDependencyFact{Manifest: p, Scope: path.Dir(p), Package: name, Version: version, VersionKind: kind})
@@ -120,17 +121,7 @@ func dependencyFactsForPackages(p, code string, included map[string]bool) []ai.R
 			}
 		}
 	case "pom.xml":
-		var doc struct {
-			Dependencies []struct {
-				Group    string `xml:"groupId"`
-				Artifact string `xml:"artifactId"`
-				Version  string `xml:"version"`
-			} `xml:"dependencies>dependency"`
-		}
-		if xml.Unmarshal([]byte(code), &doc) != nil {
-			return nil
-		}
-		for _, d := range doc.Dependencies {
+		for _, d := range directPOMDependencies([]byte(code)) {
 			add(d.Group+":"+d.Artifact, d.Version, "declared_constraint")
 		}
 	}
@@ -141,6 +132,35 @@ func dependencyFactsForPackages(p, code string, included map[string]bool) []ai.R
 		return facts[i].Version < facts[j].Version
 	})
 	return facts
+}
+
+type pomDependency struct {
+	Group      string `xml:"groupId"`
+	Artifact   string `xml:"artifactId"`
+	Version    string `xml:"version,omitempty"`
+	Classifier string `xml:"classifier,omitempty"`
+	Type       string `xml:"type,omitempty"`
+	Scope      string `xml:"scope"`
+}
+
+// A dependencyManagement entry supplies a default. Only dependencies under
+// the project itself establish a direct declaration and its runtime/test scope.
+func directPOMDependencies(raw []byte) []pomDependency {
+	var doc struct {
+		Dependencies []pomDependency `xml:"dependencies>dependency"`
+	}
+	if xml.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	deps := doc.Dependencies[:0]
+	for _, d := range doc.Dependencies {
+		d.Group, d.Artifact = strings.TrimSpace(d.Group), strings.TrimSpace(d.Artifact)
+		d.Version, d.Scope = strings.TrimSpace(d.Version), strings.TrimSpace(d.Scope)
+		if d.Group != "" && d.Artifact != "" {
+			deps = append(deps, d)
+		}
+	}
+	return deps
 }
 
 func (r *repositoryEvidenceResolver) prepareDependencyFacts(ctx context.Context, findings []ai.FindingInput) []ai.FindingInput {

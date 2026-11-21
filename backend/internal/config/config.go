@@ -157,6 +157,8 @@ type AppConfig struct {
 	SandboxWorkspaceRoot         string
 	SandboxHostWorkspaceRoot     string
 	SandboxTrivyCacheVolume      string
+	SandboxMavenRepositoryVolume string
+	SBOMMavenLicenseCatalog      string
 	// SandboxRuntime selects the OCI runtime for every sandbox container
 	// (e.g. runsc for gVisor). SandboxExecRuntime overrides it for containers
 	// that execute model-written verification code.
@@ -299,6 +301,8 @@ func Load() error {
 		SandboxWorkspaceRoot:         getEnv("SANDBOX_WORKSPACE_ROOT", ""),
 		SandboxHostWorkspaceRoot:     getEnv("SANDBOX_HOST_WORKSPACE_ROOT", ""),
 		SandboxTrivyCacheVolume:      getEnv("SANDBOX_TRIVY_CACHE_VOLUME", "aicr-trivy-cache"),
+		SandboxMavenRepositoryVolume: getEnv("SANDBOX_MAVEN_REPOSITORY_VOLUME", ""),
+		SBOMMavenLicenseCatalog:      getEnv("SBOM_MAVEN_LICENSE_CATALOG", ""),
 		SandboxRuntime:               getEnv("SANDBOX_RUNTIME", ""),
 		SandboxExecRuntime:           getEnv("SANDBOX_EXEC_RUNTIME", ""),
 		SandboxDBUpdateHours:         getEnvInt("SANDBOX_DB_UPDATE_HOURS", 24),

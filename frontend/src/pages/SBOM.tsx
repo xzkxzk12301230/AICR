@@ -10,7 +10,7 @@ import PageHeader from '@/components/PageHeader'
 type Params = Record<string, string>
 type Page<T> = { items: T[]; total: number; snapshot?: Snapshot }
 type Snapshot = { id: string; project_id: string; scan_id: string; branch: string; commit_sha: string; created_at: string; is_latest: boolean; total_components: number }
-type Component = { id: string; repository: string; name: string; version: string; version_constraint?: string; ecosystem: string; purl: string; usage_status: string; scope: string; dependency_type: string; usage_evidence: string[]; manifest_path: string; license_spdx: string; license_raw: string; license_risk: string; project_id: string; project_name: string; owner: string; department: string; branch: string; commit_sha: string }
+type Component = { id: string; repository: string; name: string; version: string; version_constraint?: string; ecosystem: string; purl: string; usage_status: string; scope: string; dependency_type: string; usage_evidence: string[]; manifest_path: string; license_spdx: string; license_raw: string; license_source?: string; license_risk: string; project_id: string; project_name: string; owner: string; department: string; branch: string; commit_sha: string }
 type Group = { name: string; ecosystem: string; project_count: number; in_use_projects: number; version_count: number }
 type License = { license_spdx: string; license_risk: string; component_count: number; project_count: number }
 type Overview = { covered_projects: number; components: number; in_use_ratio: number; high: number; unknown: number }
@@ -86,13 +86,14 @@ function Details({ filters, project, onSnapshot }: { filters: Params; project?: 
         { key: 'purl', label: 'PURL', children: row.purl || '—' },
         { key: 'refs', label: l('evidence'), children: row.usage_evidence?.length ? row.usage_evidence.map(p => <div key={p}><code>{p}</code></div>) : l('noEvidence') },
         { key: 'scope', label: l('dependency'), children: [l('kind.' + row.dependency_type), l('scope.' + row.scope)].join(' · ') },
-        { key: 'license', label: l('raw'), children: row.license_raw || '—' },
+        { key: 'license', label: l('raw'), children: row.license_raw || l('noLicenseDeclaration') },
+        ...(row.license_source ? [{ key: 'licenseSource', label: l('licenseSource'), children: row.license_source }] : []),
         { key: 'branch', label: l('revision'), children: [row.repository, row.branch, row.commit_sha].filter(Boolean).join(' · ') || '—' },
         { key: 'team', label: l('owner'), children: [row.owner, row.department].filter(Boolean).join(' · ') || '—' },
         { key: 'history', label: l('findings'), children: <Link to={'/findings?' + new URLSearchParams({ project_id: row.project_id, component: row.name, manifest: row.manifest_path })}>{l('viewFindings')}</Link> },
       ]} /> }}
       columns={[
-        { title: l('name'), dataIndex: 'name' }, { title: l('version'), render: (_, r) => r.version || (r.version_constraint ? l('declared') + ' ' + r.version_constraint : '—') },
+        { title: l('name'), dataIndex: 'name' }, { title: l('version'), render: (_, r) => r.version || (r.version_constraint ? l('declared') + ' ' + r.version_constraint : l('unresolvedVersion')) },
         ...(!project ? [{ title: l('project'), render: (_: unknown, r: Component) => <Link to={'/sbom?project_id=' + r.project_id}>{r.project_name}</Link> }] : []),
         { title: l('usage'), render: (_, r) => <Tag color={colors[r.usage_status]}>{l('status.' + r.usage_status)}</Tag> },
         { title: l('license'), dataIndex: 'license_spdx' },

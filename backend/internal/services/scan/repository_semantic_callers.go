@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -200,37 +201,91 @@ func (r *repositoryEvidenceResolver) semanticCallerEvidenceWithFinding(ctx conte
 			}
 		}
 
-		var allCalls []*semanticCall
+		targetIDs := make([]string, 0, len(targetIDSet))
 		for tid := range targetIDSet {
-			allCalls = append(allCalls, r.index.incoming[tid]...)
+			targetIDs = append(targetIDs, tid)
+		}
+		sort.Strings(targetIDs)
+
+		var exactCalls []*semanticCall
+		var polyCalls []*semanticCall
+		for _, tid := range targetIDs {
+			for _, call := range r.index.incoming[tid] {
+				if len(call.targets) == 1 {
+					exactCalls = append(exactCalls, call)
+				} else {
+					polyCalls = append(polyCalls, call)
+				}
+			}
 		}
 
-		var scopedRefs []ai.RepositorySourceReference
-		var allRefs []ai.RepositorySourceReference
+		// Also resolve fluent-chained calls (e.g. app(Svc::class)->withX(...)->execute(...))
+		// whose preceding call uniquely resolved to a method returning self/static/target.class.
+		isPHP := target.class != nil && target.class.source != nil && target.class.source.language == "php"
+		isJavaStatic := target.class != nil && target.class.source != nil && target.class.source.language == "java" && semanticMethodIsStatic(target)
+		var chainedExactCalls []*semanticCall
+		if target.class != nil && target.class.source != nil {
+			for _, method := range r.index.sortedMethods() {
+				if method.class == nil || method.class.source == nil || method.class.source.language != target.class.source.language {
+					continue
+				}
+				for _, call := range method.calls {
+					if len(call.targets) != 0 || call.receiverType != "" {
+						continue
+					}
+					if call.name != target.name && !(isPHP && strings.EqualFold(call.name, target.name)) {
+						continue
+					}
+					if len(call.args) < target.minArgs || (!target.variadic && len(call.args) > len(target.params)) {
+						continue
+					}
+					chainedType := r.chainedCallReceiverType(call)
+					if chainedType == "" {
+						continue
+					}
+					if r.receiverTypeMatchesTargetClass(chainedType, target.class) {
+						chainedExactCalls = append(chainedExactCalls, call)
+					}
+				}
+			}
+		}
+
+		var scopedExactRefs, allExactRefs []ai.RepositorySourceReference
+		var scopedPolyRefs, allPolyRefs []ai.RepositorySourceReference
 		seenScoped := map[string]bool{}
 		seenAll := map[string]bool{}
-		ambiguous := false
-		for _, call := range allCalls {
-			if ctx.Err() != nil {
-				return scopedRefs, "调用方检索被中断，已返回的源码不代表完整覆盖。", "lookup_cancelled", true
-			}
-			caller := call.caller
-			ambiguous = ambiguous || len(call.targets) != 1
+		inScope := func(callerPath string) bool {
+			return path == "" || path == target.class.source.path || callerPathMatches(callerPath, path)
+		}
+		addExactRef := func(caller *semanticMethod, focusLine int, applicability string) {
 			ref := ai.RepositorySourceReference{
 				Kind: "symbol_reference_source", Symbol: caller.id, FilePath: caller.class.source.path,
-				Line: caller.line, EndLine: caller.endLine, FocusLine: call.line, Code: semanticMethodSource(caller),
-				Applicability: "indexed receiver/signature call candidate for " + target.id + "; inspect dispatch, arguments and reachability independently; does not prove runtime execution or safety",
+				Line: caller.line, EndLine: caller.endLine, FocusLine: focusLine, Code: semanticMethodSource(caller),
+				Applicability: applicability,
 			}
 			if !seenAll[caller.id] {
 				seenAll[caller.id] = true
-				allRefs = append(allRefs, ref)
+				allExactRefs = append(allExactRefs, ref)
 			}
-			if path == "" || path == target.class.source.path || callerPathMatches(caller.class.source.path, path) {
+			if inScope(caller.class.source.path) {
 				if !seenScoped[caller.id] {
 					seenScoped[caller.id] = true
-					scopedRefs = append(scopedRefs, ref)
+					scopedExactRefs = append(scopedExactRefs, ref)
 				}
 			}
+		}
+
+		for _, call := range exactCalls {
+			if ctx.Err() != nil {
+				return scopedExactRefs, "调用方检索被中断，已返回的源码不代表完整覆盖。", "lookup_cancelled", true
+			}
+			addExactRef(call.caller, call.line, "indexed receiver/signature call candidate for "+target.id+"; inspect dispatch, arguments and reachability independently; does not prove runtime execution or safety")
+		}
+		for _, call := range chainedExactCalls {
+			if ctx.Err() != nil {
+				return scopedExactRefs, "调用方检索被中断，已返回的源码不代表完整覆盖。", "lookup_cancelled", true
+			}
+			addExactRef(call.caller, call.line, "indexed fluent-chained receiver/signature call candidate for "+target.id+"; inspect fluent return type, arguments and reachability independently; does not prove runtime execution or safety")
 		}
 		// Include Laravel job_dispatch callers (e.g. Service::dispatch / dispatchSync)
 		// bound to this job/service's __construct, handle, or execute method.
@@ -252,22 +307,87 @@ func (r *repositoryEvidenceResolver) semanticCallerEvidenceWithFinding(ctx conte
 			if caller == nil {
 				continue
 			}
+			addExactRef(caller, b.line, "indexed Laravel job/service dispatch site for "+target.id+"; inspect dispatch payload, queue/sync semantics and authorization independently")
+		}
+
+		hasExactBound := len(allExactRefs) > 0
+		ambiguous := false
+		for _, call := range polyCalls {
+			if ctx.Err() != nil {
+				return append(scopedExactRefs, scopedPolyRefs...), "调用方检索被中断，已返回的源码不代表完整覆盖。", "lookup_cancelled", true
+			}
+			caller := call.caller
+			isAncestor := target.body >= 0 && target.class != nil && caller.class != nil && r.index.extendsClass(target.class, caller.class.qualified, map[string]bool{})
+			// When concrete exact bound callers exist (e.g. (new Service)->execute() or
+			// Service::dispatch()), do not let unrelated polymorphic interface callers
+			// or inherited base-class wrappers (e.g. QueuableService#handle calling
+			// $this->execute()) poison the result with reference_dispatch_ambiguous.
+			if hasExactBound && target.body >= 0 {
+				if !isAncestor && !sourceReferencesClass(caller.class.source, target.class) {
+					continue
+				}
+			} else {
+				ambiguous = true
+			}
+			app := "indexed receiver/signature call candidate for " + target.id + "; inspect dispatch, arguments and reachability independently; does not prove runtime execution or safety"
+			if isAncestor {
+				app = "inherited base-class dispatch in " + caller.class.qualified + " calling " + target.name + "; verify concrete dispatchers/producers of " + target.class.name + " independently"
+			} else if len(call.targets) > 1 {
+				app = fmt.Sprintf("polymorphic call candidate (%d possible targets including %s); inspect runtime receiver and dispatch independently", len(call.targets), target.id)
+			}
 			ref := ai.RepositorySourceReference{
 				Kind: "symbol_reference_source", Symbol: caller.id, FilePath: caller.class.source.path,
-				Line: caller.line, EndLine: caller.endLine, FocusLine: b.line, Code: semanticMethodSource(caller),
-				Applicability: "indexed Laravel job/service dispatch site for " + target.id + "; inspect dispatch payload, queue/sync semantics and authorization independently",
+				Line: caller.line, EndLine: caller.endLine, FocusLine: call.line, Code: semanticMethodSource(caller),
+				Applicability: app,
 			}
 			if !seenAll[caller.id] {
 				seenAll[caller.id] = true
-				allRefs = append(allRefs, ref)
+				allPolyRefs = append(allPolyRefs, ref)
 			}
-			if path == "" || path == target.class.source.path || callerPathMatches(caller.class.source.path, path) {
+			if inScope(caller.class.source.path) {
 				if !seenScoped[caller.id] {
 					seenScoped[caller.id] = true
-					scopedRefs = append(scopedRefs, ref)
+					scopedPolyRefs = append(scopedPolyRefs, ref)
 				}
 			}
 		}
+
+		// When exact bound callers exist for a concrete method, also attach any
+		// compatible unbound calls ONLY from other files that explicitly reference
+		// or import the target class (without flipping to reference_dispatch_ambiguous).
+		if hasExactBound && target.body >= 0 && target.class != nil && target.class.source != nil {
+			for _, method := range r.index.sortedMethods() {
+				if method.class == nil || method.class.source == nil || method.class.source.language != target.class.source.language {
+					continue
+				}
+				if method.class.source.path == target.class.source.path || seenAll[method.id] {
+					continue
+				}
+				if !sourceReferencesClass(method.class.source, target.class) {
+					continue
+				}
+				focus := 0
+				for _, call := range method.calls {
+					if len(call.targets) != 0 {
+						continue
+					}
+					if call.name != target.name && !(isPHP && strings.EqualFold(call.name, target.name)) {
+						continue
+					}
+					if !r.unboundCallCompatibleWithTarget(call, target, isJavaStatic) {
+						continue
+					}
+					focus = call.line
+					break
+				}
+				if focus != 0 {
+					addExactRef(method, focus, "unbound same-name call in file referencing "+target.class.name+"; receiver/dispatch is unresolved and not proven to target "+target.id)
+				}
+			}
+		}
+
+		scopedRefs := append(scopedExactRefs, scopedPolyRefs...)
+		allRefs := append(allExactRefs, allPolyRefs...)
 
 		pathDowngraded := false
 		var refs []ai.RepositorySourceReference
@@ -285,12 +405,16 @@ func (r *repositoryEvidenceResolver) semanticCallerEvidenceWithFinding(ctx conte
 			// request must get the same navigation as a bare name. The
 			// candidates stay labelled as unbound same-name call sites (issue
 			// reference_dispatch_ambiguous), never as bound callers of target.
-			if candidates, issue := r.unboundCallerNavigation(ctx, target); len(candidates) > 0 || issue != "" {
+			if candidates, issue := r.unboundCallerNavigation(ctx, target, qualified, path); len(candidates) > 0 || issue != "" {
 				feedback := "已定位声明 " + target.id + "，但未绑定到静态调用方；返回同名未解析调用点作为导航（动态分派/容器注入仍需独立验证）。"
 				if qualified {
 					feedback = "已定位限定声明 " + target.id + "，但没有调用点能静态绑定到该限定标识；以下仅为接收者类型未解析的同名调用点（未绑定导航，不证明调用的是该声明），动态分派/容器注入仍需独立验证。"
 				}
 				return candidates, feedback, issue, true
+			}
+			if target.class != nil && target.class.source != nil && target.class.source.language == "java" {
+				lexRefs, lexFeedback, lexIssue := r.javaLexicalCallerFallback(ctx, target, path, qualified)
+				return lexRefs, lexFeedback, lexIssue, true
 			}
 			return nil, "已定位声明 " + target.id + "，但在指定范围内未找到能绑定到该声明的静态调用点；动态调用、反射和未解析接收者仍未知。", "reference_not_found", true
 		}
@@ -465,43 +589,497 @@ func (r *repositoryEvidenceResolver) rankCallerEntryEvidence(ctx context.Context
 
 // Bare-member requests historically allowed navigation to untyped call sites.
 // Preserve that source without promoting a same-name occurrence to a bound
-// call. Qualified identities never enter this fallback.
-func (r *repositoryEvidenceResolver) unboundCallerNavigation(ctx context.Context, target *semanticMethod) ([]ai.RepositorySourceReference, string) {
-	var refs []ai.RepositorySourceReference
-	sites := 0
+// call. When a qualified method shares a common name across many classes (e.g.
+// Laravel Service#execute), prefer unbound calls in files that reference or
+// import the target class instead of returning unrelated classes' calls.
+func (r *repositoryEvidenceResolver) unboundCallerNavigation(ctx context.Context, target *semanticMethod, qualified bool, scopePath string) ([]ai.RepositorySourceReference, string) {
+	var classAwareRefs, repoWideRefs []ai.RepositorySourceReference
+	classAwareSites, repoWideSites := 0, 0
+	isPHP := target.class != nil && target.class.source != nil && target.class.source.language == "php"
 	isJavaStatic := target.class != nil && target.class.source != nil && target.class.source.language == "java" && semanticMethodIsStatic(target)
+	declPath := ""
+	if target.class != nil && target.class.source != nil {
+		declPath = target.class.source.path
+	}
+	scoped := scopePath != "" && scopePath != declPath
+
 	for _, method := range r.index.sortedMethods() {
 		if ctx.Err() != nil {
-			return refs, "lookup_cancelled"
+			if len(classAwareRefs) > 0 {
+				return classAwareRefs, "lookup_cancelled"
+			}
+			return repoWideRefs, "lookup_cancelled"
 		}
-		focus := 0
+		if method.class == nil || method.class.source == nil || (target.class != nil && target.class.source != nil && method.class.source.language != target.class.source.language) {
+			continue
+		}
+		if scoped && !callerPathMatches(method.class.source.path, scopePath) {
+			continue
+		}
+		fileRefsClass := target.class != nil && sourceReferencesClass(method.class.source, target.class)
+		classFocus, repoFocus := 0, 0
 		for _, call := range method.calls {
-			if call.name != target.name || len(call.targets) != 0 {
+			if len(call.targets) != 0 {
 				continue
 			}
-			if !unboundCallCompatibleWithTarget(call, target, isJavaStatic) {
+			if call.name != target.name && !(isPHP && strings.EqualFold(call.name, target.name)) {
 				continue
 			}
-			sites++
-			if sites > symbolReferenceMaxSites {
-				return nil, "reference_search_ambiguous"
+			if !r.unboundCallCompatibleWithTarget(call, target, isJavaStatic) {
+				continue
 			}
-			if focus == 0 {
-				focus = call.line
+			if fileRefsClass || callReceiverMatchesClass(call, target.class) {
+				classAwareSites++
+				if classFocus == 0 {
+					classFocus = call.line
+				}
+			} else {
+				repoWideSites++
+				if repoFocus == 0 {
+					repoFocus = call.line
+				}
 			}
 		}
-		if focus != 0 {
-			refs = append(refs, ai.RepositorySourceReference{
+		if classFocus != 0 {
+			classAwareRefs = append(classAwareRefs, ai.RepositorySourceReference{
 				Kind: "symbol_reference_source", Symbol: method.id, FilePath: method.class.source.path,
-				Line: method.line, EndLine: method.endLine, FocusLine: focus, Code: semanticMethodSource(method),
+				Line: method.line, EndLine: method.endLine, FocusLine: classFocus, Code: semanticMethodSource(method),
+				Applicability: "unbound same-name call navigation only; receiver/dispatch is unresolved and this call is not proven to target " + target.id,
+			})
+		} else if repoFocus != 0 {
+			repoWideRefs = append(repoWideRefs, ai.RepositorySourceReference{
+				Kind: "symbol_reference_source", Symbol: method.id, FilePath: method.class.source.path,
+				Line: method.line, EndLine: method.endLine, FocusLine: repoFocus, Code: semanticMethodSource(method),
 				Applicability: "unbound same-name call navigation only; receiver/dispatch is unresolved and this call is not proven to target " + target.id,
 			})
 		}
 	}
-	if len(refs) > 0 {
-		return refs, "reference_dispatch_ambiguous"
+	if len(classAwareRefs) > 0 {
+		if classAwareSites > symbolReferenceMaxSites {
+			return nil, "reference_search_ambiguous"
+		}
+		return classAwareRefs, "reference_dispatch_ambiguous"
+	}
+	if len(repoWideRefs) > 0 {
+		// For a qualified class#method whose name is declared across many distinct
+		// classes (e.g. Service#execute, Importer#import), do not return unrelated
+		// files that neither import nor mention the target class.
+		if qualified && r.distinctDeclaringClasses(target) >= 3 {
+			return nil, ""
+		}
+		if repoWideSites > symbolReferenceMaxSites {
+			return nil, "reference_search_ambiguous"
+		}
+		return repoWideRefs, "reference_dispatch_ambiguous"
 	}
 	return nil, ""
+}
+
+func sourceReferencesClass(src *semanticSource, cls *semanticClass) bool {
+	if src == nil || cls == nil || cls.source == nil {
+		return false
+	}
+	if src.path == cls.source.path {
+		return true
+	}
+	cleanQualified := strings.TrimPrefix(cls.qualified, "\\")
+	for _, imported := range src.imports {
+		if strings.TrimPrefix(imported, "\\") == cleanQualified {
+			return true
+		}
+	}
+	for _, tok := range src.tokens {
+		if tok.kind == "identifier" && tok.text == cls.name {
+			return true
+		}
+	}
+	return false
+}
+
+func callReceiverMatchesClass(call *semanticCall, cls *semanticClass) bool {
+	if call == nil || cls == nil || call.receiver == "" {
+		return false
+	}
+	recv := strings.TrimSpace(call.receiver)
+	recv = strings.TrimPrefix(recv, "$this->")
+	recv = strings.TrimPrefix(recv, "this.")
+	recv = strings.TrimPrefix(recv, "$")
+	return recv != "" && strings.EqualFold(recv, cls.name)
+}
+
+func (r *repositoryEvidenceResolver) distinctDeclaringClasses(target *semanticMethod) int {
+	if target == nil || target.class == nil || target.class.source == nil {
+		return 0
+	}
+	isPHP := target.class.source.language == "php"
+	seen := map[string]bool{}
+	for _, m := range r.index.methodsByName[strings.ToLower(target.name)] {
+		if m.class == nil || m.class.source == nil || m.class.source.language != target.class.source.language {
+			continue
+		}
+		if m.name == target.name || (isPHP && strings.EqualFold(m.name, target.name)) {
+			seen[m.class.qualified+"@"+m.class.source.path] = true
+		}
+	}
+	return len(seen)
+}
+
+func (r *repositoryEvidenceResolver) chainedCallReceiverType(call *semanticCall) string {
+	return r.chainedCallReceiverTypeDepth(call, 0)
+}
+
+func (r *repositoryEvidenceResolver) chainedCallReceiverTypeDepth(call *semanticCall, depth int) string {
+	if depth > 6 || call == nil || call.caller == nil || call.caller.class == nil || call.caller.class.source == nil {
+		return ""
+	}
+	if call.receiverType != "" {
+		return r.index.qualifyType(call.caller.class.source, call.receiverType)
+	}
+	t := call.caller.class.source.tokens
+	if call.start < 0 || call.start >= len(t) || t[call.start].text != "(" || t[call.start].pair <= call.start {
+		return ""
+	}
+	prevEnd := t[call.start].pair
+	var prev *semanticCall
+	for _, c := range call.caller.calls {
+		if c.end == prevEnd && c != call {
+			prev = c
+			break
+		}
+	}
+	if prev == nil {
+		return ""
+	}
+	var pt *semanticMethod
+	if len(prev.targets) == 1 {
+		pt = prev.targets[0]
+	} else if len(prev.targets) == 0 && prev.receiverType == "" {
+		prevRecvType := r.chainedCallReceiverTypeDepth(prev, depth+1)
+		if prevRecvType != "" {
+			if classes := r.index.classes[prevRecvType]; len(classes) == 1 {
+				isPHP := call.caller.class.source.language == "php"
+				var matches []*semanticMethod
+				for _, m := range classes[0].methods {
+					if m.name == prev.name || (isPHP && strings.EqualFold(m.name, prev.name)) {
+						matches = append(matches, m)
+					}
+				}
+				if len(matches) == 1 {
+					pt = matches[0]
+				}
+			}
+		}
+	}
+	if pt == nil {
+		return ""
+	}
+	rt := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(pt.returnType), "?"))
+	if rt == "" {
+		return ""
+	}
+	switch strings.ToLower(rt) {
+	case "self", "static", "$this":
+		return pt.class.qualified
+	case "void", "bool", "boolean", "int", "integer", "string", "float", "double", "array", "mixed", "object", "null", "never", "callable", "iterable":
+		return ""
+	}
+	return r.index.qualifyType(pt.class.source, rt)
+}
+
+func (r *repositoryEvidenceResolver) receiverTypeMatchesTargetClass(qualifiedType string, targetClass *semanticClass) bool {
+	if qualifiedType == "" || targetClass == nil {
+		return false
+	}
+	clean := strings.TrimPrefix(strings.Split(qualifiedType, "<")[0], "\\")
+	if clean == targetClass.qualified {
+		return true
+	}
+	for _, c := range r.index.classes[clean] {
+		if c.qualified == targetClass.qualified || r.index.extendsClass(c, targetClass.qualified, map[string]bool{}) {
+			return true
+		}
+	}
+	return false
+}
+
+const javaLexicalCallerMaxWindows = 4
+
+// When a Java callers lookup has no static bound callers, scan remaining
+// selected Java/JSP/XML files (masking comments/strings) to either surface
+// bounded lexical/unbound candidates (e.g. Spring *Component dynamic dispatch)
+// or prove zero lexical call references across the scanned source.
+func (r *repositoryEvidenceResolver) javaLexicalCallerFallback(ctx context.Context, target *semanticMethod, scopePath string, qualified bool) ([]ai.RepositorySourceReference, string, string) {
+	isJavaStatic := semanticMethodIsStatic(target)
+	declPath := target.class.source.path
+	scoped := scopePath != "" && scopePath != declPath
+
+	paths := make([]string, 0, len(r.allowed))
+	for p := range r.allowed {
+		if p == declPath {
+			continue
+		}
+		ext := strings.ToLower(path.Ext(p))
+		if ext != ".java" && ext != ".jsp" && ext != ".xml" {
+			continue
+		}
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+
+	var tier1, tier2 []symbolReferenceSite
+	rawRepoLexical := 0
+	rawScopedLexical := 0
+	for _, p := range paths {
+		if ctx.Err() != nil {
+			return nil, "调用方检索被中断，未完成指定范围检索。", "lookup_cancelled"
+		}
+		inScope := !scoped || callerPathMatches(p, scopePath)
+		sites, rawCount, receiverMatched := r.javaFileLexicalCallSites(p, target, isJavaStatic)
+		rawRepoLexical += rawCount
+		if inScope {
+			rawScopedLexical += rawCount
+		}
+		if !inScope || len(sites) == 0 {
+			continue
+		}
+		src := r.index.sources[p]
+		if receiverMatched || (src != nil && sourceReferencesClass(src, target.class)) || (src == nil && strings.Contains(r.source(p).code, target.class.name)) {
+			tier1 = append(tier1, sites...)
+		} else {
+			tier2 = append(tier2, sites...)
+		}
+	}
+
+	selected := tier1
+	if len(selected) == 0 && len(tier2) > 0 {
+		if !qualified || r.distinctDeclaringClasses(target) < 3 {
+			selected = tier2
+		}
+	}
+	if len(selected) > 0 {
+		sort.SliceStable(selected, func(i, j int) bool {
+			ri, rj := javaLexicalCallerPriority(selected[i].path), javaLexicalCallerPriority(selected[j].path)
+			if ri != rj {
+				return ri > rj
+			}
+			if selected[i].path != selected[j].path {
+				return selected[i].path < selected[j].path
+			}
+			return selected[i].line < selected[j].line
+		})
+		refs, _ := r.referenceWindows(target.name, selected)
+		totalWindows := len(refs)
+		if len(refs) > javaLexicalCallerMaxWindows {
+			refs = refs[:javaLexicalCallerMaxWindows]
+		}
+		for i := range refs {
+			refs[i].Applicability = "unbound lexical caller candidate for " + target.id + " (not a proven call binding); verify receiver type, interface/Spring component dispatch and reachability independently"
+		}
+		feedback := fmt.Sprintf("已定位声明 %s，未找到静态绑定的调用点；在其余已选源码中发现 %d 处词法/未绑定调用候选（已返回 %d 个导航窗口，仅作未绑定候选导航，不证明调用该声明；动态分派/Spring 组件注入仍需独立核验）。", target.id, totalWindows, len(refs))
+		return refs, feedback, "reference_dispatch_ambiguous"
+	}
+
+	if rawRepoLexical == 0 {
+		return nil, "已定位声明 " + target.id + "，但在指定范围内未找到能绑定到该声明的静态调用点；全仓其余已选源码中未发现该符号的词法调用引用（lexical_references=0）；仅反映静态源码范围，若存在反射或外部调用需另行核验。", "reference_not_found"
+	}
+	if scoped && rawScopedLexical == 0 {
+		return nil, "已定位声明 " + target.id + "，但在指定范围 " + scopePath + " 内未找到能绑定到该声明的静态调用点或词法调用引用；动态调用、反射和未解析接收者仍未知。", "reference_not_found"
+	}
+	if len(tier2) > 0 {
+		return nil, "已定位声明 " + target.id + "，但在指定范围内未找到能绑定到该声明的静态调用点；其余文件中仅存在未引用 " + target.class.name + " 的同名词法调用，动态调用、反射和未解析接收者仍未知。", "reference_not_found"
+	}
+	return nil, "已定位声明 " + target.id + "，但在指定范围内未找到能绑定到该声明的静态调用点；其余已选源码中的同名词法调用已静态绑定到其他类型或不满足静态方法调用形式，动态调用、反射和未解析接收者仍未知。", "reference_not_found"
+}
+
+func javaLexicalCallerPriority(p string) int {
+	base := strings.ToLower(path.Base(p))
+	switch {
+	case strings.Contains(base, "component"):
+		return 3
+	case strings.Contains(base, "controller") || strings.Contains(base, "resource") || strings.Contains(base, "action") || strings.Contains(base, "endpoint") || strings.Contains(base, "handler"):
+		return 2
+	case strings.HasSuffix(base, ".jsp"):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func (r *repositoryEvidenceResolver) javaFileLexicalCallSites(filePath string, target *semanticMethod, isJavaStatic bool) ([]symbolReferenceSite, int, bool) {
+	source := r.source(filePath)
+	if source.reason != "" || !strings.Contains(source.code, target.name) {
+		return nil, 0, false
+	}
+	ext := strings.ToLower(path.Ext(filePath))
+	if ext == ".java" {
+		src := r.index.sources[filePath]
+		var tokens []semanticToken
+		if src != nil && len(src.tokens) > 0 {
+			tokens = src.tokens
+		} else {
+			tokens, _ = lexSemanticSource(source.code)
+		}
+		methods := r.index.methodsByFile[filePath]
+		parsedCallByNameTok := map[int]*semanticCall{}
+		declNameTok := map[int]bool{}
+		for _, m := range methods {
+			if m.name == target.name {
+				limit := m.body
+				if limit < 0 || limit > len(tokens) {
+					limit = min(len(tokens), m.end+1)
+				}
+				for k := max(0, m.start); k < limit; k++ {
+					if tokens[k].kind == "identifier" && tokens[k].text == target.name && k+1 < len(tokens) && tokens[k+1].text == "(" {
+						declNameTok[k] = true
+						break
+					}
+				}
+			}
+			for _, c := range m.calls {
+				if c.name != target.name || c.end < 0 || c.end >= len(tokens) {
+					continue
+				}
+				openParen := tokens[c.end].pair
+				if openParen > 0 && openParen-1 < len(tokens) {
+					parsedCallByNameTok[openParen-1] = c
+				}
+			}
+		}
+		fileMentionsClass := src != nil && sourceReferencesClass(src, target.class)
+		var sites []symbolReferenceSite
+		rawCount := 0
+		receiverMatched := false
+		for i, tok := range tokens {
+			if tok.kind != "identifier" || tok.text != target.name {
+				continue
+			}
+			isCall := i+1 < len(tokens) && tokens[i+1].text == "("
+			isMethodRef := i > 0 && tokens[i-1].text == "::"
+			if !isCall && !isMethodRef {
+				continue
+			}
+			if declNameTok[i] {
+				continue
+			}
+			if isCall && tokens[i+1].pair > i+1 {
+				after := tokens[i+1].pair + 1
+				if after < len(tokens) && (tokens[after].text == "{" || tokens[after].text == "throws") {
+					continue
+				}
+			}
+			rawCount++
+			if c := parsedCallByNameTok[i]; c != nil {
+				if len(c.targets) > 0 {
+					continue
+				}
+				if c.receiverType != "" && src != nil && r.isIndexedUnrelatedClass(src, c.receiverType, target.class) {
+					continue
+				}
+			}
+			if isJavaStatic {
+				if i > 0 && (tokens[i-1].text == "." || tokens[i-1].text == "::") {
+					if i < 2 || (tokens[i-2].text != target.class.name && tokens[i-2].text != "this") {
+						continue
+					}
+				} else if !fileMentionsClass {
+					continue
+				}
+			}
+			if i >= 2 && (tokens[i-1].text == "." || tokens[i-1].text == "::") && strings.EqualFold(tokens[i-2].text, target.class.name) {
+				receiverMatched = true
+			}
+			sites = append(sites, symbolReferenceSite{path: filePath, line: tok.line})
+		}
+		return sites, rawCount, receiverMatched
+	}
+
+	masked := maskMarkupCommentsPreservingLines(source.code)
+	callRe := symbolCall(target.name)
+	var methodRefRe *regexp.Regexp
+	if ext == ".jsp" {
+		methodRefRe = regexp.MustCompile(`::\s*` + regexp.QuoteMeta(target.name) + `(?:$|[^A-Za-z0-9_$])`)
+	}
+	fileMentionsClass := strings.Contains(masked, target.class.name)
+	var sites []symbolReferenceSite
+	rawCount := 0
+	for i, line := range strings.Split(masked, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") {
+			continue
+		}
+		matched := referenceInCode(line, callRe) || (methodRefRe != nil && referenceInCode(line, methodRefRe))
+		if !matched {
+			continue
+		}
+		rawCount++
+		if isJavaStatic && !fileMentionsClass {
+			continue
+		}
+		sites = append(sites, symbolReferenceSite{path: filePath, line: i + 1})
+	}
+	return sites, rawCount, false
+}
+
+func (r *repositoryEvidenceResolver) isIndexedUnrelatedClass(src *semanticSource, receiverType string, targetClass *semanticClass) bool {
+	if src == nil || receiverType == "" || targetClass == nil {
+		return false
+	}
+	q := r.index.qualifyType(src, receiverType)
+	classes := r.index.classes[q]
+	if len(classes) == 0 {
+		return false
+	}
+	for _, c := range classes {
+		if c.qualified == targetClass.qualified {
+			return false
+		}
+		if r.index.extendsClass(c, targetClass.qualified, map[string]bool{}) || r.index.extendsClass(targetClass, c.qualified, map[string]bool{}) {
+			return false
+		}
+	}
+	return true
+}
+
+func maskMarkupCommentsPreservingLines(code string) string {
+	var b strings.Builder
+	b.Grow(len(code))
+	for i := 0; i < len(code); {
+		var endMarker string
+		switch {
+		case strings.HasPrefix(code[i:], "<!--"):
+			endMarker = "-->"
+			b.WriteString("    ")
+			i += 4
+		case strings.HasPrefix(code[i:], "<%--"):
+			endMarker = "--%>"
+			b.WriteString("    ")
+			i += 4
+		case strings.HasPrefix(code[i:], "/*"):
+			endMarker = "*/"
+			b.WriteString("  ")
+			i += 2
+		default:
+			b.WriteByte(code[i])
+			i++
+			continue
+		}
+		for i < len(code) {
+			if strings.HasPrefix(code[i:], endMarker) {
+				for k := 0; k < len(endMarker); k++ {
+					b.WriteByte(' ')
+				}
+				i += len(endMarker)
+				break
+			}
+			if code[i] == '\n' {
+				b.WriteByte('\n')
+			} else {
+				b.WriteByte(' ')
+			}
+			i++
+		}
+	}
+	return b.String()
 }
 
 func semanticMethodIsStatic(m *semanticMethod) bool {
@@ -522,6 +1100,16 @@ func semanticMethodIsStatic(m *semanticMethod) bool {
 		}
 	}
 	return false
+}
+
+func (r *repositoryEvidenceResolver) unboundCallCompatibleWithTarget(call *semanticCall, target *semanticMethod, isJavaStatic bool) bool {
+	if !unboundCallCompatibleWithTarget(call, target, isJavaStatic) {
+		return false
+	}
+	if chained := r.chainedCallReceiverType(call); chained != "" && !r.receiverTypeMatchesTargetClass(chained, target.class) {
+		return false
+	}
+	return true
 }
 
 func unboundCallCompatibleWithTarget(call *semanticCall, target *semanticMethod, isJavaStatic bool) bool {

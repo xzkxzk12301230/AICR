@@ -138,6 +138,24 @@ func TestBuildRunPrefixMountsTrivyCacheReadOnly(t *testing.T) {
 	}
 }
 
+func TestMavenRepositoryMountedOnlyForOfflineInventory(t *testing.T) {
+	m := &Manager{config: Config{Image: "sandbox:test", NetworkMode: "none", MavenRepositoryVolume: "ci-maven"}}
+	for _, tc := range []struct {
+		executable string
+		env        map[string]string
+		mounted    bool
+	}{
+		{"trivy", map[string]string{"HOME": SBOMMavenHome}, true},
+		{"trivy", nil, false},
+		{"other", map[string]string{"HOME": SBOMMavenHome}, false},
+	} {
+		args := strings.Join(m.buildToolRunArgs(tc.executable, t.TempDir(), tc.env, "none"), " ")
+		if strings.Contains(args, "type=volume,src=ci-maven,dst=/opt/sbom-maven/.m2/repository,readonly") != tc.mounted || !strings.Contains(args, "--network none") {
+			t.Fatalf("unexpected inventory mount: %s", args)
+		}
+	}
+}
+
 func TestBuildRunPrefixIsolatesEachExecution(t *testing.T) {
 	workspace := t.TempDir()
 	m := &Manager{config: Config{

@@ -248,6 +248,12 @@ func (x *dependencyReachabilityIndex) readPOM(file, rel string) {
 	if !ok {
 		return
 	}
+	if x.importEvidence != nil {
+		for _, d := range directPOMDependencies(raw) {
+			x.declare("maven", d.Group+":"+d.Artifact, rel, d.Scope == "test")
+		}
+		return
+	}
 	tag := func(body string, pattern *regexp.Regexp) string {
 		if match := pattern.FindStringSubmatch(body); len(match) > 1 {
 			return strings.TrimSpace(match[1])
@@ -393,7 +399,11 @@ func (x *dependencyReachabilityIndex) readImports(file, rel string) {
 		return
 	}
 	inGoImport := false
-	for number, line := range strings.Split(string(raw), "\n") {
+	code := string(raw)
+	if x.importEvidence != nil && (language == "java" || language == "kotlin") {
+		code = sinkCodeMask(code)
+	}
+	for number, line := range strings.Split(code, "\n") {
 		location := rel + ":" + strconv.Itoa(number+1)
 		if x.importEvidence != nil {
 			trimmed := strings.TrimSpace(line)
@@ -401,6 +411,7 @@ func (x *dependencyReachabilityIndex) readImports(file, rel string) {
 				continue
 			}
 			if configLike {
+				x.recordMavenConfig(line, location)
 				if m := configModulePattern.FindStringSubmatch(line); m != nil {
 					recordDependencyEvidence(x.configEvidence, strings.ToLower(m[1]), location)
 				}

@@ -173,6 +173,26 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 			!slices.ContainsFunc(src.tokens, func(tok semanticToken) bool { return occurrence.MatchString(tok.text) }) {
 			continue
 		}
+		// In Java, a comment or plain log/message string literal may mention a
+		// requested symbol that is neither a real Java identifier token nor a
+		// Spring MVC route mapping annotation. Accept local_lookup_unresolved
+		// without firing a false symbol_not_in_delivered_source violation.
+		if src := r.index.sources[path]; src != nil && src.language == "java" && len(src.tokens) > 0 &&
+			q.Kind == "source" &&
+			(slices.Contains(result.Missing, unresolvedLookupCode(q.Kind, q.Symbol, path)) ||
+				slices.Contains(result.Missing, unresolvedLookupCode(q.Kind, strings.TrimSuffix(strings.TrimSpace(q.Symbol), "()"), path))) &&
+			!slices.ContainsFunc(src.tokens, func(tok semanticToken) bool { return tok.kind == "identifier" && occurrence.MatchString(tok.text) }) &&
+			!r.javaFileHasSpringMappingSymbol(path, short) {
+			continue
+		}
+		// A database_constraint request anchored on an ORM model file (e.g.
+		// User.php requesting table "users") is satisfied when delivered
+		// evidence already supplies a real DDL/migration declaration or alter
+		// statement for that table. Comment-only mentions or unrelated table
+		// DDL do NOT satisfy the invariant.
+		if q.Kind == "database_constraint" && deliveredSatisfiesTableDDL(delivered, short) {
+			continue
+		}
 		// The declaration pattern knows JavaScript-style declarations; for a
 		// member it finds the class line (RSA#RSA() matched "class RSA").
 		if line := declarationLine(source.code, short); line > 0 && !member {
@@ -205,6 +225,33 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		}
 	}
 	return violations
+}
+
+func isDDLMigrationReference(ref ai.RepositorySourceReference) bool {
+	norm := normalizeRelativePath(ref.FilePath)
+	if ddlMigrationPath(norm) || strings.HasSuffix(strings.ToLower(norm), ".sql") {
+		return true
+	}
+	switch ref.Kind {
+	case "database_table_definition", "requested_ddl", "table_constraint":
+		return true
+	}
+	return false
+}
+
+func deliveredSatisfiesTableDDL(delivered []ai.RepositorySourceReference, table string) bool {
+	if strings.TrimSpace(table) == "" {
+		return false
+	}
+	for _, ref := range delivered {
+		if !isDDLMigrationReference(ref) {
+			continue
+		}
+		if ddlCodeMatchesTable(ref.Code, table) {
+			return true
+		}
+	}
+	return false
 }
 
 func navigationLookupAnswered(q ai.EvidenceRequest, result ai.EvidenceLookupResult, allowed map[string]string) bool {

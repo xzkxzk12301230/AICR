@@ -17,17 +17,18 @@ import (
 )
 
 type Config struct {
-	Image             string
-	MemoryLimit       string
-	CPULimit          float64
-	Concurrency       int
-	Timeout           int
-	NetworkMode       string
-	ReadOnly          bool
-	User              string
-	WorkspaceRoot     string
-	HostWorkspaceRoot string
-	TrivyCacheVolume  string
+	Image                 string
+	MemoryLimit           string
+	CPULimit              float64
+	Concurrency           int
+	Timeout               int
+	NetworkMode           string
+	ReadOnly              bool
+	User                  string
+	WorkspaceRoot         string
+	HostWorkspaceRoot     string
+	TrivyCacheVolume      string
+	MavenRepositoryVolume string
 	// Runtime is the OCI runtime for all sandbox containers ("" = Docker
 	// default). ExecRuntime applies to containers that run model-written code
 	// and defaults to Runtime. gVisor (runsc) gives those containers their own
@@ -38,23 +39,26 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		Image:             config.Config.SandboxImage,
-		MemoryLimit:       config.Config.SandboxMemory,
-		CPULimit:          config.Config.SandboxCPU,
-		Concurrency:       config.Config.SandboxConcurrency,
-		Timeout:           config.Config.SandboxTimeout,
-		NetworkMode:       "none",
-		ReadOnly:          true,
-		User:              "1000:1000",
-		WorkspaceRoot:     config.Config.SandboxWorkspaceRoot,
-		HostWorkspaceRoot: config.Config.SandboxHostWorkspaceRoot,
-		TrivyCacheVolume:  config.Config.SandboxTrivyCacheVolume,
-		Runtime:           strings.TrimSpace(config.Config.SandboxRuntime),
-		ExecRuntime:       strings.TrimSpace(config.Config.SandboxExecRuntime),
+		Image:                 config.Config.SandboxImage,
+		MemoryLimit:           config.Config.SandboxMemory,
+		CPULimit:              config.Config.SandboxCPU,
+		Concurrency:           config.Config.SandboxConcurrency,
+		Timeout:               config.Config.SandboxTimeout,
+		NetworkMode:           "none",
+		ReadOnly:              true,
+		User:                  "1000:1000",
+		WorkspaceRoot:         config.Config.SandboxWorkspaceRoot,
+		HostWorkspaceRoot:     config.Config.SandboxHostWorkspaceRoot,
+		TrivyCacheVolume:      config.Config.SandboxTrivyCacheVolume,
+		MavenRepositoryVolume: config.Config.SandboxMavenRepositoryVolume,
+		Runtime:               strings.TrimSpace(config.Config.SandboxRuntime),
+		ExecRuntime:           strings.TrimSpace(config.Config.SandboxExecRuntime),
 	}
 }
 
 var sandboxRuntimeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+const SBOMMavenHome = "/opt/sbom-maven"
 
 func (c Config) execRuntime() string {
 	if c.ExecRuntime != "" {
@@ -261,6 +265,9 @@ func (m *Manager) ExecuteToolArgs(ctx context.Context, executable, hostWorkdir s
 
 func (m *Manager) buildToolRunArgs(executable, hostWorkdir string, env map[string]string, networkMode string, toolArgs ...string) []string {
 	args := m.buildRunPrefix("/workspace", env, hostWorkdir, true)
+	if volume := strings.TrimSpace(m.config.MavenRepositoryVolume); executable == "trivy" && env["HOME"] == SBOMMavenHome && sandboxRuntimeName.MatchString(volume) {
+		args = append(args, "--mount", "type=volume,src="+volume+",dst="+SBOMMavenHome+"/.m2/repository,readonly")
+	}
 	if networkMode != "" {
 		for i := range args {
 			if args[i] == "--network" && i+1 < len(args) {

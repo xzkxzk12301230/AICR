@@ -97,6 +97,69 @@ var businessChainDetailLabels = map[string]string{
 	"repeated_failed_lookup":            "重复请求已确认未命中的检索目标（未再检索）",
 }
 
+// historicalSemanticIndexGapCodes are semantic-index parser notes and initial
+// evidence coverage limits from RepositoryEvidence.Gaps, not host lookup failures.
+var historicalSemanticIndexGapCodes = map[string]bool{
+	"recovered_intervals_not_whole_repository_coverage": true,
+	"nested_execution_scope_not_resolved":               true,
+	"nested_execution_scope_requires_verification":      true,
+	"nested_type_not_indexed":                           true,
+	"receiver_type_unresolved":                          true,
+	"method_signature_unresolved":                       true,
+	"declaration_only":                                  true,
+	"global_function_unresolved":                        true,
+	"duplicate_qualified_type":                          true,
+	"ambiguous_implementation_or_overload":              true,
+	"repository_binding_pass_incomplete":                true,
+	"repository_call_window":                            true,
+	"repository_method_window":                          true,
+	"repository_reference_window":                       true,
+	"repository_call_depth":                             true,
+	"repository_caller_depth":                           true,
+	"repository_value_transfer_window":                  true,
+}
+
+// IsHistoricalSemanticIndexGap reports whether gap is a historical semantic-index
+// parser note or initial evidence coverage limit rather than a host lookup miss.
+func IsHistoricalSemanticIndexGap(gap string) bool {
+	trimmed := strings.TrimSpace(gap)
+	if trimmed == "" {
+		return false
+	}
+	code := businessChainGapCode(trimmed)
+	if businessChainStopKind(code) != "" || businessChainDetailLabels[code] != "" {
+		return false
+	}
+	if at := strings.LastIndex(trimmed, ":"); at >= 0 {
+		if suffix := strings.TrimSpace(trimmed[at+1:]); businessChainDetailLabels[suffix] != "" {
+			return false
+		}
+	}
+	if historicalSemanticIndexGapCodes[code] {
+		return true
+	}
+	// Handle "<path>:<code...>" forms such as
+	// "TenantConfig.java:nested_execution_scope_not_resolved:31" or
+	// "RoleExample.java:nested_type_not_indexed:66".
+	if strings.Contains(trimmed, ":") {
+		for _, part := range strings.Split(trimmed, ":") {
+			if historicalSemanticIndexGapCodes[strings.TrimSpace(part)] {
+				return true
+			}
+		}
+	}
+	// Handle "<path>:<line> <call> <resolution>" forms such as
+	// "app/Models/Contact.php:55 where receiver_type_unresolved",
+	// "app/Models/User.php:222 hasMany method_signature_unresolved:App\\Models\\User#hasMany",
+	// "src/Service.java:88 query declaration_only".
+	if fields := strings.Fields(trimmed); len(fields) >= 2 {
+		if historicalSemanticIndexGapCodes[businessChainGapCode(fields[len(fields)-1])] {
+			return true
+		}
+	}
+	return false
+}
+
 func businessChainDetailKind(gap string) string {
 	code := businessChainGapCode(gap)
 	if code == "" || businessChainStopKind(code) != "" {
@@ -111,6 +174,9 @@ func businessChainDetailKind(gap string) string {
 		if suffix := strings.TrimSpace(gap[at+1:]); businessChainDetailLabels[suffix] != "" {
 			return suffix
 		}
+	}
+	if IsHistoricalSemanticIndexGap(gap) {
+		return ""
 	}
 	return "other_source_gap"
 }

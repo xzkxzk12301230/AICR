@@ -18,9 +18,10 @@ import (
 // search_schema miss on a real table name used to end as
 // local_lookup_unresolved / inventory_not_found and was counted as "no new
 // local source". This fallback searches those files in the repository for the
-// table's CREATE TABLE / Schema::create / phinx table() statement and returns
-// only that bounded statement window, never the whole dump. When nothing is
-// found the caller reports external_evidence_required:database_constraint:<t>.
+// table's CREATE/ALTER TABLE, CREATE UNIQUE INDEX, Schema::create/table, or
+// phinx table() statements and returns only bounded statement windows, never
+// the whole dump. When nothing is found the caller reports
+// external_evidence_required:database_constraint:<t>.
 
 const (
 	ddlFallbackMaxFiles      = 4000
@@ -31,7 +32,177 @@ const (
 	ddlOutsideSelectionNotes = "repository DDL outside the scan selection (SQL dump/migration); "
 )
 
-var ddlFallbackStart = regexp.MustCompile("(?i)\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s*\\(|\\bSchema\\s*::\\s*create\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]|\\$this\\s*->\\s*table\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]")
+var ddlFallbackStart = regexp.MustCompile(
+	"(?i)" +
+		"\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s*\\(" +
+		"|\\balter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s+" +
+		"|\\bcreate\\s+unique\\s+index\\s+(?:if\\s+not\\s+exists\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s+on\\s+(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s*\\(" +
+		"|\\bSchema\\s*::\\s*(?:connection\\s*\\([^)]*\\)\\s*->\\s*)?(?:create|table)\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]" +
+		"|\\$this\\s*->\\s*table\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]",
+)
+
+// maskDDLCommentsAndLiterals replaces SQL/PHP comments with spaces while
+// preserving byte offsets and newlines, and records byte positions inside
+// quoted string literals so statements embedded in INSERT values or comments
+// are not mistaken for table DDL.
+func maskDDLCommentsAndLiterals(code string) (string, []bool) {
+	n := len(code)
+	out := []byte(code)
+	inLit := make([]bool, n)
+	for i := 0; i < n; {
+		c := code[i]
+		if c == '\'' || c == '"' {
+			quote := c
+			inLit[i] = true
+			i++
+			for i < n {
+				inLit[i] = true
+				if code[i] == '\\' && i+1 < n {
+					i++
+					inLit[i] = true
+					i++
+					continue
+				}
+				if code[i] == quote {
+					if i+1 < n && code[i+1] == quote {
+						i++
+						inLit[i] = true
+						i++
+						continue
+					}
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '`' {
+			i++
+			for i < n && code[i] != '`' {
+				i++
+			}
+			if i < n {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < n && code[i+1] == '*' {
+			out[i], out[i+1] = ' ', ' '
+			i += 2
+			for i < n {
+				if code[i] == '*' && i+1 < n && code[i+1] == '/' {
+					out[i], out[i+1] = ' ', ' '
+					i += 2
+					break
+				}
+				if out[i] != '\n' && out[i] != '\r' {
+					out[i] = ' '
+				}
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < n && code[i+1] == '/' {
+			for i < n && code[i] != '\n' && code[i] != '\r' {
+				out[i] = ' '
+				i++
+			}
+			continue
+		}
+		if c == '-' && i+1 < n && code[i+1] == '-' && (i == 0 || code[i-1] == '\n' || code[i-1] == '\r' || code[i-1] == ' ' || code[i-1] == '\t' || i+2 >= n || code[i+2] == ' ' || code[i+2] == '\t' || code[i+2] == '\n' || code[i+2] == '\r') {
+			for i < n && code[i] != '\n' && code[i] != '\r' {
+				out[i] = ' '
+				i++
+			}
+			continue
+		}
+		if c == '#' && (i+1 >= n || code[i+1] != '[') {
+			for i < n && code[i] != '\n' && code[i] != '\r' {
+				out[i] = ' '
+				i++
+			}
+			continue
+		}
+		i++
+	}
+	return string(out), inLit
+}
+
+func ddlMatchedTableName(code string, loc []int) string {
+	for g := 1; 2*g+1 < len(loc); g++ {
+		if loc[2*g] >= 0 {
+			return code[loc[2*g]:loc[2*g+1]]
+		}
+	}
+	return ""
+}
+
+// ddlCodeMatchesTable reports whether code contains a non-comment, non-literal
+// table DDL statement (CREATE/ALTER TABLE, CREATE UNIQUE INDEX, Schema::create,
+// Schema::table, or migration table()) targeting the requested table.
+func ddlCodeMatchesTable(code, table string) bool {
+	if strings.TrimSpace(code) == "" || strings.TrimSpace(table) == "" {
+		return false
+	}
+	masked, inLit := maskDDLCommentsAndLiterals(code)
+	for _, loc := range ddlFallbackStart.FindAllStringSubmatchIndex(masked, -1) {
+		if loc[0] < len(inLit) && inLit[loc[0]] {
+			continue
+		}
+		name := ddlMatchedTableName(masked, loc)
+		if _, match := ddlTableNameMatch(name, table); match {
+			return true
+		}
+	}
+	return false
+}
+
+// phpMigrationDownRanges locates rollback down() method byte spans in PHP
+// migrations that also declare up(), so rollback Schema::table drops do not
+// displace forward schema-altering migrations within ddlFallbackMaxRefs.
+func phpMigrationDownRanges(code string) [][2]int {
+	lower := strings.ToLower(code)
+	if !strings.Contains(lower, "function down") || !strings.Contains(lower, "function up") {
+		return nil
+	}
+	tokens, _ := lexSemanticSource(code)
+	hasUp := false
+	var ranges [][2]int
+	for i := 0; i+2 < len(tokens); i++ {
+		if tokens[i].text != "function" || tokens[i+2].text != "(" || tokens[i+2].pair < i+2 {
+			continue
+		}
+		if strings.EqualFold(tokens[i+1].text, "up") {
+			hasUp = true
+			continue
+		}
+		if !strings.EqualFold(tokens[i+1].text, "down") {
+			continue
+		}
+		j := tokens[i+2].pair + 1
+		for j < len(tokens) && tokens[j].text != "{" && tokens[j].text != ";" {
+			j++
+		}
+		if j < len(tokens) && tokens[j].text == "{" && tokens[j].pair > j {
+			ranges = append(ranges, [2]int{tokens[j].start, tokens[tokens[j].pair].end})
+			i = tokens[j].pair
+		}
+	}
+	if !hasUp {
+		return nil
+	}
+	return ranges
+}
+
+func offsetInRanges(offset int, ranges [][2]int) bool {
+	for _, r := range ranges {
+		if offset >= r[0] && offset <= r[1] {
+			return true
+		}
+	}
+	return false
+}
 
 // Generic placeholder prefixes used in distributable dumps/migrations.
 var ddlPlaceholderPrefixes = []string{"__prefix__", "prefix_", "{prefix}"}
@@ -184,8 +355,51 @@ func ddlStatementEnd(code string, start int) (int, bool) {
 	return 0, false
 }
 
+type ddlFallbackCandidate struct {
+	ref           ai.RepositorySourceReference
+	isCreate      bool
+	hasConstraint bool
+}
+
+func selectDDLFallbackRefs(candidates []ddlFallbackCandidate, limit int) []ai.RepositorySourceReference {
+	if len(candidates) == 0 || limit <= 0 {
+		return nil
+	}
+	if len(candidates) <= limit {
+		refs := make([]ai.RepositorySourceReference, len(candidates))
+		for i, c := range candidates {
+			refs[i] = c.ref
+		}
+		return refs
+	}
+	chosen := make([]bool, len(candidates))
+	count := 0
+	pick := func(pred func(ddlFallbackCandidate) bool) {
+		for i, c := range candidates {
+			if count >= limit {
+				break
+			}
+			if !chosen[i] && pred(c) {
+				chosen[i] = true
+				count++
+			}
+		}
+	}
+	pick(func(c ddlFallbackCandidate) bool { return c.isCreate })
+	pick(func(c ddlFallbackCandidate) bool { return c.hasConstraint })
+	pick(func(c ddlFallbackCandidate) bool { return true })
+	refs := make([]ai.RepositorySourceReference, 0, count)
+	for i, c := range candidates {
+		if chosen[i] {
+			refs = append(refs, c.ref)
+		}
+	}
+	return refs
+}
+
 // ddlFallbackEvidence searches repository SQL/migration files for the table's
-// definition statement. Exact table names win over prefixed matches.
+// definition and follow-up alter/index statements. Exact table names win over
+// prefixed matches, bounded by ddlFallbackMaxRefs and ddlFallbackMaxStatement.
 func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f ai.FindingInput, table string) []ai.RepositorySourceReference {
 	if !evidenceTableName.MatchString(table) || strings.Contains(table, ".") {
 		return nil
@@ -209,9 +423,11 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f 
 	if i := strings.IndexByte(needle, '_'); i > 0 && i <= 11 {
 		stripped = needle[i+1:] // eb_store_order may be declared as store_order
 	}
-	var exact, prefixed []ai.RepositorySourceReference
+	const maxExactPool = ddlFallbackMaxRefs * 8
+	const maxPrefixedPool = ddlFallbackMaxRefs * 4
+	var exact, prefixed []ddlFallbackCandidate
 	for _, p := range files {
-		if ctx.Err() != nil || len(exact) >= ddlFallbackMaxRefs {
+		if ctx.Err() != nil || len(exact) >= maxExactPool {
 			break
 		}
 		code, selected, ok := r.ddlSource(p)
@@ -222,13 +438,19 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f 
 		if !strings.Contains(lower, needle) && !strings.Contains(lower, stripped) {
 			continue
 		}
-		for _, loc := range ddlFallbackStart.FindAllStringSubmatchIndex(code, -1) {
-			name := ""
-			for g := 1; g <= 3; g++ {
-				if loc[2*g] >= 0 {
-					name = code[loc[2*g]:loc[2*g+1]]
-				}
+		masked, inLit := maskDDLCommentsAndLiterals(code)
+		var downRanges [][2]int
+		if strings.HasSuffix(strings.ToLower(p), ".php") {
+			downRanges = phpMigrationDownRanges(code)
+		}
+		for _, loc := range ddlFallbackStart.FindAllStringSubmatchIndex(masked, -1) {
+			if loc[0] < len(inLit) && inLit[loc[0]] {
+				continue
 			}
+			if len(downRanges) > 0 && offsetInRanges(loc[0], downRanges) {
+				continue
+			}
+			name := ddlMatchedTableName(code, loc)
 			isExact, match := ddlTableNameMatch(name, table)
 			if !match {
 				continue
@@ -243,27 +465,34 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f 
 			if lines := strings.Split(statement, "\n"); len(lines) > ddlFallbackMaxStatement {
 				statement, truncated = strings.Join(lines[:ddlFallbackMaxStatement], "\n"), true
 			}
-			applicability := "exact table definition statement only (CREATE TABLE / Schema::create / migration table()); verify dialect, migration order, active schema, table prefix and ORM mapping independently; not a live database guarantee"
+			applicability := "exact table definition/alter statement only (CREATE/ALTER TABLE / CREATE UNIQUE INDEX / Schema::create / Schema::table / migration table()); verify dialect, migration order, active schema, table prefix and ORM mapping independently; not a live database guarantee"
 			if !selected {
 				applicability = ddlOutsideSelectionNotes + applicability
 			}
 			if !isExact {
 				applicability = "table prefix differs from the requested name (" + name + " vs " + table + "); confirm the configured prefix; " + applicability
 			}
-			ref := ai.RepositorySourceReference{Kind: "database_table_definition", Symbol: name, FilePath: p, Line: startLine, EndLine: startLine + strings.Count(statement, "\n"), Code: strings.Clone(statement), Truncated: truncated, Applicability: applicability}
+			headLower := strings.ToLower(code[loc[0]:loc[1]])
+			stmtLower := strings.ToLower(statement)
+			isCreate := strings.HasPrefix(headLower, "create table") || strings.Contains(headLower, "::create") || strings.Contains(headLower, "->create")
+			hasConstraint := strings.Contains(stmtLower, "unique") || strings.Contains(stmtLower, "primary") || strings.Contains(stmtLower, "foreign") || strings.Contains(stmtLower, "constraint") || strings.Contains(stmtLower, "index") || strings.Contains(stmtLower, "check")
+			cand := ddlFallbackCandidate{
+				ref:           ai.RepositorySourceReference{Kind: "database_table_definition", Symbol: name, FilePath: p, Line: startLine, EndLine: startLine + strings.Count(statement, "\n"), Code: strings.Clone(statement), Truncated: truncated, Applicability: applicability},
+				isCreate:      isCreate,
+				hasConstraint: hasConstraint,
+			}
 			if isExact {
-				exact = append(exact, ref)
-			} else if len(prefixed) < ddlFallbackMaxRefs {
-				prefixed = append(prefixed, ref)
+				if len(exact) < maxExactPool {
+					exact = append(exact, cand)
+				}
+			} else if len(prefixed) < maxPrefixedPool {
+				prefixed = append(prefixed, cand)
 			}
 		}
 	}
-	refs := exact
+	refs := selectDDLFallbackRefs(exact, ddlFallbackMaxRefs)
 	if len(refs) == 0 {
-		refs = prefixed
-	}
-	if len(refs) > ddlFallbackMaxRefs {
-		refs = refs[:ddlFallbackMaxRefs]
+		refs = selectDDLFallbackRefs(prefixed, ddlFallbackMaxRefs)
 	}
 	if ctx.Err() == nil {
 		r.cache.LoadOrStore(cacheKey, refs)

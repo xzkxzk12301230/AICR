@@ -87,6 +87,7 @@ services:
       SANDBOX_WORKSPACE_ROOT: /app/workspace
       SANDBOX_HOST_WORKSPACE_ROOT: "${SANDBOX_HOST_WORKSPACE_ROOT:?SANDBOX_HOST_WORKSPACE_ROOT is required}"
       SANDBOX_TRIVY_CACHE_VOLUME: "${SANDBOX_TRIVY_CACHE_VOLUME:-aicr-trivy-cache}"
+      SANDBOX_MAVEN_REPOSITORY_VOLUME: "${SANDBOX_MAVEN_REPOSITORY_VOLUME:-}"
     volumes:
       - ./data/logs:/app/logs:z
       - ./data/uploads:/app/uploads:z

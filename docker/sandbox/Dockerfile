@@ -152,6 +152,16 @@ RUN unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY && \
 # one-shot updater. Scan containers mount the volume read-only.
 RUN mkdir -p /opt/trivy-cache && chmod a+rX /opt/trivy-cache
 
+# Trivy reads the effective POM from the local Maven repository during an
+# offline scan. Populate trusted parent/BOM metadata at image build time.
+COPY maven-poms.manifest /opt/sbom-maven/maven-poms.manifest
+RUN set -eu; mkdir -p /opt/sbom-maven/.m2/repository; cd /opt/sbom-maven/.m2/repository; \
+    tr -d '\r' < /opt/sbom-maven/maven-poms.manifest | while read -r digest pom || [ -n "$pom" ]; do \
+      mkdir -p "$(dirname "$pom")"; \
+      curl -fsSL --retry 3 "https://repo.maven.apache.org/maven2/$pom" -o "$pom"; \
+      echo "$digest  $pom" | sha256sum -c -; \
+    done
+
 # Optional: Joern code property graph for interprocedural taint candidates.
 # Off by default (adds ~1 GB). Build with --build-arg INSTALL_JOERN=true and
 # enable per deployment with AICR_JOERN_ENABLED=true. Joern needs JDK 21, so

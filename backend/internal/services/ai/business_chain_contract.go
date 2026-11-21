@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -61,7 +62,7 @@ func sanitizeJSONTrailingCommas(s string) string {
 // fast path used to accept job_id alone and silently lose camelCase evidence,
 // preventing the field repair below from ever running. Conflicting aliases are
 // invalid rather than an arbitrary choice made while iterating a Go map.
-func businessChainFields(object map[string]interface{}, schema interface{}, aliases map[string]string) (map[string]interface{}, bool) {
+func businessChainFieldsWithDetails(object map[string]interface{}, schema interface{}, aliases map[string]string) (map[string]interface{}, bool, string, []string) {
 	fields := map[string]string{}
 	typ := reflect.TypeOf(schema)
 	for i := 0; i < typ.NumField(); i++ {
@@ -74,17 +75,25 @@ func businessChainFields(object map[string]interface{}, schema interface{}, alia
 		fields[decisionKey(alias)] = canonical
 	}
 	m := make(map[string]interface{}, len(object))
+	var unknown []string
 	for key, value := range object {
 		canonical, known := fields[decisionKey(key)]
 		if !known {
 			canonical = key
+			unknown = append(unknown, key)
 		}
 		if old, exists := m[canonical]; exists && !reflect.DeepEqual(old, value) {
-			return nil, false
+			return nil, false, canonical, nil
 		}
 		m[canonical] = value
 	}
-	return m, true
+	sort.Strings(unknown)
+	return m, true, "", unknown
+}
+
+func businessChainFields(object map[string]interface{}, schema interface{}, aliases map[string]string) (map[string]interface{}, bool) {
+	m, ok, _, _ := businessChainFieldsWithDetails(object, schema, aliases)
+	return m, ok
 }
 
 func businessChainNode(value interface{}) (map[string]interface{}, bool) {
@@ -139,19 +148,36 @@ func businessChainNodes(value interface{}) ([]interface{}, bool) {
 }
 
 func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string) (businessChainDecision, bool) {
+	d, ok, _ := parseBusinessChainDecisionFromRawWithReason(value, targetJobID)
+	return d, ok
+}
+
+func parseBusinessChainDecisionFromRawWithReason(value json.RawMessage, targetJobID string) (businessChainDecision, bool, string) {
 	var d businessChainDecision
 	decoded, valid := decodeVerificationJSONValue(string(value))
-	object, isObject := decoded.(map[string]interface{})
-	if !valid || !isObject {
-		return businessChainDecision{}, false
+	if !valid {
+		return businessChainDecision{}, false, "json_decode_error"
 	}
-	m, valid := businessChainFields(object, businessChainDecision{}, map[string]string{"id": "job_id", "job": "job_id", "audit_checks": "checks", "dimensions": "checks", "results": "checks", "chain_checks": "checks", "optional_evidence_requests": "additional_context_requests"})
-	if !valid || m["checks"] == nil {
-		return businessChainDecision{}, false
+	object, isObject := decoded.(map[string]interface{})
+	if !isObject {
+		return businessChainDecision{}, false, "non_object_root"
+	}
+	m, valid, conflictField, unknownFields := businessChainFieldsWithDetails(object, businessChainDecision{}, map[string]string{"id": "job_id", "job": "job_id", "audit_checks": "checks", "dimensions": "checks", "results": "checks", "chain_checks": "checks", "optional_evidence_requests": "additional_context_requests"})
+	if !valid {
+		return businessChainDecision{}, false, "conflicting_field_alias:" + conflictField
+	}
+	if m["checks"] == nil {
+		if len(unknownFields) > 0 && len(unknownFields) == len(m) {
+			return businessChainDecision{}, false, "unknown_field:" + strings.Join(unknownFields, ",")
+		}
+		if len(unknownFields) > 0 {
+			return businessChainDecision{}, false, "missing_checks_field (unknown_field:" + strings.Join(unknownFields, ",") + ")"
+		}
+		return businessChainDecision{}, false, "missing_checks_field"
 	}
 	job, jobIsString := m["job_id"].(string)
 	if m["job_id"] != nil && !jobIsString {
-		return businessChainDecision{}, false
+		return businessChainDecision{}, false, "invalid_job_id_type"
 	}
 	job = strings.TrimSpace(job)
 	if job == "" {
@@ -168,15 +194,15 @@ func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string
 		for _, dim := range dimensions {
 			itemMap, ok := checksMap[dim].(map[string]interface{})
 			if !ok {
-				return businessChainDecision{}, false
+				return businessChainDecision{}, false, "invalid_checks_shape"
 			}
 			itemMap, ok = businessChainFields(itemMap, BusinessChainCheck{}, nil)
 			if !ok {
-				return businessChainDecision{}, false
+				return businessChainDecision{}, false, "invalid_checks_shape"
 			}
 			if supplied, hasDim := itemMap["dimension"]; hasDim {
 				if text, ok := supplied.(string); !ok || normalizeBusinessChainDimension(text) != normalizeBusinessChainDimension(dim) {
-					return businessChainDecision{}, false
+					return businessChainDecision{}, false, "invalid_checks_shape"
 				}
 			} else {
 				itemMap["dimension"] = dim
@@ -185,33 +211,39 @@ func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string
 		}
 		m["checks"] = list
 	}
-	if checks, ok := m["checks"].([]interface{}); ok {
-		for i, c := range checks {
-			object, ok := c.(map[string]interface{})
-			if !ok {
-				return businessChainDecision{}, false
-			}
-			cm, ok := businessChainFields(object, BusinessChainCheck{}, nil)
-			if !ok {
-				return businessChainDecision{}, false
-			}
-			cm["evidence"], ok = businessChainNodes(cm["evidence"])
-			if !ok {
-				return businessChainDecision{}, false
-			}
-			checks[i] = cm
-		}
-		m["checks"] = checks
+	checks, ok := m["checks"].([]interface{})
+	if !ok {
+		return businessChainDecision{}, false, "invalid_checks_shape"
 	}
-	if findings, ok := m["findings"].([]interface{}); ok {
+	for i, c := range checks {
+		object, ok := c.(map[string]interface{})
+		if !ok {
+			return businessChainDecision{}, false, "invalid_checks_shape"
+		}
+		cm, ok := businessChainFields(object, BusinessChainCheck{}, nil)
+		if !ok {
+			return businessChainDecision{}, false, "invalid_checks_shape"
+		}
+		cm["evidence"], ok = businessChainNodes(cm["evidence"])
+		if !ok {
+			return businessChainDecision{}, false, "invalid_checks_shape"
+		}
+		checks[i] = cm
+	}
+	m["checks"] = checks
+	if m["findings"] != nil {
+		findings, ok := m["findings"].([]interface{})
+		if !ok {
+			return businessChainDecision{}, false, "invalid_findings_shape"
+		}
 		for i, f := range findings {
 			object, ok := f.(map[string]interface{})
 			if !ok {
-				return businessChainDecision{}, false
+				return businessChainDecision{}, false, "invalid_findings_shape"
 			}
 			fm, ok := businessChainFields(object, FindingInput{}, map[string]string{"path": "file_path", "line": "line_number", "end_line": "line_end"})
 			if !ok {
-				return businessChainDecision{}, false
+				return businessChainDecision{}, false, "invalid_findings_shape"
 			}
 			for _, field := range []string{"line_number", "line_end"} {
 				if s, ok := fm[field].(string); ok {
@@ -223,7 +255,7 @@ func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string
 			if cnRaw, hasCN := fm["chain_nodes"]; hasCN {
 				fm["chain_nodes"], ok = businessChainNodes(cnRaw)
 				if !ok {
-					return businessChainDecision{}, false
+					return businessChainDecision{}, false, "invalid_findings_shape"
 				}
 			}
 			findings[i] = fm
@@ -231,35 +263,62 @@ func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string
 		m["findings"] = findings
 	}
 	for _, requestField := range []string{"evidence_requests", "additional_context_requests"} {
+		if m[requestField] == nil {
+			continue
+		}
 		if request, ok := m[requestField].(map[string]interface{}); ok {
 			m[requestField] = []interface{}{request}
 		}
-		if requests, ok := m[requestField].([]interface{}); ok {
-			for i, r := range requests {
-				object, ok := r.(map[string]interface{})
-				if !ok {
-					return businessChainDecision{}, false
-				}
-				rm, ok := businessChainFields(object, EvidenceRequest{}, map[string]string{"path": "file_path", "line_number": "line"})
-				if !ok {
-					return businessChainDecision{}, false
-				}
-				for _, field := range []string{"line", "end_line"} {
-					if s, ok := rm[field].(string); ok {
-						if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
-							rm[field] = n
-						}
+		requests, ok := m[requestField].([]interface{})
+		if !ok {
+			return businessChainDecision{}, false, "invalid_requests_shape"
+		}
+		for i, r := range requests {
+			object, ok := r.(map[string]interface{})
+			if !ok {
+				return businessChainDecision{}, false, "invalid_requests_shape"
+			}
+			rm, ok := businessChainFields(object, EvidenceRequest{}, map[string]string{"path": "file_path", "line_number": "line"})
+			if !ok {
+				return businessChainDecision{}, false, "invalid_requests_shape"
+			}
+			for _, field := range []string{"line", "end_line"} {
+				if s, ok := rm[field].(string); ok {
+					if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+						rm[field] = n
 					}
 				}
-				requests[i] = rm
 			}
+			requests[i] = rm
 		}
 	}
 	data, err := json.Marshal(m)
-	if err == nil && json.Unmarshal(data, &d) == nil {
-		return d, true
+	if err != nil {
+		return businessChainDecision{}, false, "json_decode_error"
 	}
-	return businessChainDecision{}, false
+	if err := json.Unmarshal(data, &d); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if errors.As(err, &typeErr) {
+			field := strings.TrimSpace(typeErr.Field)
+			switch {
+			case strings.HasPrefix(field, "checks") || typeErr.Struct == "BusinessChainCheck":
+				if field != "" {
+					return businessChainDecision{}, false, "invalid_checks_shape:" + field
+				}
+				return businessChainDecision{}, false, "invalid_checks_shape"
+			case strings.HasPrefix(field, "findings"):
+				return businessChainDecision{}, false, "invalid_findings_shape:" + field
+			case strings.HasPrefix(field, "evidence_requests") || strings.HasPrefix(field, "additional_context_requests"):
+				return businessChainDecision{}, false, "invalid_requests_shape:" + field
+			case field == "job_id":
+				return businessChainDecision{}, false, "invalid_job_id_type"
+			case field != "":
+				return businessChainDecision{}, false, "json_decode_error:" + field
+			}
+		}
+		return businessChainDecision{}, false, "json_decode_error"
+	}
+	return d, true, ""
 }
 
 // Accept a single fenced object or singleton wrapper, not one arbitrarily
@@ -268,49 +327,89 @@ func parseBusinessChainDecisionFromRaw(value json.RawMessage, targetJobID string
 // "admin"}); those are not answers. Any other root that names a job, carries
 // checks or is itself a decision still makes the response ambiguous.
 func decodeBusinessChainDecision(raw, jobID string) (businessChainDecision, bool) {
+	d, ok, _ := decodeBusinessChainDecisionWithReason(raw, jobID)
+	return d, ok
+}
+
+func decodeBusinessChainDecisionWithReason(raw, jobID string) (businessChainDecision, bool, string) {
 	targetJob := strings.TrimSpace(jobID)
+	candidates := verificationJSONCandidates(raw)
+	if len(candidates) == 0 {
+		return businessChainDecision{}, false, "json_decode_error"
+	}
 	var selected *businessChainDecision
-	for _, root := range verificationJSONCandidates(raw) {
-		if d, ok := decodeBusinessChainRoot(root, targetJob); ok {
+	firstReason := ""
+	for _, root := range candidates {
+		d, ok, reason := decodeBusinessChainRootWithReason(root, targetJob)
+		if ok {
 			if selected != nil {
-				return businessChainDecision{}, false
+				return businessChainDecision{}, false, "multiple_roots"
 			}
 			selected = &d
 			continue
 		}
+		if firstReason == "" && reason != "" {
+			firstReason = reason
+		}
 		value, valid := decodeVerificationJSONValue(root)
-		if !valid || businessChainRootCompetes(value, 0) {
-			return businessChainDecision{}, false
+		if !valid {
+			return businessChainDecision{}, false, "json_decode_error"
+		}
+		if businessChainRootCompetes(value, 0) {
+			if selected != nil {
+				return businessChainDecision{}, false, "competing_root"
+			}
+			if reason != "" {
+				return businessChainDecision{}, false, reason
+			}
+			return businessChainDecision{}, false, "competing_root"
 		}
 	}
 	if selected == nil {
-		return businessChainDecision{}, false
+		if firstReason != "" {
+			return businessChainDecision{}, false, firstReason
+		}
+		return businessChainDecision{}, false, "json_decode_error"
 	}
-	return *selected, true
+	return *selected, true, ""
 }
 
 func decodeBusinessChainRoot(root, targetJob string) (businessChainDecision, bool) {
+	d, ok, _ := decodeBusinessChainRootWithReason(root, targetJob)
+	return d, ok
+}
+
+func decodeBusinessChainRootWithReason(root, targetJob string) (businessChainDecision, bool, string) {
 	value := json.RawMessage(root)
+	lastReason := "json_decode_error"
 	for depth := 0; depth < 4; depth++ {
 		decoded, valid := decodeVerificationJSONValue(string(value))
 		if !valid {
+			lastReason = "json_decode_error"
 			break
 		}
-		if d, ok := parseBusinessChainDecisionFromRaw(value, targetJob); ok {
+		d, ok, reason := parseBusinessChainDecisionFromRawWithReason(value, targetJob)
+		if ok {
 			if object, ok := decoded.(map[string]interface{}); ok {
 				for key, v := range object {
 					switch decisionKey(key) {
 					case "result", "data", "response", "decision":
 						if _, isObject := v.(map[string]interface{}); isObject {
-							return businessChainDecision{}, false
+							return businessChainDecision{}, false, "unknown_field:" + key
 						}
 						if _, isList := v.([]interface{}); isList {
-							return businessChainDecision{}, false
+							return businessChainDecision{}, false, "unknown_field:" + key
 						}
 					}
 				}
 			}
-			return d, strings.TrimSpace(d.JobID) == targetJob
+			if strings.TrimSpace(d.JobID) != targetJob {
+				return businessChainDecision{}, false, "job_id_mismatch"
+			}
+			return d, true, ""
+		}
+		if reason != "" {
+			lastReason = reason
 		}
 		if list, ok := decoded.([]interface{}); ok {
 			if len(list) != 1 {
@@ -330,20 +429,27 @@ func decodeBusinessChainRoot(root, targetJob string) (businessChainDecision, boo
 		for key, v := range object {
 			switch decisionKey(key) {
 			case "jobid", "job", "id":
-				if id, ok := v.(string); !ok || strings.TrimSpace(id) != targetJob {
-					return businessChainDecision{}, false
+				id, ok := v.(string)
+				if !ok {
+					return businessChainDecision{}, false, "invalid_job_id_type"
+				}
+				if strings.TrimSpace(id) != targetJob {
+					return businessChainDecision{}, false, "job_id_mismatch"
 				}
 			case "result", "data", "response", "decision":
 				next = v
 				wrappers++
 			}
 		}
+		if wrappers > 1 {
+			return businessChainDecision{}, false, "multiple_wrappers"
+		}
 		if wrappers != 1 || next == nil {
 			break
 		}
 		value, _ = json.Marshal(next)
 	}
-	return businessChainDecision{}, false
+	return businessChainDecision{}, false, lastReason
 }
 
 // A root competes with the selected answer when it identifies a job, carries

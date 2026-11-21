@@ -393,7 +393,20 @@ func (a *ScannerAgent) executeWithPerspectives(ctx context.Context, input AgentI
 		stats["error_sample"] = errorsSample
 	}
 	output.Metadata["perspective_passes"] = stats
-	output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求，新增候选 %d", completed, len(pending), added)
+	if failed > 0 {
+		_, prior := agentOutputPartial(output)
+		reasons := agentOutputPartialReasons(output)
+		output.Metadata["partial"] = true
+		output.Metadata["failed_batches"] = prior + failed
+		reason := fmt.Sprintf("专项视角补扫 %d/%d 个请求失败", failed, len(pending))
+		if len(errorsSample) > 0 {
+			reason += "（" + strings.Join(errorsSample, "；") + "）"
+		}
+		output.Metadata["partial_reasons"] = append(reasons, reason)
+		output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求（失败 %d），新增候选 %d", completed, len(pending), failed, added)
+	} else {
+		output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求，新增候选 %d", completed, len(pending), added)
+	}
 	if dropped > 0 {
 		log.Printf("[Scanner] perspective request cap reached: planned=%d dropped=%d", len(units), dropped)
 	}

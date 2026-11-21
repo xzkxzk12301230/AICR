@@ -9,6 +9,10 @@ func TestSBOMLicenseAndVersionPolicy(t *testing.T) {
 		{"MIT OR BSD-3-Clause AND GPL-3.0-only", "MIT OR BSD-3-Clause AND GPL-3.0-only", "low"},
 		{"GPL-2.0-only WITH Classpath-exception-2.0", "GPL-2.0-only WITH Classpath-exception-2.0", "high"},
 		{"unknown", "UNKNOWN", "unknown"}, {"MIT OR", "UNKNOWN", "unknown"}, {"", "UNKNOWN", "unknown"},
+		{"MPL 2.0 or EPL 1.0", "MPL-2.0 OR EPL-1.0", "medium"},
+		{"https://www.apache.org/licenses/LICENSE-2.0.txt", "Apache-2.0", "low"},
+		{"https://spdx.org/licenses/AGPL-3.0-only.html", "AGPL-3.0-only", "high"},
+		{"https://example.org/licenses/MIT.html", "UNKNOWN", "unknown"},
 	} {
 		id, risk := (Policy{}).Classify(tc.raw)
 		if id != tc.spdx || risk != tc.risk {

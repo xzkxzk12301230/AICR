@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aicr/platform/internal/config"
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/sandbox"
 	"github.com/aicr/platform/internal/services/sbom"
@@ -41,6 +42,10 @@ func collectSnapshot(ctx context.Context, db *gorm.DB, task *models.ScanTask, so
 	if err != nil {
 		return err
 	}
+	licenseCatalog, err := sbom.LoadMavenLicenseCatalog(config.Config.SBOMMavenLicenseCatalog)
+	if err != nil {
+		recordScanNotice(db, task, fmt.Sprintf("Maven 自定义协议目录读取失败，本次使用内置发行版协议数据：%v", err))
+	}
 	var components []models.SBOMComponent
 	for i, source := range sources {
 		if err := ctx.Err(); err != nil {
@@ -56,9 +61,18 @@ func collectSnapshot(ctx context.Context, db *gorm.DB, task *models.ScanTask, so
 			source.Branch = firstNonEmpty(task.Branch, source.Branch)
 			snapshot.Branch = source.Branch
 		}
-		result := manager.ExecuteToolArgs(ctx, "trivy", source.Root, nil, 0, "none", inventoryTrivyArgs("/dev/null", "/opt/trivy-cache")...)
-		if !result.Success {
-			return fmt.Errorf("%s: %s %s", source.Name, result.Error, truncateInventoryError(result.Stderr))
+		// The normal sandbox home is an empty tmpfs. Point only this read-only
+		// inventory process at the image's offline .m2/repository.
+		reportFor := func(root string) (string, error) {
+			result := manager.ExecuteToolArgs(ctx, "trivy", root, map[string]string{"HOME": sandbox.SBOMMavenHome}, 0, "none", inventoryTrivyArgs("/dev/null", "/opt/trivy-cache")...)
+			if !result.Success {
+				return "", fmt.Errorf("%s: %s %s", source.Name, result.Error, truncateInventoryError(result.Stderr))
+			}
+			return result.Stdout, nil
+		}
+		report, err := reportFor(source.Root)
+		if err != nil {
+			return err
 		}
 		// A path-limited audit still inventories the full repository.
 		if limited {
@@ -67,11 +81,18 @@ func collectSnapshot(ctx context.Context, db *gorm.DB, task *models.ScanTask, so
 				return err
 			}
 		}
-		rows, err := inventoryComponents(source, result.Stdout, policy)
+		rows, err := inventoryComponents(source, report, policy)
 		if err != nil {
 			return fmt.Errorf("%s: %w", source.Name, err)
 		}
+		if err := fillMavenDeclaredVersions(ctx, source, rows, config.Config.SandboxWorkspaceRoot, reportFor, policy); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			recordScanNotice(db, task, fmt.Sprintf("%s：Maven 声明版本补充解析失败，保留已采集的组件和版本：%v", source.Name, err))
+		}
 		for j := range rows {
+			applyMavenLicense(&rows[j], licenseCatalog, policy)
 			rows[j].Repository, rows[j].SourceBranch, rows[j].SourceCommit = source.Name, source.Branch, revision
 		}
 		components = append(components, rows...)

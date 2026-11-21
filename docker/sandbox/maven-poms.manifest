@@ -1,0 +1,4 @@
+531aa15df4706a8443bc9bae59507ad37cbab07c0a62bcdb8341a909016a3c4c  org/springframework/boot/spring-boot-dependencies/2.6.6/spring-boot-dependencies-2.6.6.pom
+5cccd99feb80d39836d317b442135947093177f95a9f23130bf75514acf9b561  org/springframework/boot/spring-boot-starter-parent/2.6.6/spring-boot-starter-parent-2.6.6.pom
+836069ca9e8ee3c56e48376222da291263f137bd3fd16d84fdd47efcc3f286e2  org/junit/junit-bom/5.8.2/junit-bom-5.8.2.pom
+875b4e97570565594dec1177b6bb9cdce9df34af7abbcf50a470c2cede1d19df  org/springframework/security/spring-security-bom/5.6.2/spring-security-bom-5.6.2.pom

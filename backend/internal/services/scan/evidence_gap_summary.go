@@ -10,7 +10,11 @@ import (
 )
 
 func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
-	const unspecified = "本轮未新增证据，验证仍待完成"
+	const (
+		unspecified         = "本轮未新增证据，验证仍待完成"
+		noActionableRequest = "本轮未提出新的可执行本地检索目标（仍待明确缺失源码或外部事实）"
+		coverageNoteOnly    = "本轮未新增证据（仅存在历史源码覆盖范围说明，未报告本地检索失败）"
+	)
 	if len(steps) == 0 {
 		return unspecified
 	}
@@ -18,7 +22,12 @@ func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
 	// lookup and its request-level statuses describe this stop.
 	last := steps[len(steps)-1]
 	var reasons []string
+	historicalOnly := false
 	addGap := func(gap string) {
+		if ai.IsHistoricalSemanticIndexGap(gap) {
+			historicalOnly = true
+			return
+		}
 		if label := ai.EvidenceLookupGapLabel(gap); label != "" {
 			reasons = appendUniqueString(reasons, label)
 		}
@@ -44,6 +53,18 @@ func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
 			return "重复请求已知未命中目标，其余请求仅涉及已提供源码或清单"
 		}
 		return "本轮仅涉及已提供源码或清单，验证仍待完成"
+	}
+	if len(last.Requests) == 0 && len(last.RepeatedFailedRequests) == 0 && len(last.RequestStatuses) == 0 {
+		if last.RepairKind == "no_actionable_request" || historicalOnly || last.Round > 0 || last.Outcome != "" {
+			return noActionableRequest
+		}
+		return unspecified
+	}
+	if len(last.RepeatedFailedRequests) > 0 {
+		return ai.EvidenceLookupGapLabel("repeated_failed_lookup")
+	}
+	if historicalOnly {
+		return coverageNoteOnly
 	}
 	return unspecified
 }

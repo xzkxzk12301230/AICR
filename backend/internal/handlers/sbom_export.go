@@ -79,7 +79,7 @@ func writeInventoryExport(w io.Writer, q *gorm.DB, s *models.SBOMSnapshot) error
 		}
 		csvOut = csv.NewWriter(w)
 		csvOut.UseCRLF = true
-		if err = csvOut.Write([]string{"项目", "代码库", "负责人", "部门", "分支", "提交", "扫描 ID", "组件", "版本", "声明约束", "生态", "PURL", "依赖类型", "作用域", "使用状态", "引用证据", "清单路径", "原始协议", "SPDX", "协议风险"}); err != nil {
+		if err = csvOut.Write([]string{"项目", "代码库", "负责人", "部门", "分支", "提交", "扫描 ID", "组件", "版本", "声明约束", "生态", "PURL", "依赖类型", "作用域", "使用状态", "引用证据", "清单路径", "原始协议", "SPDX", "协议风险", "协议来源"}); err != nil {
 			return err
 		}
 	} else {
@@ -104,7 +104,7 @@ func writeInventoryExport(w io.Writer, q *gorm.DB, s *models.SBOMSnapshot) error
 			return err
 		}
 		if csvOut != nil {
-			fields := []string{row.ProjectName, row.Repository, row.Owner, row.Department, row.Branch, row.CommitSHA, row.ScanID, row.Name, row.Version, row.VersionConstraint, row.Ecosystem, row.PURL, row.DependencyType, row.Scope, row.UsageStatus, strings.Join(row.UsageEvidence, " | "), row.ManifestPath, row.LicenseRaw, row.LicenseSPDX, row.LicenseRisk}
+			fields := []string{row.ProjectName, row.Repository, row.Owner, row.Department, row.Branch, row.CommitSHA, row.ScanID, row.Name, row.Version, row.VersionConstraint, row.Ecosystem, row.PURL, row.DependencyType, row.Scope, row.UsageStatus, strings.Join(row.UsageEvidence, " | "), row.ManifestPath, row.LicenseRaw, row.LicenseSPDX, row.LicenseRisk, row.LicenseSource}
 			for i, v := range fields {
 				fields[i] = inventoryCSVCell(v)
 			}
@@ -162,6 +162,9 @@ func bomComponent(c componentDetail) map[string]any {
 	}
 	if c.VersionConstraint != "" {
 		properties = append(properties, map[string]string{"name": "aicr:version_constraint", "value": c.VersionConstraint})
+	}
+	if c.LicenseSource != "" {
+		properties = append(properties, map[string]string{"name": "aicr:license_source", "value": c.LicenseSource})
 	}
 	for _, loc := range c.UsageEvidence {
 		properties = append(properties, map[string]string{"name": "aicr:usage_evidence", "value": loc})

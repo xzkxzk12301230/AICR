@@ -182,9 +182,26 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		}
 		identifierRequests = append(identifierRequests, indexedLookupRequest{q, i})
 		normalized, missing, feedback := r.normalizeEvidenceRequestSymbols([]ai.EvidenceRequest{q})
-		for _, m := range missing {
-			addMissing(m)
-			result.Complete = false
+		// A Spring MVC route mapping path segment (e.g. PluginController#uploadInstallPluginJar)
+		// is not a Java method name, so bindJavaEvidenceSymbol reports it unresolved.
+		// Suppress that premature gap when the exact .java file maps that segment via
+		// @GetMapping/@PostMapping/@PutMapping/@DeleteMapping/@PatchMapping/@RequestMapping.
+		if len(missing) > 0 {
+			suppressed := map[string]bool{}
+			for _, req := range normalized {
+				normPath := normalizeRelativePath(req.FilePath)
+				if len(r.springMappingMethodMatches(req, normPath)) > 0 {
+					suppressed["local_lookup_unresolved:"+req.Kind+":"+req.Symbol+":"+req.FilePath] = true
+					suppressed["local_lookup_unresolved:"+req.Kind+":"+req.Symbol+":"+normPath] = true
+				}
+			}
+			for _, m := range missing {
+				if suppressed[m] {
+					continue
+				}
+				addMissing(m)
+				result.Complete = false
+			}
 		}
 		result.Feedback = append(result.Feedback, feedback...)
 		for _, request := range normalized {
@@ -249,9 +266,13 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		}
 	}
 	capPaging := func(file string) {
+		norm := normalizeRelativePath(file)
 		result.Complete = false
-		addMissing("lookup_page_cap:" + normalizeRelativePath(file))
-		result.Feedback = appendUniqueString(result.Feedback, r.pageCapFeedbackWithIndex(normalizeRelativePath(file)))
+		addMissing("lookup_page_cap:" + norm)
+		result.Feedback = appendUniqueString(result.Feedback, r.pageCapFeedbackWithIndex(norm))
+		if outline := r.pageCapOutlineFeedback(norm); outline != "" {
+			result.Feedback = appendUniqueString(result.Feedback, outline)
+		}
 	}
 	addEvidence := func(ref ai.RepositorySourceReference) {
 		for _, gap := range r.index.thinkPHPReferenceGaps(ref) {
@@ -399,6 +420,14 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			}
 		}
 		request = r.canonicalEvidenceRequest(request)
+		if request.Symbol == "" && requestedSymbol != "" && request.EndLine == 0 && (request.Kind == "source" || request.Kind == "service_callee") {
+			probe := request
+			probe.Symbol = requestedSymbol
+			if len(r.springMappingMethodMatches(probe, normalizeRelativePath(request.FilePath))) > 0 {
+				request.Symbol = requestedSymbol
+				request.Line = 0
+			}
+		}
 		if target := r.rootedRequestPath(request.FilePath); target != "" {
 			result.Feedback = appendUniqueString(result.Feedback, "请求路径缺少上层目录："+request.FilePath+"，已按唯一匹配的扫描文件补全为 "+target+"。")
 			request.FilePath = target
@@ -444,11 +473,21 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			result.Feedback = appendUniqueString(result.Feedback, "模型定义已按唯一真实注册声明纠正为 "+corrected.FilePath)
 			request = corrected
 		}
-		if corrected, ok := r.correctMissingRequest(request); ok {
-			result.Feedback = append(result.Feedback, "请求路径未包含所需声明；已按同模块唯一真实声明纠正为 "+corrected.FilePath+"。声明定位不等于运行时调用已证实。")
-			request = corrected
+		if len(r.springMappingMethodMatches(request, normalizeRelativePath(request.FilePath))) == 0 {
+			if corrected, ok := r.correctMissingRequest(request); ok {
+				result.Feedback = append(result.Feedback, "请求路径未包含所需声明；已按同模块唯一真实声明纠正为 "+corrected.FilePath+"。声明定位不等于运行时调用已证实。")
+				request = corrected
+			}
 		}
 		request = r.canonicalEvidenceRequest(request)
+		if request.Symbol == "" && requestedSymbol != "" && request.EndLine == 0 && (request.Kind == "source" || request.Kind == "service_callee") {
+			probe := request
+			probe.Symbol = requestedSymbol
+			if len(r.springMappingMethodMatches(probe, normalizeRelativePath(request.FilePath))) > 0 {
+				request.Symbol = requestedSymbol
+				request.Line = 0
+			}
+		}
 		if ctx.Err() != nil {
 			result.Complete = false
 			addMissing("lookup_cancelled")
@@ -539,6 +578,22 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			}
 			if found {
 				result.Feedback = appendUniqueString(result.Feedback, "已读取所请求目录中的真实安全配置注册；请核对其实际启用与适用范围，目录检索完成不表示防护有效。")
+				continue
+			}
+		}
+		if !exactFile && path != "" && request.Kind == "transaction_locking" {
+			if refs, feedback, missing, handled := r.directoryTransactionLockingEvidence(ctx, f, path, request); handled {
+				for _, ref := range refs {
+					add(ref)
+					found = true
+				}
+				if feedback != "" {
+					result.Feedback = appendUniqueString(result.Feedback, feedback)
+				}
+				if missing != "" {
+					result.Complete = false
+					addMissing(missing)
+				}
 				continue
 			}
 		}
@@ -689,7 +744,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 					add(ref)
 					result.Feedback = appendUniqueString(result.Feedback, "实际入口/导入上下文："+ref.FilePath+"；请沿真实注册重新请求所需源码，不要将其当作所猜文件的替身或有效防护证明。")
 				}
-				if request.Kind == "global_auth_config" || request.Kind == "policy" || request.Kind == "tenant_plugin" {
+				if request.Kind == "global_auth_config" || request.Kind == "policy" || request.Kind == "tenant_plugin" || request.Kind == "transaction_locking" {
 					anchor := f
 					anchor.FilePath = path
 					for _, ref := range r.securityInventory(anchor) {
@@ -820,6 +875,17 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 				}
 				add(ai.RepositorySourceReference{Kind: "requested_symbol", Symbol: m.id, FilePath: m.class.source.path, Line: m.line, EndLine: m.endLine, Code: semanticMethodSource(m), Applicability: "symbol match; inspect class/namespace/implementation and invocation independently"})
 				found = true
+			}
+			if !found {
+				if refs, note := r.springMappingMethodEvidence(request, path); len(refs) > 0 {
+					for _, ref := range refs {
+						add(ref)
+					}
+					if note != "" {
+						result.Feedback = appendUniqueString(result.Feedback, note)
+					}
+					found = true
+				}
 			}
 			for _, b := range r.index.bindings {
 				ability := strings.TrimPrefix(request.Symbol, "can:")
@@ -1196,4 +1262,507 @@ func unresolvedLookupCode(kind, symbol, path string) string {
 		}
 	}
 	return fmt.Sprintf("local_lookup_unresolved:%s:%s:%s", kind, symbol, path)
+}
+
+type springMappingMethodMatch struct {
+	method      *semanticMethod
+	annName     string
+	mappingPath string
+	startLine   int
+}
+
+func isSpringMappingAnnotation(name string) bool {
+	switch name {
+	case "GetMapping", "PostMapping", "PutMapping", "DeleteMapping", "PatchMapping", "RequestMapping":
+		return true
+	}
+	return false
+}
+
+func springMappingPathMatchesSymbol(mappingPath, short string) bool {
+	if mappingPath == "" || short == "" {
+		return false
+	}
+	pathPart, _, _ := strings.Cut(mappingPath, "?")
+	for _, seg := range strings.Split(pathPart, "/") {
+		if seg == short {
+			return true
+		}
+	}
+	return false
+}
+
+func springMappingAnnotationMatches(t []semanticToken, lo, hi int, short string) string {
+	argStart := lo
+	depth := 0
+	for k := lo; k <= hi; k++ {
+		if k < hi {
+			switch t[k].text {
+			case "(", "{", "[":
+				depth++
+				continue
+			case ")", "}", "]":
+				if depth > 0 {
+					depth--
+				}
+				continue
+			}
+			if t[k].text != "," || depth != 0 {
+				continue
+			}
+		}
+		aStart, aEnd := argStart, k
+		argStart = k + 1
+		if aStart >= aEnd {
+			continue
+		}
+		if aStart+1 < aEnd && t[aStart].kind == "identifier" && t[aStart+1].text == "=" {
+			attr := t[aStart].text
+			if attr != "value" && attr != "path" {
+				continue
+			}
+			aStart += 2
+		}
+		for m := aStart; m < aEnd; m++ {
+			if t[m].kind != "literal" {
+				continue
+			}
+			val := semanticUnquote(t[m].text)
+			if springMappingPathMatchesSymbol(val, short) {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+func scanSpringMappingAnnotations(t []semanticToken, lo, hi int, short string) (string, string, int, bool) {
+	if lo < 0 {
+		lo = 0
+	}
+	if hi > len(t) {
+		hi = len(t)
+	}
+	for i := lo; i < hi; i++ {
+		if t[i].text != "@" {
+			continue
+		}
+		j := i + 1
+		annName := ""
+		for j < hi && (t[j].kind == "identifier" || t[j].text == ".") {
+			if t[j].kind == "identifier" {
+				annName = t[j].text
+			}
+			j++
+		}
+		if isSpringMappingAnnotation(annName) && j < hi && t[j].text == "(" && t[j].pair > j && t[j].pair <= hi {
+			if matched := springMappingAnnotationMatches(t, j+1, t[j].pair, short); matched != "" {
+				return annName, matched, t[i].line, true
+			}
+		}
+		if j < hi && t[j].text == "(" && t[j].pair > j {
+			i = t[j].pair
+		} else if j > i+1 {
+			i = j - 1
+		}
+	}
+	return "", "", 0, false
+}
+
+func parseSpringMappingSymbol(symbol string) (owner, short string, ok bool) {
+	sym := strings.TrimSpace(symbol)
+	if sym == "" {
+		return "", "", false
+	}
+	if open := strings.IndexByte(sym, '('); open >= 0 && strings.HasSuffix(sym, ")") {
+		sym = strings.TrimSpace(sym[:open])
+	}
+	sym = strings.ReplaceAll(sym, "::", "#")
+	if sep := strings.LastIndexAny(sym, "#."); sep >= 0 {
+		owner = strings.TrimSpace(sym[:sep])
+		short = strings.TrimSpace(sym[sep+1:])
+	} else {
+		short = strings.Trim(sym, "/")
+	}
+	if len(short) < 2 || strings.ContainsAny(short, " \t\r\n\"'/?") {
+		return "", "", false
+	}
+	return owner, short, true
+}
+
+func (r *repositoryEvidenceResolver) springMappingMatchesInJavaFile(path, owner, short string) []springMappingMethodMatch {
+	if r == nil || r.index == nil || path == "" || short == "" || !strings.HasSuffix(strings.ToLower(path), ".java") {
+		return nil
+	}
+	src := r.index.sources[path]
+	if src == nil || src.language != "java" || len(src.tokens) == 0 {
+		return nil
+	}
+	methods := r.index.methodsByFile[path]
+	if len(methods) == 0 {
+		return nil
+	}
+	t := src.tokens
+	var matches []springMappingMethodMatch
+	for _, m := range methods {
+		if owner != "" && owner != m.class.name && owner != m.class.qualified {
+			continue
+		}
+		headerEnd := m.body
+		if headerEnd < 0 || headerEnd > m.end {
+			headerEnd = m.end
+		}
+		if ann, mp, line, ok := scanSpringMappingAnnotations(t, m.start, headerEnd, short); ok {
+			matches = append(matches, springMappingMethodMatch{
+				method:      m,
+				annName:     ann,
+				mappingPath: mp,
+				startLine:   min(m.line, line),
+			})
+			continue
+		}
+		// Defensive fallback: also check up to 10 lines immediately preceding
+		// m.line within the same class body without crossing member boundaries.
+		preStart := m.start
+		for k := m.start - 1; k > m.class.open && t[k].line >= m.line-10; k-- {
+			if t[k].text == ")" && t[k].pair > m.class.open && t[k].pair < k {
+				k = t[k].pair
+				preStart = k
+				continue
+			}
+			if t[k].text == ";" || t[k].text == "{" || t[k].text == "}" {
+				break
+			}
+			preStart = k
+		}
+		if preStart < m.start {
+			if ann, mp, line, ok := scanSpringMappingAnnotations(t, preStart, m.start, short); ok {
+				matches = append(matches, springMappingMethodMatch{
+					method:      m,
+					annName:     ann,
+					mappingPath: mp,
+					startLine:   min(m.line, line),
+				})
+			}
+		}
+	}
+	return matches
+}
+
+func (r *repositoryEvidenceResolver) springMappingMethodMatches(request ai.EvidenceRequest, path string) []springMappingMethodMatch {
+	if (request.Kind != "source" && request.Kind != "service_callee") || request.EndLine > 0 {
+		return nil
+	}
+	if path == "" || !strings.HasSuffix(strings.ToLower(path), ".java") || r == nil || r.index == nil {
+		return nil
+	}
+	owner, short, ok := parseSpringMappingSymbol(request.Symbol)
+	if !ok {
+		return nil
+	}
+	// Direct Java method matches always take precedence over route-mapping fallback.
+	for _, m := range r.index.methodsByFile[path] {
+		if evidenceSymbolMatches(request.Symbol, m) {
+			return nil
+		}
+	}
+	return r.springMappingMatchesInJavaFile(path, owner, short)
+}
+
+func (r *repositoryEvidenceResolver) javaFileHasSpringMappingSymbol(path, short string) bool {
+	return len(r.springMappingMatchesInJavaFile(normalizeRelativePath(path), "", short)) > 0
+}
+
+func (r *repositoryEvidenceResolver) springMappingMethodEvidence(request ai.EvidenceRequest, path string) ([]ai.RepositorySourceReference, string) {
+	matches := r.springMappingMethodMatches(request, path)
+	if len(matches) == 0 {
+		return nil, ""
+	}
+	src := r.index.sources[path]
+	var lines []string
+	refs := make([]ai.RepositorySourceReference, 0, len(matches))
+	notes := make([]string, 0, len(matches))
+	for _, match := range matches {
+		m := match.method
+		startLine := m.line
+		code := semanticMethodSource(m)
+		if match.startLine > 0 && match.startLine < m.line && src != nil {
+			if lines == nil {
+				lines = strings.Split(src.code, "\n")
+			}
+			if match.startLine <= len(lines) && m.endLine <= len(lines) {
+				startLine = match.startLine
+				code = strings.Join(lines[startLine-1:m.endLine], "\n")
+			}
+		}
+		refs = append(refs, ai.RepositorySourceReference{
+			Kind:          "requested_symbol",
+			Symbol:        m.id,
+			FilePath:      m.class.source.path,
+			Line:          startLine,
+			EndLine:       m.endLine,
+			Code:          code,
+			Applicability: fmt.Sprintf("Spring MVC route mapping resolution (@%s %q -> %s); inspect class-level @RequestMapping, filters and runtime dispatch independently", match.annName, match.mappingPath, m.name),
+		})
+		notes = append(notes, fmt.Sprintf("@%s(%q) -> %s (%s:%d-%d)", match.annName, match.mappingPath, m.id, m.class.source.path, startLine, m.endLine))
+	}
+	feedback := "已通过 Spring MVC 路由映射注解解析并定位实际处理方法：" + strings.Join(notes, "、") + "；路由映射定位不证明鉴权、过滤器或调用安全。"
+	return refs, feedback
+}
+
+func transactionScopeLabel(symbol string) bool {
+	if configurationScopeLabel(symbol) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(symbol)) {
+	case "transaction", "transactions", "transaction_locking", "transaction_boundary", "transactional", "locking", "lock", "locks", "config", "configuration":
+		return true
+	}
+	return false
+}
+
+var transactionLockingConfigTerms = []string{
+	"@enabletransactionmanagement",
+	"platformtransactionmanager",
+	"transactionmanager",
+	"transactiontemplate",
+	"@transactional",
+	"transactioninterceptor",
+	"transactionattribute",
+	"redisson",
+	"lockregistry",
+	"db::transaction",
+	"lockforupdate",
+	"sharedlock",
+	"for update",
+	"reentrantlock",
+	"distributedlock",
+}
+
+func (r *repositoryEvidenceResolver) directoryTransactionLockingEvidence(ctx context.Context, f ai.FindingInput, path string, request ai.EvidenceRequest) ([]ai.RepositorySourceReference, string, string, bool) {
+	prefix := strings.TrimSuffix(path, "/") + "/"
+	var dirPaths []string
+	for p := range r.allowed {
+		if strings.HasPrefix(p, prefix) {
+			dirPaths = append(dirPaths, p)
+		}
+	}
+	if len(dirPaths) == 0 {
+		return nil, "", "", false
+	}
+	sort.Strings(dirPaths)
+	var refs []ai.RepositorySourceReference
+	seenFiles := map[string]bool{}
+	addFileExcerpt := func(p, applicability string) {
+		if seenFiles[p] {
+			return
+		}
+		s := r.source(p)
+		if s.reason != "" {
+			return
+		}
+		seenFiles[p] = true
+		lines := strings.Split(s.code, "\n")
+		end := min(len(lines), 160)
+		refs = append(refs, ai.RepositorySourceReference{
+			Kind:          "requested_configuration",
+			FilePath:      p,
+			Line:          1,
+			EndLine:       end,
+			Code:          strings.Join(lines[:end], "\n"),
+			Truncated:     end < len(lines),
+			Applicability: applicability,
+		})
+	}
+	if transactionScopeLabel(request.Symbol) {
+		txMatches := 0
+		for _, p := range dirPaths {
+			if ctx.Err() != nil || len(refs) >= 6 {
+				break
+			}
+			s := r.source(p)
+			if s.reason != "" {
+				continue
+			}
+			lower := strings.ToLower(s.code)
+			matched := false
+			for _, term := range transactionLockingConfigTerms {
+				if strings.Contains(lower, term) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				addFileExcerpt(p, "directory transaction/locking configuration source; verify active profile, bean wiring and actual transactional scope")
+				txMatches++
+			}
+		}
+		anchor := f
+		anchor.FilePath = path + "/__inventory__"
+		for _, ref := range r.securityInventory(anchor) {
+			if strings.HasPrefix(ref.FilePath, prefix) && !seenFiles[ref.FilePath] {
+				refs = append(refs, ref)
+				seenFiles[ref.FilePath] = true
+			}
+		}
+		if txMatches > 0 {
+			return refs, "已读取所请求目录中的真实事务/锁与配置注册源码；请核对其实际启用与适用范围，目录检索完成不表示事务或并发防护有效。", "", true
+		}
+		if len(refs) > 0 {
+			return refs, fmt.Sprintf("已读取所请求目录 %s 中的真实配置注册（共检查 %d 个已选文件，未发现显式自定义 TransactionManager/@EnableTransactionManagement/锁配置）；请核对其实际启用与适用范围，目录检索完成不表示防护有效。", path, len(dirPaths)), "", true
+		}
+		for _, p := range dirPaths {
+			if ctx.Err() != nil || len(refs) >= 4 {
+				break
+			}
+			addFileExcerpt(p, "directory configuration source only; no explicit custom transaction manager or lock interceptor matched in this directory")
+		}
+		return refs, fmt.Sprintf("已检查所请求目录 %s 下的 %d 个已选源码文件，未发现显式自定义事务管理器或锁配置声明（如 @EnableTransactionManagement / PlatformTransactionManager / 锁拦截器）；已提供目录内现有配置源码供核验，未发现不代表运行时无默认事务配置。", path, len(dirPaths)), "", true
+	}
+	// Specific symbol lookup scoped to the requested configuration directory.
+	for _, m := range r.index.sortedMethods() {
+		if !strings.HasPrefix(m.class.source.path, prefix) {
+			continue
+		}
+		if evidenceSymbolMatches(request.Symbol, m) {
+			refs = append(refs, ai.RepositorySourceReference{
+				Kind:          "requested_symbol",
+				Symbol:        m.id,
+				FilePath:      m.class.source.path,
+				Line:          m.line,
+				EndLine:       m.endLine,
+				Code:          semanticMethodSource(m),
+				Applicability: "transaction/locking declaration in requested directory; verify runtime wiring and scope independently",
+			})
+			seenFiles[m.class.source.path] = true
+		}
+	}
+	short := strings.TrimSpace(request.Symbol)
+	if idx := strings.LastIndexAny(short, ".#\\:"); idx >= 0 {
+		short = short[idx+1:]
+	}
+	short = strings.TrimSuffix(short, "()")
+	if short != "" && len(refs) < 4 {
+		occ := symbolOccurrence(short)
+		for _, p := range dirPaths {
+			if ctx.Err() != nil || len(refs) >= 4 {
+				break
+			}
+			if seenFiles[p] {
+				continue
+			}
+			s := r.source(p)
+			if s.reason != "" || !occ.MatchString(s.code) {
+				continue
+			}
+			addFileExcerpt(p, "directory match for requested transaction/locking symbol; verify actual activation and scope")
+		}
+	}
+	if len(refs) > 0 {
+		return refs, "已在所请求目录内定位与事务/锁符号相关的真实源码；请核对其启用范围与实际生效条件。", "", true
+	}
+	return nil, fmt.Sprintf("所请求目录 %s（共 %d 个已选文件：%s）中未发现符号 %s 的声明或引用；名称未命中不证明存在或不存在默认事务配置。", path, len(dirPaths), strings.Join(firstStrings(dirPaths, 6), "、"), request.Symbol), unresolvedLookupCode(request.Kind, request.Symbol, path), true
+}
+
+const (
+	pageCapOutlineMaxEntries = 20
+	pageCapOutlineMaxLineLen = 120
+)
+
+var (
+	pageCapLaravelRouteLine = regexp.MustCompile(`(?:\bRoute\s*::\s*[A-Za-z_][A-Za-z0-9_]*\s*\(|\$router\s*->\s*(?:get|post|put|patch|delete|any|match|group|middleware|prefix|resource|apiResource)\s*\()`)
+	pageCapPHPFunctionLine  = regexp.MustCompile(`^\s*function\s+[A-Za-z_][A-Za-z0-9_]*\s*\(`)
+	pageCapJSRouteOrDecl    = regexp.MustCompile(`^\s*(?:(?:router|app)\.(?:get|post|put|patch|delete|all|use)\s*\(|(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+[A-Za-z_$][A-Za-z0-9_$]*\s*\()`)
+)
+
+func compactOutlineLine(s string, maxRunes int) string {
+	collapsed := strings.Join(strings.Fields(strings.TrimSpace(s)), " ")
+	collapsed = strings.TrimSpace(strings.TrimSuffix(collapsed, "{"))
+	runes := []rune(collapsed)
+	if len(runes) > maxRunes {
+		return string(runes[:maxRunes-3]) + "..."
+	}
+	return collapsed
+}
+
+func (r *repositoryEvidenceResolver) pageCapOutlineFeedback(file string) string {
+	norm := normalizeRelativePath(file)
+	if r == nil || norm == "" {
+		return ""
+	}
+	src := r.source(norm)
+	if src.reason != "" || src.code == "" {
+		return ""
+	}
+	lines := strings.Split(src.code, "\n")
+	var entries []string
+	if r.index != nil && len(r.index.methodsByFile[norm]) > 0 {
+		for _, m := range r.index.methodsByFile[norm] {
+			if m.line < 1 || m.line > len(lines) {
+				continue
+			}
+			sigLine := lines[m.line-1]
+			searchEnd := min(len(lines), min(m.endLine, m.line+12))
+			for ln := m.line; ln <= searchEnd; ln++ {
+				candidate := lines[ln-1]
+				if strings.Contains(candidate, m.name+"(") || strings.Contains(candidate, m.name+" (") {
+					sigLine = candidate
+					break
+				}
+			}
+			sig := compactOutlineLine(sigLine, pageCapOutlineMaxLineLen)
+			if sig == "" {
+				sig = m.name + "()"
+			}
+			entries = append(entries, fmt.Sprintf("line %d: %s [%d..%d]", m.line, sig, m.line, m.endLine))
+		}
+	} else {
+		ext := strings.ToLower(filepath.Ext(norm))
+		inBlockComment := false
+		for i, rawLine := range lines {
+			trimmed := strings.TrimSpace(rawLine)
+			if trimmed == "" {
+				continue
+			}
+			if inBlockComment {
+				if strings.Contains(trimmed, "*/") {
+					inBlockComment = false
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "/*") {
+				if !strings.Contains(trimmed, "*/") {
+					inBlockComment = true
+				}
+				continue
+			}
+			if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "*") {
+				continue
+			}
+			matched := false
+			switch ext {
+			case ".php":
+				matched = pageCapLaravelRouteLine.MatchString(trimmed) || pageCapPHPFunctionLine.MatchString(trimmed)
+			case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+				matched = pageCapJSRouteOrDecl.MatchString(trimmed)
+			}
+			if matched {
+				entries = append(entries, fmt.Sprintf("line %d: %s", i+1, compactOutlineLine(trimmed, pageCapOutlineMaxLineLen)))
+			}
+		}
+	}
+	total := len(entries)
+	if total == 0 {
+		return ""
+	}
+	if total > pageCapOutlineMaxEntries {
+		picked := make([]string, 0, pageCapOutlineMaxEntries)
+		for i := 0; i < pageCapOutlineMaxEntries; i++ {
+			idx := i * (total - 1) / (pageCapOutlineMaxEntries - 1)
+			picked = append(picked, entries[idx])
+		}
+		entries = picked
+	}
+	return fmt.Sprintf("大文件声明/路由大纲（%s，共 %d 行，展示 %d/%d 项；可直接按 line..end_line 请求精确区间）：\n%s",
+		norm, len(lines), len(entries), total, strings.Join(entries, "\n"))
 }

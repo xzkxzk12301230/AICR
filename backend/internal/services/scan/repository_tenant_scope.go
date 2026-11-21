@@ -13,7 +13,7 @@ import (
 // filtered only by _id, but the model could not rule out "a global mongoose
 // tenant plugin or model-level tenant field" it had not been shown. Report the
 // identifiers the host actually searched, together with the read coverage.
-var tenantScopeIdentifier = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])(tenant(?:_?ids?|s)?|tenancy|multi[_-]?tenan(?:t|cy)\w*|organi[sz]ation_?ids?|org_?ids?|company_?ids?|workspace_?ids?)(?:$|[^a-z0-9_$])`)
+var tenantScopeIdentifier = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])(tenant(?:_?(?:ids?|plugins?|scopes?|handlers?|middlewares?|filters?|sqlparser|line(?:inner)?interceptor|linehandler)|s)?|tenancy|multi[_-]?tenan(?:t|cy)\w*|organi[sz]ation_?ids?|org_?ids?|company_?ids?|workspace_?ids?)(?:$|[^a-z0-9_$])`)
 
 const tenantScopeMaxSites = 8
 
@@ -53,7 +53,11 @@ func (r *repositoryEvidenceResolver) tenantScopeFact(ctx context.Context) string
 	}
 	var fact string
 	if total == 0 {
-		fact = fmt.Sprintf("主机检索：本次选定 %d 个文件，已读取 %d 个。已读取文件中未发现租户/组织/公司/工作区的预设作用域标识（如 tenantId、organizationId、companyId、workspaceId）。", len(paths), searched)
+		if searched == len(paths) {
+			fact = fmt.Sprintf("主机检索：本次选定 %d 个文件，已读取 %d 个（全部选定文件均已读取）。全部 %d 个已读取文件中未发现租户/组织/公司/工作区作用域标识（如 tenantId、organizationId、companyId、workspaceId）或 ORM 租户插件（0 处命中）。若当前链路查询与模型仅按主键或单用户 ID 过滤，请结合已提供的查询/模型源码评估 tenant_isolation（单租户源码范围可标为 not_applicable，勿因猜测不存在的全局租户插件而重复检索或停留在 unknown；标识缺失本身不证明安全）。", len(paths), searched, searched)
+		} else {
+			fact = fmt.Sprintf("主机检索：本次选定 %d 个文件，已读取 %d 个（另有 %d 个文件未读取）。已读取文件中未发现租户/组织/公司/工作区作用域标识（如 tenantId、organizationId、companyId、workspaceId）或 ORM 租户插件；由于存在未读文件，不可据此排除租户作用域。", len(paths), searched, len(paths)-searched)
+		}
 	} else {
 		fact = fmt.Sprintf("主机检索：扫描源码中存在租户/组织作用域标识（共 %d 处），tenant_isolation 需按其实际执行情况审计：%s。", total, strings.Join(sites, "、"))
 	}

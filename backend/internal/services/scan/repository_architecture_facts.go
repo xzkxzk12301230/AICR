@@ -42,6 +42,9 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 
 	var (
 		hasJava, hasPHP, hasJS     bool
+		javaSelected, javaRead     int
+		phpSelected, phpRead       int
+		jsSelected, jsRead         int
 		javaFilters                []string
 		javaTenantConfigs          []string
 		hasJavaHandlerInterceptor  bool
@@ -69,7 +72,12 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 		base := strings.ToLower(path.Base(p))
 		isBuildManifest := base == "pom.xml" || base == "build.gradle" || base == "build.gradle.kts"
 		switch ext {
-		case ".java", ".php", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+		case ".java":
+			javaSelected++
+		case ".php":
+			phpSelected++
+		case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+			jsSelected++
 		default:
 			if !isBuildManifest {
 				continue
@@ -92,6 +100,7 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 		switch ext {
 		case ".java":
 			hasJava = true
+			javaRead++
 			matchedGlobal := false
 			if javaGlobalMiddlewarePattern.MatchString(code) {
 				matchedGlobal = true
@@ -126,6 +135,7 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			}
 		case ".php":
 			hasPHP = true
+			phpRead++
 			if strings.HasSuffix(lower, "/bootstrap/app.php") || strings.HasSuffix(lower, "/http/kernel.php") || strings.Contains(lower, "/middleware/") {
 				if len(phpMiddlewares) < 10 {
 					phpMiddlewares = append(phpMiddlewares, p)
@@ -146,6 +156,7 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			}
 		case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
 			hasJS = true
+			jsRead++
 			if (strings.Contains(lower, "/middleware") || base == "app.js" || base == "server.js" || base == "index.js") && expressGlobalMiddlewareEntry.MatchString(code) {
 				if len(jsMiddlewareEntries) < 8 {
 					jsMiddlewareEntries = append(jsMiddlewareEntries, p)
@@ -156,6 +167,10 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			}
 		}
 	}
+
+	javaAllRead := javaRead > 0 && javaRead == javaSelected
+	phpAllRead := phpRead > 0 && phpRead == phpSelected
+	jsAllRead := jsRead > 0 && jsRead == jsSelected
 
 	var facts []string
 	if hasJava {
@@ -177,12 +192,16 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 		}
 		missingNote := ""
 		if len(missing) > 0 {
-			missingNote = fmt.Sprintf("。在本次已读取的 Java 源码中未匹配到以下声明模式：%s", strings.Join(missing, "、"))
+			if javaAllRead {
+				missingNote = fmt.Sprintf("。全部 %d/%d 个选定 Java 文件均已读取，未匹配到以下声明模式：%s（0 处命中）；请勿重复检索或猜测上述不存在的拦截器/切面/安全框架类，请直接依据已提供的当前链路源码核验（未匹配本身不证明安全）", javaRead, javaSelected, strings.Join(missing, "、"))
+			} else {
+				missingNote = fmt.Sprintf("。本次已读取 %d/%d 个选定 Java 文件（存在未读文件），已读部分未匹配到以下声明模式：%s", javaRead, javaSelected, strings.Join(missing, "、"))
+			}
 		}
 		if len(javaFilters) > 0 {
-			facts = append(facts, fmt.Sprintf("主机检索：匹配 Java Filter/Interceptor/ControllerAdvice/Aspect/Security 模式的文件包括 %s%s。", strings.Join(javaFilters, "、"), missingNote))
+			facts = append(facts, fmt.Sprintf("主机检索：已读取 %d/%d 个选定 Java 文件，匹配 Java Filter/Interceptor/ControllerAdvice/Aspect/Security 模式的文件包括 %s（声明本身不证明保护生效，请按实际文件核验）%s。", javaRead, javaSelected, strings.Join(javaFilters, "、"), missingNote))
 		} else {
-			facts = append(facts, "主机检索：本次已读取的 Java 源码中未匹配到全局 Filter/Interceptor/ControllerAdvice/Aspect/Security 文件"+missingNote+"。")
+			facts = append(facts, fmt.Sprintf("主机检索：已读取 %d/%d 个选定 Java 文件，未匹配到全局 Filter/Interceptor/ControllerAdvice/Aspect/Security 文件%s。", javaRead, javaSelected, missingNote))
 		}
 		if len(javaTenantConfigs) > 0 {
 			depNote := ""
@@ -191,8 +210,16 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			}
 			facts = append(facts, fmt.Sprintf("主机检索：匹配 MyBatis-Plus 租户/分页配置模式的文件包括 %s%s。", strings.Join(javaTenantConfigs, "、"), depNote))
 		}
-		if !hasJavaCustomTxManager && hasJavaSpringBootTxStarter {
-			facts = append(facts, "主机检索：已读取的构建文件中出现 Spring Boot JDBC/JPA/MyBatis 依赖，本次已读取的 Java 源码中未匹配到自定义 PlatformTransactionManager 或 TransactionManagementConfigurer Bean。运行时事务管理器仍需独立证据。")
+		if !hasJavaCustomTxManager {
+			if hasJavaSpringBootTxStarter {
+				if javaAllRead {
+					facts = append(facts, fmt.Sprintf("主机检索：已读取的构建文件中出现 Spring Boot JDBC/JPA/MyBatis 依赖，且全部 %d/%d 个选定 Java 源码文件均已读取，未匹配到自定义 PlatformTransactionManager 或 TransactionManagementConfigurer Bean（0 处命中）。请勿重复搜索不存在的自定义 PlatformTransactionManager 或 DataSourceConfig；审计 transaction_boundary 时请直接依据当前链路源码中的 @Transactional/显式事务与多步写操作评估（缺失自定义 Bean 本身不证明事务安全）。", javaRead, javaSelected))
+				} else {
+					facts = append(facts, fmt.Sprintf("主机检索：已读取的构建文件中出现 Spring Boot JDBC/JPA/MyBatis 依赖，本次已读取 %d/%d 个选定 Java 源码文件（存在未读文件），已读部分未匹配到自定义 PlatformTransactionManager 或 TransactionManagementConfigurer Bean。", javaRead, javaSelected))
+				}
+			} else if javaAllRead {
+				facts = append(facts, fmt.Sprintf("主机检索：全部 %d/%d 个选定 Java 源码文件均已读取，未匹配到自定义 PlatformTransactionManager 或 TransactionManagementConfigurer Bean（0 处命中）。请勿重复搜索不存在的自定义事务管理器类；审计 transaction_boundary 时请直接依据当前链路源码中的显式事务与多步写操作评估（缺失自定义 Bean 本身不证明安全）。", javaRead, javaSelected))
+			}
 		}
 	}
 	if hasPHP {
@@ -201,14 +228,22 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			if len(phpMiddlewares) > 0 {
 				mwList = strings.Join(phpMiddlewares, "、")
 			}
-			facts = append(facts, fmt.Sprintf("主机检索：本次已读取的 PHP 源码中未匹配到 TransactionMiddleware 或 IdempotencyMiddleware 类名模式。%d 个文件匹配显式事务调用模式。中间件相关文件：%s。", phpExplicitTxFiles, mwList))
+			if phpAllRead {
+				facts = append(facts, fmt.Sprintf("主机检索：全部 %d/%d 个选定 PHP 源码文件均已读取，未匹配到全局 TransactionMiddleware 或 IdempotencyMiddleware 类名模式（0 处命中）；%d 个文件匹配显式事务调用模式（DB::transaction/beginTransaction），中间件相关文件：%s。请勿重复搜索不存在的全局事务/幂等中间件，请直接依据已提供的当前链路源码评估 transaction_boundary 与 idempotency（缺失全局中间件本身不证明安全）。", phpRead, phpSelected, phpExplicitTxFiles, mwList))
+			} else {
+				facts = append(facts, fmt.Sprintf("主机检索：本次已读取 %d/%d 个选定 PHP 源码文件（存在未读文件），已读部分未匹配到 TransactionMiddleware 或 IdempotencyMiddleware 类名模式；%d 个文件匹配显式事务调用模式，中间件相关文件：%s。", phpRead, phpSelected, phpExplicitTxFiles, mwList))
+			}
 		}
 		if len(phpGateDefs) > 0 {
-			facts = append(facts, fmt.Sprintf("主机检索：本次已读取的 PHP 源码中匹配 Laravel Gate::define 的位置包括 %s。", strings.Join(phpGateDefs, "、")))
+			facts = append(facts, fmt.Sprintf("主机检索：已读取 %d/%d 个选定 PHP 源码文件，匹配 Laravel Gate::define 的位置包括 %s；核验 policy/gate 授权时请直接读取上述实际注册文件（注册本身不证明具体路由已调用）。", phpRead, phpSelected, strings.Join(phpGateDefs, "、")))
 		}
 	}
 	if hasJS && !hasJSTxOrIdemMiddleware && len(jsMiddlewareEntries) > 0 {
-		facts = append(facts, fmt.Sprintf("主机检索：本次已读取的 JS/TS 源码中未匹配到预设事务或幂等中间件名称。匹配 app.use/router.use 的文件包括 %s。", strings.Join(jsMiddlewareEntries, "、")))
+		if jsAllRead {
+			facts = append(facts, fmt.Sprintf("主机检索：全部 %d/%d 个选定 JS/TS 源码文件均已读取，未匹配到全局 TransactionMiddleware/IdempotencyMiddleware/withTransaction 模式（0 处命中）；匹配 app.use/router.use 的文件包括 %s。请勿重复搜索不存在的全局事务/幂等中间件，请直接依据已提供的当前链路路由与控制器源码评估 transaction_boundary 与 idempotency（缺失全局中间件本身不证明安全）。", jsRead, jsSelected, strings.Join(jsMiddlewareEntries, "、")))
+		} else {
+			facts = append(facts, fmt.Sprintf("主机检索：本次已读取 %d/%d 个选定 JS/TS 源码文件（存在未读文件），已读部分未匹配到预设事务或幂等中间件名称。匹配 app.use/router.use 的文件包括 %s。", jsRead, jsSelected, strings.Join(jsMiddlewareEntries, "、")))
+		}
 	}
 
 	r.cache.Store("@repository_architecture_facts", facts)

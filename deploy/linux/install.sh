@@ -195,6 +195,7 @@ copy_payload() {
   install -m 0644 "$SCRIPT_DIR/.env.example" "$INSTALL_DIR/.env.example"
   install -m 0755 -d "$INSTALL_DIR/deploy" "$INSTALL_DIR/sandbox-build"
   install -m 0644 "$SCRIPT_DIR/deploy/init-db.sql" "$INSTALL_DIR/deploy/init-db.sql"
+  install -m 0644 "$SCRIPT_DIR/deploy/build_maven_license_catalog.py" "$INSTALL_DIR/deploy/build_maven_license_catalog.py"
   cp -a "$SCRIPT_DIR/sandbox-build/." "$INSTALL_DIR/sandbox-build/"
   [[ ! -f "$SCRIPT_DIR/VERSION" ]] || install -m 0644 "$SCRIPT_DIR/VERSION" "$INSTALL_DIR/VERSION"
   [[ ! -f "$SCRIPT_DIR/ARCH" ]] || install -m 0644 "$SCRIPT_DIR/ARCH" "$INSTALL_DIR/ARCH"

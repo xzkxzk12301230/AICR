@@ -744,7 +744,21 @@ func parseSemanticCalls(m *semanticMethod) {
 				left = t[i-3].text + t[i-2].text + left
 			}
 			if t[i+1].text == "new" && i+2 < m.end {
-				m.variables[left] = t[i+2].text
+				if ref := semanticClassReference(s, i+2, m.end); ref != "" && ref != "class" && !strings.HasPrefix(ref, "$") {
+					m.variables[left] = ref
+				}
+			} else if s.language == "php" && t[i+1].text == "(" && t[i+1].pair > i+1 && t[i+1].pair < m.end {
+				// $svc = (new Foo($a)); only when not chained directly into ->method().
+				closeParen := t[i+1].pair
+				nextTok := ""
+				if closeParen+1 < m.end {
+					nextTok = t[closeParen+1].text
+				}
+				if nextTok == ";" || nextTok == "," || nextTok == ")" {
+					if ref := semanticParenthesizedNewClass(s, i+1, closeParen); ref != "" {
+						m.variables[left] = ref
+					}
+				}
 			} else if typ := m.variables[t[i+1].text]; typ != "" && i+2 < m.end && (t[i+2].text == ";" || t[i+2].text == "," || t[i+2].text == ")") {
 				m.variables[left] = typ
 			} else if s.language == "php" {
@@ -783,32 +797,72 @@ func parseSemanticCalls(m *semanticMethod) {
 				call.receiver = s.span(open, r)
 				if open > 0 && (t[open-1].text == "app" || t[open-1].text == "resolve") {
 					call.start = open - 1
-					call.receiver = s.span(open-1, r)
-					call.receiverType = semanticClassReference(s, open+1, r)
+					if open >= 2 && t[open-2].text == "\\" {
+						call.start = open - 2
+					}
+					call.receiver = s.span(call.start, r)
+					if typ := semanticClassConstantArgument(s, open, r); typ != "" {
+						call.receiverType = typ
+					} else if ref := semanticClassReference(s, open+1, r); ref != "" && !strings.HasPrefix(ref, "$") {
+						call.receiverType = ref
+					}
 				}
-				if open+1 < r && t[open+1].text == "new" {
-					call.receiverType = semanticClassReference(s, open+2, r)
+				if call.receiverType == "" {
+					if ref := semanticParenthesizedNewClass(s, open, r); ref != "" {
+						call.receiverType = ref
+					}
+				}
+				// PHP 8.4 / Java direct constructor chaining: new Foo($a)->execute()
+				if call.receiverType == "" && open >= 2 && t[open-1].kind == "identifier" {
+					refStart := semanticQualifiedRefStart(t, open-1)
+					if refStart >= 1 && t[refStart-1].text == "new" {
+						ref := semanticClassReference(s, refStart, open)
+						if ref != "" && ref != "class" && !strings.HasPrefix(ref, "$") {
+							call.start = refStart - 1
+							call.receiver = s.span(call.start, r)
+							call.receiverType = ref
+						}
+					}
 				}
 				// app()->make(X::class)->m(), Container::getInstance()->make(X::class)->m(),
 				// App::make(X::class)->m(): the container returns an X instance.
-				if s.language == "php" && open >= 2 && t[open-1].text == "make" && (t[open-2].text == "->" || t[open-2].text == "::") {
+				if call.receiverType == "" && s.language == "php" && open >= 2 && t[open-1].text == "make" && (t[open-2].text == "->" || t[open-2].text == "::") {
 					if typ := semanticClassConstantArgument(s, open, r); typ != "" {
 						call.receiverType = typ
 					}
 				}
+			} else if s.language == "php" && t[i-2].text == "::" && t[r].kind == "identifier" {
+				refStart := semanticQualifiedRefStart(t, r)
+				call.start = refStart
+				call.receiver = strings.ReplaceAll(s.span(refStart, r), " ", "")
 			} else if r >= 2 && (t[r-1].text == "." || t[r-1].text == "->") {
 				call.start = r - 2
 				call.receiver = s.span(r-2, r)
+				if s.language == "java" && t[r-1].text == "." && t[r].kind == "identifier" && len(t[r].text) > 0 && unicode.IsUpper(rune(t[r].text[0])) {
+					refStart := semanticQualifiedRefStart(t, r)
+					if refStart < call.start {
+						call.start = refStart
+						call.receiver = strings.ReplaceAll(s.span(refStart, r), " ", "")
+					}
+				}
 			}
 			if call.receiverType == "" {
 				call.receiverType = m.variables[call.receiver]
 			}
-			if call.receiverType == "" && (t[i-2].text == "::" || s.language == "java" && len(call.receiver) > 0 && unicode.IsUpper(rune(call.receiver[0]))) {
-				call.receiverType = call.receiver
+			if call.receiverType == "" {
+				if t[i-2].text == "::" && !strings.HasPrefix(call.receiver, "$") {
+					call.receiverType = call.receiver
+				} else if s.language == "java" && len(call.receiver) > 0 {
+					simple := semanticSimpleType(call.receiver)
+					firstSeg := strings.SplitN(call.receiver, ".", 2)[0]
+					if unicode.IsUpper(rune(call.receiver[0])) || (len(simple) > 0 && unicode.IsUpper(rune(simple[0])) && firstSeg != "this" && m.variables[firstSeg] == "") {
+						call.receiverType = call.receiver
+					}
+				}
 			}
-		} else if i >= 2 && t[i-2].text == "new" {
-			call.start = i - 2
-			call.receiverType = name
+		} else if refStart := semanticQualifiedRefStart(t, i-1); refStart >= 1 && t[refStart-1].text == "new" {
+			call.start = refStart - 1
+			call.receiverType = strings.ReplaceAll(s.span(refStart, i-1), " ", "")
 			call.name = "<constructor>"
 		} else if s.language != "php" {
 			call.receiverType = m.class.qualified
@@ -821,16 +875,66 @@ func parseSemanticCalls(m *semanticMethod) {
 				call.receiverType = m.class.parents[0]
 			}
 		}
-		for _, bounds := range semanticTokenArguments(t, i+1, t[i].pair, false) {
+		argBounds := semanticTokenArguments(t, i+1, t[i].pair, false)
+		for _, bounds := range argBounds {
 			arg := s.span(bounds[0], bounds[1]-1)
 			call.args = append(call.args, arg)
 			call.argTypes = append(call.argTypes, semanticExpressionType(m, bounds[0], bounds[1]))
+		}
+		// Laravel dispatch(new Job(...)) / Bus::dispatch(new Job(...)) / dispatch($job)
+		if s.language == "php" && (strings.EqualFold(call.name, "dispatch") || strings.EqualFold(call.name, "dispatchSync") || strings.EqualFold(call.name, "dispatchNow")) {
+			if (call.receiver == "" || semanticSimpleType(call.receiver) == "Bus") && len(argBounds) > 0 {
+				a := argBounds[0]
+				if a[0] < a[1] && t[a[0]].text == "new" {
+					if ref := semanticClassReference(s, a[0]+1, a[1]); ref != "" && ref != "class" && !strings.HasPrefix(ref, "$") {
+						call.receiverType = ref
+					}
+				} else if a[0] < a[1] && t[a[0]].text == "(" && t[a[0]].pair > a[0] && t[a[0]].pair < a[1] {
+					if ref := semanticParenthesizedNewClass(s, a[0], t[a[0]].pair); ref != "" {
+						call.receiverType = ref
+					}
+				} else if a[0]+1 == a[1] && strings.HasPrefix(t[a[0]].text, "$") {
+					if typ := m.variables[t[a[0]].text]; typ != "" && !strings.HasPrefix(typ, "$") {
+						call.receiverType = typ
+					}
+				}
+			}
 		}
 		if call.start >= 2 && t[call.start-1].text == "=" {
 			call.assigned = t[call.start-2].text
 		}
 		m.calls = append(m.calls, call)
 	}
+}
+
+func semanticQualifiedRefStart(t []semanticToken, end int) int {
+	start := end
+	for start >= 2 && (t[start-1].text == "\\" || t[start-1].text == ".") && t[start-2].kind == "identifier" {
+		start -= 2
+	}
+	if start >= 1 && t[start-1].text == "\\" {
+		start--
+	}
+	return start
+}
+
+// semanticParenthesizedNewClass returns the class reference inside (new Foo) or
+// (new \Ns\Foo($a)), stripping redundant outer parentheses. Dynamic variable
+// instantiations (new $cls) and anonymous classes (new class {}) return "".
+func semanticParenthesizedNewClass(s *semanticSource, open, close int) string {
+	t := s.tokens
+	for open+1 < close && t[open].text == "(" && t[open].pair == close {
+		open++
+		close--
+	}
+	if open >= close || t[open].text != "new" {
+		return ""
+	}
+	ref := semanticClassReference(s, open+1, close+1)
+	if ref == "" || ref == "class" || strings.HasPrefix(ref, "$") {
+		return ""
+	}
+	return ref
 }
 
 func semanticClassReference(s *semanticSource, start, end int) string {

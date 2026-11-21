@@ -12,10 +12,11 @@ import (
 )
 
 type inventoryPackage struct {
-	Name, Version, Relationship string
-	Identifier                  struct{ PURL string }
-	Licenses                    []string
-	Dev, Indirect               bool
+	ID, Name, Version, Relationship string
+	DependsOn                       []string
+	Identifier                      struct{ PURL string }
+	Licenses                        []string
+	Dev, Indirect                   bool
 }
 type inventoryResult struct {
 	Target, Type string
@@ -50,9 +51,16 @@ func inventoryComponents(source scanSource, report string, policy sbom.Policy) (
 	// Separate package roots so imports in a sibling service cannot establish
 	// use of another service's copy of a dependency.
 	filesByDir := map[string][]string{".": nil}
+	mavenNames := map[string][]string{}
 	for _, result := range doc.Results {
 		if len(result.Packages) > 0 {
-			filesByDir[path.Dir(result.Target)] = nil
+			dir := path.Dir(result.Target)
+			filesByDir[dir] = nil
+			for _, p := range result.Packages {
+				if inventoryEcosystem(result.Target, result.Type, p.Identifier.PURL) == "maven" {
+					mavenNames[dir] = append(mavenNames[dir], p.Name)
+				}
+			}
 		}
 	}
 	for _, file := range source.Files {
@@ -79,52 +87,14 @@ func inventoryComponents(source scanSource, report string, policy sbom.Policy) (
 	indexFor := func(dir string) *dependencyReachabilityIndex {
 		if indexes[dir] == nil {
 			indexes[dir] = indexDependencyFiles(source.Root, filesByDir[dir], true)
+			indexMavenUsage(indexes[dir], mavenNames[dir])
 		}
 		return indexes[dir]
 	}
 	type declaredKey struct{ dir, eco, name string }
-	seen := map[declaredKey]bool{}
-	var components []models.SBOMComponent
-	add := func(p inventoryPackage, target, eco, constraint string, unambiguous bool) {
-		dir := path.Dir(target)
-		name := normalizeDependencyName(eco, p.Name)
-		index := indexFor(dir)
-		if eco == "pypi" && strings.HasPrefix(path.Base(target), "requirements") && strings.HasSuffix(target, ".txt") && !p.Indirect && p.Relationship != "indirect" {
-			p.Dev = p.Dev || pythonRequirementsDev(target)
-			index.declare(eco, name, target, p.Dev)
-		}
-		kind, scope, status, evidence := inventoryUsage(index, eco, name, p, unambiguous)
-		for i, loc := range evidence {
-			evidence[i] = path.Join(source.Prefix, loc)
-		}
-		raw, spdx, risk := policy.ClassifyList(p.Licenses)
-		components = append(components, models.SBOMComponent{
-			PURL: p.Identifier.PURL, Name: p.Name, Version: p.Version, VersionConstraint: constraint, SemverKey: sbom.VersionKey(p.Version), Ecosystem: eco,
-			DependencyType: kind, Scope: scope, UsageStatus: status, UsageEvidence: evidence,
-			ManifestPath: path.Join(source.Prefix, target), LicenseRaw: raw, LicenseSPDX: spdx, LicenseRisk: risk,
-		})
-		if kind != "transitive" {
-			seen[declaredKey{dir, eco, name}] = true
-		}
-	}
-	for _, result := range doc.Results {
-		firstVersion := map[string]string{}
-		multipleVersions := map[string]bool{}
-		for _, p := range result.Packages {
-			if first, ok := firstVersion[p.Name]; ok && first != p.Version {
-				multipleVersions[p.Name] = true
-			}
-			firstVersion[p.Name] = p.Version
-		}
-		for _, p := range result.Packages {
-			if p.Name == "" || p.Relationship == "root" || p.Relationship == "workspace" {
-				continue
-			}
-			add(p, result.Target, inventoryEcosystem(result.Target, result.Type, p.Identifier.PURL), "", !multipleVersions[p.Name])
-		}
-	}
-	// Some analyzers require a lockfile. Keep directly declared constraints
-	// visible without claiming that a version range is an installed version.
+	type declaration struct{ name, constraint, manifest string }
+	declared := map[declaredKey]declaration{}
+	var declarationOrder []declaredKey
 	for _, file := range source.Files {
 		base := filepath.Base(file)
 		if base != "package.json" && base != "composer.json" && base != "pom.xml" {
@@ -140,13 +110,96 @@ func inventoryComponents(source scanSource, report string, policy sbom.Policy) (
 		}
 		eco := dependencyEcosystem(models.Finding{FilePath: rel})
 		for _, fact := range dependencyFactsForPackages(rel, string(raw), nil) {
-			name := normalizeDependencyName(eco, fact.Package)
-			if !seen[declaredKey{path.Dir(rel), eco, name}] {
-				add(inventoryPackage{Name: fact.Package, Relationship: "direct"}, rel, eco, fact.Version, true)
+			key := declaredKey{path.Dir(rel), eco, normalizeDependencyName(eco, fact.Package)}
+			if previous, exists := declared[key]; !exists {
+				declared[key] = declaration{fact.Package, fact.Version, rel}
+				declarationOrder = append(declarationOrder, key)
+			} else if previous.constraint != fact.Version {
+				previous.constraint = ""
+				declared[key] = previous
 			}
 		}
 	}
+	seen := map[declaredKey]bool{}
+	var components []models.SBOMComponent
+	add := func(p inventoryPackage, target, eco string, unambiguous bool) {
+		dir := path.Dir(target)
+		name := normalizeDependencyName(eco, p.Name)
+		index := indexFor(dir)
+		if eco == "pypi" && strings.HasPrefix(path.Base(target), "requirements") && strings.HasSuffix(target, ".txt") && !p.Indirect && p.Relationship != "indirect" {
+			p.Dev = p.Dev || pythonRequirementsDev(target)
+			index.declare(eco, name, target, p.Dev)
+		}
+		kind, scope, status, evidence := inventoryUsage(index, eco, name, p, unambiguous)
+		key := declaredKey{dir, eco, name}
+		constraint := ""
+		if kind == "direct" && unambiguous {
+			constraint = declared[key].constraint
+		}
+		completeInventoryVersion(&p, eco, constraint)
+		for i, loc := range evidence {
+			evidence[i] = path.Join(source.Prefix, loc)
+		}
+		raw, spdx, risk := policy.ClassifyList(p.Licenses)
+		licenseSource := ""
+		if !sbom.MissingLicense(raw) {
+			licenseSource = "Trivy"
+		}
+		components = append(components, models.SBOMComponent{
+			PURL: p.Identifier.PURL, Name: p.Name, Version: p.Version, VersionConstraint: constraint, SemverKey: sbom.VersionKey(p.Version), Ecosystem: eco,
+			DependencyType: kind, Scope: scope, UsageStatus: status, UsageEvidence: evidence,
+			ManifestPath: path.Join(source.Prefix, target), LicenseRaw: raw, LicenseSPDX: spdx, LicenseRisk: risk, LicenseSource: licenseSource,
+		})
+		if kind != "transitive" {
+			seen[key] = true
+		}
+	}
+	modulePackages := mavenModulePackageIDs(doc.Results)
+	for _, result := range doc.Results {
+		copies := mavenAggregateCopies(result, modulePackages)
+		firstVersion := map[string]string{}
+		multipleVersions := map[string]bool{}
+		for i := range result.Packages {
+			p := &result.Packages[i]
+			if copies[p.ID] || p.Relationship == "workspace" || p.Relationship == "root" {
+				continue
+			}
+			// Compare resolved identities even for reports that put the version
+			// only in the PURL.
+			completeInventoryVersion(p, inventoryEcosystem(result.Target, result.Type, p.Identifier.PURL), "")
+			if first, ok := firstVersion[p.Name]; ok && first != p.Version {
+				multipleVersions[p.Name] = true
+			}
+			firstVersion[p.Name] = p.Version
+		}
+		for _, p := range result.Packages {
+			if p.Name == "" || p.Relationship == "root" || p.Relationship == "workspace" || copies[p.ID] {
+				continue
+			}
+			add(p, result.Target, inventoryEcosystem(result.Target, result.Type, p.Identifier.PURL), !multipleVersions[p.Name])
+		}
+	}
+	// Some analyzers require a lockfile. Keep directly declared constraints
+	// visible without claiming that a version range is an installed version.
+	for _, key := range declarationOrder {
+		if !seen[key] {
+			d := declared[key]
+			add(inventoryPackage{Name: d.name, Relationship: "direct"}, d.manifest, key.eco, true)
+		}
+	}
 	return components, nil
+}
+
+func applyMavenLicense(row *models.SBOMComponent, catalog sbom.MavenLicenseCatalog, policy sbom.Policy) {
+	if row.Ecosystem != "maven" || row.Version == "" || !sbom.MissingLicense(row.LicenseRaw) || !sbom.MissingLicense(row.LicenseSPDX) {
+		return
+	}
+	declaration, ok := catalog[row.Name+":"+row.Version]
+	if !ok {
+		return
+	}
+	row.LicenseRaw, row.LicenseSPDX, row.LicenseRisk = declaration.Classify(policy)
+	row.LicenseSource = "Maven POM · " + declaration.DeclaredIn
 }
 
 func inventoryUsage(x *dependencyReachabilityIndex, eco, name string, p inventoryPackage, unambiguous bool) (kind, scope, status string, evidence []string) {
@@ -164,10 +217,10 @@ func inventoryUsage(x *dependencyReachabilityIndex, eco, name string, p inventor
 	} else if kind != "unknown" {
 		scope = "runtime"
 	}
-	if unambiguous || p.Relationship == "direct" {
-		// Maven group prefixes frequently cover multiple artifacts. A group
-		// import alone cannot identify the artifact that supplied the class.
-		if eco != "maven" {
+	if unambiguous || eco != "maven" && p.Relationship == "direct" {
+		if eco == "maven" {
+			evidence = append(evidence, x.importEvidence["maven-artifact\x00"+name]...)
+		} else {
 			if loc, ok := x.importLocation(eco, name); ok {
 				for _, token := range dependencyReferenceTokens(eco, name) {
 					evidence = append(evidence, x.importEvidence[eco+"\x00"+token]...)

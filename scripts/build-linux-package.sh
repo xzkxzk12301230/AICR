@@ -151,6 +151,7 @@ install -m 0644 "$PROJECT_ROOT/deploy/linux/docker-compose.yml" "$PACKAGE_DIR/do
 install -m 0644 "$PROJECT_ROOT/deploy/linux/.env.example" "$PACKAGE_DIR/.env.example"
 install -m 0644 "$PROJECT_ROOT/deploy/linux/README.md" "$PACKAGE_DIR/README.md"
 install -m 0644 "$PROJECT_ROOT/deploy/init-db.sql" "$PACKAGE_DIR/deploy/init-db.sql"
+install -m 0644 "$PROJECT_ROOT/deploy/build_maven_license_catalog.py" "$PACKAGE_DIR/deploy/build_maven_license_catalog.py"
 cp -a "$PROJECT_ROOT/docker/sandbox/." "$PACKAGE_DIR/sandbox-build/"
 printf '%s\n' "$VERSION" > "$PACKAGE_DIR/VERSION"
 printf 'amd64\n' > "$PACKAGE_DIR/ARCH"

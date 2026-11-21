@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -81,7 +82,7 @@ type BusinessChainPacket struct {
 	Summaries           []FunctionSecuritySummary   `json:"navigation_summaries"`
 	References          []RepositorySourceReference `json:"source_references"`
 	Gaps                []string                    `json:"gaps,omitempty"`
-	// Navigation hints based on pattern matches in readable selected source.
+	// Host read coverage and repository-wide pattern matches in selected source; not safety verdicts.
 	RepositoryFacts []string `json:"repository_facts,omitempty"`
 }
 
@@ -165,7 +166,7 @@ Navigation summaries are local syntactic hints, NOT security evidence. A guard n
 Return ONE JSON object: {"job_id":"exact job id","checks":[{"dimension":"one of six dimensions","status":"no_issue_observed|candidate|unknown|not_applicable","reason":"中文理由","evidence":[{"evidence_id":"exact host ID from supplied source","evidence_line":123,"role":"proof or counterexample role"}]}],"findings":[],"evidence_requests":[],"additional_context_requests":[]}.
 Every dimension must appear exactly once. no_issue_observed is only a bounded audit observation, NEVER proof of global safety. A non-unknown check (including not_applicable) needs real quoted source, not a summary: cite the actual operation establishing its bounded applicability; otherwise use unknown. Code uses ORIGINAL_LINE | source: quote source without the prefix, and use that original line, not the excerpt offset. Use unknown for missing code or unresolved deployment facts. Each remaining LOCAL source gap needs an actionable evidence_requests target; a prose reason without a retrieval target cannot drive lookup. External deployment/runtime facts may remain unknown without invented local requests. Request exact local source with evidence_requests [{"kind":"search_files|search_declarations|search_schema|callers|source|service_callee|policy|mapper_query|global_auth_config|database_constraint|transaction_locking|tenant_plugin|payment_callback_validation","file_path":"...","symbol":"...","line":1,"end_line":20}]. If the file boundary is not known, use line=0 without end_line to request complete source rather than guessing an interval. Do not invent paths. inventory_feedback is host navigation feedback, not security proof; use real paths from it and source_references. source_continuations are unfinished exact intervals.
 evidence_requests are BLOCKING sources still necessary to support the current bounded checks or a concrete candidate's call binding. Request the missing caller/model/policy, not the already-supplied sink or navigation list. Put only optional broader background investigations that do not affect any current check or candidate in additional_context_requests. This classification must reflect the actual source boundary; do not move a required source to additional_context_requests to finish. Unknown checks, missing exact intervals and unresolved required proof remain incomplete. source_lookup_review is host source-availability feedback, not proof: read its current_source in packet.source_references, do not infer protection from a filename or fingerprint.
-tenant_isolation concerns source that scopes data by tenant, organization, company or workspace. packet.repository_facts describes pattern matches in readable selected source. Only mark tenant_isolation not_applicable when supplied evidence establishes that this dimension does not apply. A missing identifier, middleware name or bean pattern cannot establish the tenancy model, deployment configuration or transaction boundary. User-level isolation belongs to object_ownership.
+tenant_isolation covers tenant/org/company/workspace scoping (user isolation is object_ownership); absence in repository_facts never proves safety. When repository_facts confirms all selected files read with 0 tenant/org/company/workspace ids/plugins and supplied queries/models only filter by PK or single-user ID, mark tenant_isolation not_applicable citing that query/model (single-tenant source scope). When it confirms 0 global transaction middleware or custom PlatformTransactionManager and multi-write source is supplied, evaluate transaction_boundary from supplied source (DB::transaction/@Transactional -> no_issue_observed; unprotected multi-write -> candidate/observation) rather than staying unknown for absent wrappers.
 When inventory_feedback reports an absent path or declaration, this establishes only the reported search scope, not that the feature is absent or safe. Follow actual route/registration/import/caller source and local overrides. Do not repeatedly guess equivalent filenames. Required dependency implementation or runtime facts remain unknown; never mark a check not_applicable merely because a framework method or guessed file cannot be retrieved.
 Only produce findings for concrete supported risks, not one candidate per unchecked dimension. Findings must include file_path, line_number, code_snippet (an exact source line), title, description, category, cwe, severity and suggestion in Chinese, plus real chain_nodes when available. These findings will undergo independent Analyzer/Confirmer review. Return findings:[] for no candidate; never write a fake "safe" or "unknown" vulnerability. Do not use outside benchmark labels or previous verdicts.`
 
@@ -378,6 +379,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	// checkpoint revalidates its misses once (see lookupReuseStart).
 	var failedThisRun []string
 	feedbackUsed, reconcileUsed, planRepairUsed := false, false, false
+	autoDDLChecked := false
 	lastDeferrable := false
 	round, roundRepairs := 0, 0
 	working := businessChainDecision{JobID: job.ID}
@@ -477,8 +479,12 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			return result
 		}
 		evaluate := func(response string, truncated bool) (businessChainDecision, bool, []string) {
-			decision, parsed := decodeBusinessChainDecision(response, job.ID)
-			issues := []string{"invalid_chain_response: return exactly one JSON object with the exact job_id and requested_dimensions checks"}
+			decision, parsed, decodeReason := decodeBusinessChainDecisionWithReason(response, job.ID)
+			invalidMsg := "invalid_chain_response: return exactly one JSON object with the exact job_id and requested_dimensions checks"
+			if !parsed && decodeReason != "" {
+				invalidMsg = fmt.Sprintf("invalid_chain_response: %s; return exactly one JSON object with the exact job_id and requested_dimensions checks", decodeReason)
+			}
+			issues := []string{invalidMsg}
 			if parsed && !truncated {
 				normalizeBusinessChainDecision(&decision, packet.References)
 				retainBusinessChainCandidates(&result, decision, packet)
@@ -627,10 +633,17 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result.ExternalUnknownChecks = validatedBusinessChainExternalUnknowns(result.Checks, packet.References)
 		result.RemainingRequests = append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
 		result.AdditionalContextRequests = append([]EvidenceRequest(nil), decision.AdditionalContextRequests...)
+		var autoDDLRequests []EvidenceRequest
 		if result.ExternalUnknownChecks > 0 && externalOnly(decision.Checks) {
-			result.NextAction = "supply_external_evidence"
-			result.Gaps = append(result.Gaps, "chain_external_evidence_required")
-			return result
+			if !autoDDLChecked && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && round < limits.MaxRounds-1 {
+				autoDDLRequests = autoDatabaseConstraintRequests(decision.Checks, result.RecoverySteps, packet.References)
+			}
+			if len(autoDDLRequests) == 0 {
+				result.NextAction = "supply_external_evidence"
+				result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+				return result
+			}
+			autoDDLChecked = true
 		}
 		unknown := businessChainHasUnknown(decision.Checks)
 		sourceClosed := !unknown && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) && len(result.Gaps) == 0
@@ -657,6 +670,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			return result
 		}
 		requests := append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
+		if len(autoDDLRequests) > 0 {
+			requests = autoDDLRequests
+		}
 		if len(requests) == 0 || input.ResolveFindingEvidence == nil {
 			result.Gaps = append(result.Gaps, packet.Gaps...)
 			result.Gaps = append(result.Gaps, "unclosed_business_checks")
@@ -745,6 +761,14 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
 		result.RecoverySteps[len(result.RecoverySteps)-1].SentReferences = len(packed.References)
 		result.RecoverySteps[len(result.RecoverySteps)-1].InputGaps = append([]string(nil), packed.Gaps...)
+		if len(autoDDLRequests) > 0 && len(lookup.References) == 0 && !restored {
+			if lookupOnlyNeedsExternalEvidence(lookup) {
+				result.Gaps = append(result.Gaps, lookup.Missing...)
+			}
+			result.NextAction = "supply_external_evidence"
+			result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+			return result
+		}
 		if len(lookup.References) == 0 && !feedbackRepair && !reconcile && !restored {
 			if businessChainSourceNotInScanOnly(requests, lookup, packet, job.Entry.FilePath) {
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
@@ -1487,4 +1511,174 @@ type BusinessChainEntryIdentity struct {
 	Line       int    `json:"line"`
 	SourceHash string `json:"source_hash"`
 	Kind       string `json:"entry_kind"`
+}
+
+var (
+	ddlParenClausePattern  = regexp.MustCompile(`\([^)]*\)|（[^）]*）`)
+	ddlPathPattern         = regexp.MustCompile(`(?:^|\s)(?:/[A-Za-z0-9_.-]+)+`)
+	ddlTableKeywordPattern = regexp.MustCompile("(?i)\\btable\\s+[`\"']?([A-Za-z_][A-Za-z0-9_.]*)[`\"']?")
+	ddlChineseTablePattern = regexp.MustCompile("[`\"']?([A-Za-z_][A-Za-z0-9_.]*)[`\"']?\\s*表")
+	ddlLeadingIdentPattern = regexp.MustCompile("^[`\"']?([A-Za-z_][A-Za-z0-9_.]*)[`\"']?")
+	ddlLeadingSepPattern   = regexp.MustCompile(`^(?:\s*(?:,|、|和|及|与)\s*|\s+(?i:and)\s+)`)
+	ddlStrictTableName     = regexp.MustCompile(`^[a-z][a-z0-9_]{1,63}$`)
+	ddlTableStopwords      = map[string]bool{
+		"table": true, "tables": true, "unique": true, "index": true, "indexes": true,
+		"indices": true, "constraint": true, "constraints": true, "primary": true,
+		"foreign": true, "key": true, "keys": true, "column": true, "columns": true,
+		"field": true, "fields": true, "schema": true, "database": true, "db": true,
+		"ddl": true, "sql": true, "check": true, "on": true, "in": true, "of": true,
+		"for": true, "by": true, "the": true, "and": true, "or": true, "with": true,
+		"without": true, "missing": true, "absent": true, "exists": true, "exist": true,
+		"no": true, "not": true, "is": true, "are": true, "to": true, "from": true,
+		"if": true, "whether": true, "prevent": true, "duplicate": true, "duplicates": true,
+		"idempotency": true, "idempotent": true, "production": true, "runtime": true,
+		"live": true, "mysql": true, "postgres": true, "postgresql": true, "sqlite": true,
+		"mariadb": true, "innodb": true, "api": true, "http": true,
+	}
+)
+
+func businessChainHasDDLAttempt(steps []EvidenceRecoveryStep) bool {
+	for _, step := range steps {
+		for _, req := range step.Requests {
+			if req.Kind == "database_constraint" || req.Kind == "search_schema" {
+				return true
+			}
+		}
+		for _, status := range step.RequestStatuses {
+			if status.Request.Kind == "database_constraint" || status.Request.Kind == "search_schema" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func businessChainHasDDLReference(refs []RepositorySourceReference) bool {
+	for _, ref := range refs {
+		if ref.Kind == "database_table_definition" || ref.Kind == "table_constraint" || ref.Kind == "requested_ddl" {
+			return true
+		}
+		norm := "/" + strings.ToLower(strings.ReplaceAll(strings.TrimSpace(ref.FilePath), "\\", "/"))
+		if strings.HasSuffix(norm, ".sql") ||
+			strings.Contains(norm, "/migrations/") ||
+			strings.Contains(norm, "/migration/") ||
+			strings.Contains(norm, "/database/migrations") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeDDLTableName(raw string) (string, bool) {
+	s := strings.Trim(strings.TrimSpace(raw), "`\"'[]")
+	if s == "" {
+		return "", false
+	}
+	if dot := strings.LastIndexByte(s, '.'); dot >= 0 {
+		schema := s[:dot]
+		table := s[dot+1:]
+		if schema == "" || table == "" || strings.Contains(schema, ".") {
+			return "", false
+		}
+		s = table
+	}
+	if strings.ToLower(s) != s {
+		if strings.ToUpper(s) == s && strings.Contains(s, "_") {
+			s = strings.ToLower(s)
+		} else {
+			return "", false
+		}
+	}
+	if !ddlStrictTableName.MatchString(s) || ddlTableStopwords[s] {
+		return "", false
+	}
+	return s, true
+}
+
+func extractDatabaseConstraintTables(missingFact string) []string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(missingFact), "database_constraint:")
+	if !ok {
+		return nil
+	}
+	cleaned := strings.TrimSpace(rest)
+	cleaned = ddlParenClausePattern.ReplaceAllString(cleaned, " ")
+	cleaned = ddlPathPattern.ReplaceAllString(cleaned, " ")
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return nil
+	}
+	var tables []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		if len(tables) >= 4 {
+			return
+		}
+		if name, ok := normalizeDDLTableName(raw); ok && !seen[name] {
+			seen[name] = true
+			tables = append(tables, name)
+		}
+	}
+	lead := cleaned
+	if lower := strings.ToLower(lead); strings.HasPrefix(lower, "table ") {
+		lead = strings.TrimSpace(lead[len("table "):])
+	} else if strings.HasPrefix(lead, "表") {
+		lead = strings.TrimSpace(strings.TrimPrefix(lead, "表"))
+	}
+	for lead != "" && len(tables) < 4 {
+		m := ddlLeadingIdentPattern.FindStringSubmatchIndex(lead)
+		if m == nil {
+			break
+		}
+		name, valid := normalizeDDLTableName(lead[m[2]:m[3]])
+		if !valid {
+			break
+		}
+		if !seen[name] {
+			seen[name] = true
+			tables = append(tables, name)
+		}
+		lead = lead[m[1]:]
+		sep := ddlLeadingSepPattern.FindStringIndex(lead)
+		if sep == nil {
+			break
+		}
+		lead = lead[sep[1]:]
+		if lower := strings.ToLower(lead); strings.HasPrefix(lower, "table ") {
+			lead = strings.TrimSpace(lead[len("table "):])
+		}
+	}
+	for _, m := range ddlTableKeywordPattern.FindAllStringSubmatch(cleaned, -1) {
+		add(m[1])
+	}
+	for _, m := range ddlChineseTablePattern.FindAllStringSubmatch(cleaned, -1) {
+		add(m[1])
+	}
+	return tables
+}
+
+// autoDatabaseConstraintRequests builds one bounded host-initiated DDL lookup
+// before accepting external_or_deployment on database_constraint:* checks when
+// neither DDL lookup nor migration/.sql source has been inspected yet.
+func autoDatabaseConstraintRequests(checks []BusinessChainCheck, steps []EvidenceRecoveryStep, refs []RepositorySourceReference) []EvidenceRequest {
+	if businessChainHasDDLAttempt(steps) || businessChainHasDDLReference(refs) {
+		return nil
+	}
+	var requests []EvidenceRequest
+	seen := map[string]bool{}
+	for _, check := range checks {
+		if check.Status != "unknown" || check.GapScope != "external_or_deployment" {
+			continue
+		}
+		if !strings.HasPrefix(strings.TrimSpace(check.MissingFact), "database_constraint:") {
+			continue
+		}
+		for _, table := range extractDatabaseConstraintTables(check.MissingFact) {
+			if seen[table] || len(requests) >= 4 {
+				continue
+			}
+			seen[table] = true
+			requests = append(requests, EvidenceRequest{Kind: "database_constraint", Symbol: table})
+		}
+	}
+	return requests
 }

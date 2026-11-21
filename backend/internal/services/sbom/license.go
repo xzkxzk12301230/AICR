@@ -2,6 +2,7 @@ package sbom
 
 import (
 	_ "embed"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -23,6 +24,41 @@ var canonicalIDs = func() map[string]string {
 var aliases = map[string]string{
 	"MIT LICENSE": "MIT", "APACHE LICENSE 2.0": "Apache-2.0", "APACHE LICENSE, VERSION 2.0": "Apache-2.0",
 	"APACHE 2.0": "Apache-2.0", "APACHE2": "Apache-2.0", "BSD 3-CLAUSE": "BSD-3-Clause", "BSD 2-CLAUSE": "BSD-2-Clause",
+	"THE MIT LICENSE": "MIT", "THE APACHE LICENSE, VERSION 2.0": "Apache-2.0",
+	"THE BSD 3-CLAUSE LICENSE": "BSD-3-Clause", "ECLIPSE PUBLIC LICENSE V2.0": "EPL-2.0",
+	"CREATIVE COMMONS 3.0 BY-SA": "CC-BY-SA-3.0",
+}
+
+var spacedLicenseVersion = regexp.MustCompile(`(?i)\b(AGPL|LGPL|GPL|MPL|EPL|CDDL)\s+([0-9]+\.[0-9]+)\b`)
+
+// Some POMs expose only a license URL. Recognize canonical publisher URLs
+// locally, without fetching a URL supplied by a package.
+func licenseURLID(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	switch strings.ToLower(u.Host) {
+	case "spdx.org":
+		if id, ok := strings.CutPrefix(u.Path, "/licenses/"); ok {
+			return CanonicalID(strings.TrimSuffix(id, ".html"))
+		}
+	case "apache.org", "www.apache.org":
+		if strings.TrimSuffix(u.Path, ".txt") == "/licenses/LICENSE-2.0" {
+			return "Apache-2.0"
+		}
+	}
+	return ""
+}
+
+// A reported but unrecognized license name still carries evidence. Only a
+// missing declaration may be supplemented by external release metadata.
+func MissingLicense(raw string) bool {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "", "UNKNOWN", "NOASSERTION", "LICENSEREF-UNKNOWN":
+		return true
+	}
+	return false
 }
 
 type Policy struct {
@@ -187,6 +223,10 @@ func (policy Policy) Classify(raw string) (string, string) {
 	raw = strings.TrimSpace(raw)
 	if alias := aliases[strings.ToUpper(raw)]; alias != "" {
 		raw = alias
+	} else if strings.Contains(raw, "://") {
+		raw = licenseURLID(raw)
+	} else {
+		raw = spacedLicenseVersion.ReplaceAllString(raw, "${1}-${2}")
 	}
 	tokens := strings.Fields(strings.NewReplacer("(", " ( ", ")", " ) ").Replace(raw))
 	if len(tokens) == 0 || len(tokens) > 256 {

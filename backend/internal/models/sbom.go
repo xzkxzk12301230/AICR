@@ -38,6 +38,7 @@ type SBOMComponent struct {
 	UsageEvidence     []string      `gorm:"serializer:json;type:jsonb" json:"usage_evidence"`
 	ManifestPath      string        `json:"manifest_path"`
 	LicenseRaw        string        `json:"license_raw"`
+	LicenseSource     string        `json:"license_source,omitempty"`
 	LicenseSPDX       string        `gorm:"column:license_spdx" json:"license_spdx"`
 	LicenseRisk       string        `gorm:"index" json:"license_risk"`
 }
