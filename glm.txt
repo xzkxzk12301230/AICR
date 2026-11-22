@@ -1,0 +1,62 @@
+scan-tasks-since-1122-0100 告警分析报告
+一、总体结论：这是三个月来最健康的一批，64224e0 修复生效了
+先把对照表放上（本次扫描跑在 11-22 00:57 的 commit 64224e0 上，正是按上一轮分析方向修的：恢复“经验证的缺失”闭合授权 + host 兜底 DDL 检索 + callers/检索大改）：
+
+项目	上批（1120）	本批（1122）	状态
+java	3/30	0/30，0 个 unknown	completed，完全干净
+idurar	20/91	1/91	基本干净
+monica	143/540	39/540	大幅收敛
+jshERP	67/419	46/419（另加 4 个网络失败单元）	收敛 + 新增网络问题
+我逐个解析了 business_chain_state 检查点，重建数字与告警一致（monica：external=21、no_new=9、unclosed=5、round_limit=3、contract=1，unknown=63）。两个关键健康信号：monica 的 not_applicable 从 1369→1562（缺失授权生效的直接证据）、候选数从 169→322（unknown 转化为决策而非丢候选）；jshERP 的 transaction_boundary unknown 从 11+ 降到 1（依赖/架构事实改进生效）。修复路线被证实有效——上次的“一次性方案”已经在兑现。
+
+本批剩余问题分四类，按优先级：
+
+二、问题 1（新出现，最优先）：SEC LLM 网关明文 HTTP 被 WAF/IPS 重置
+这是本批唯一的新增硬故障，全部集中在 jshERP（task 8529cc30），我逐条核对了重试日志：
+
+时间	阶段	结果
+01:17–01:29	analyzer 单元 aicr-cb9e52d5d639	两轮各 4 次重试全部 RST（write 侧）+ 1 次 502，最终失败
+02:09–02:11	专项视角补扫 code_execution#1	4 次重试（read 侧 RST）耗尽，200 个中失败 1
+02:15–02:19	专项视角补扫 code_execution#2	4 次重试耗尽，失败 2
+07:32–07:33	confirmer 同一单元（ComputerInfo.java:50）	4 次重试耗尽，失败
+判定为内容触发的确定性 RST，不是网络抖动，依据有三：同一单元在 analyzer 和 confirmer 两个阶段、相隔 6.5 小时都被重置（aicr-cb9e52d5d639c756d0bc）；每次重试都是新连接新端口仍被重置；重置发生在 write（请求体上传中）和 read 两个方向，符合网关对 payload 做内容检查后主动 RST 的特征。重试梯度（2s→1m→2m）约 3 分钟耗尽，对“内容触发”型阻断无效——内容不变，重试永远撞同一堵墙。平台已经在 token_budget.go:457 自动附上了 WAF 提示，且 agent_scanner.go:409 对 scanner 阶段有“RST 后拆小批次”的补救，但 analyzer/confirmer/专项视角没有同等机制，所以一旦触发就是单元级永久失败。
+
+解决方案（按见效速度）：
+
+运维侧，立即可做：docs/guides/SEC_LLM_PROVIDER.md 明确写了两点出路——(a) 公司提供 HTTPS 代理入口，在系统设置 → AI 引擎配置里直接填 HTTPS 地址即可，不用改代码；(b) 网络组为 /apigateway/SEDTAIGC/sec-llm-api/ 路径配置 WAF/IPS 白名单（放行大 POST body、对该路径豁免代码内容规则）。二选一即可根治。
+短期止血：对 jshERP 单独重跑一次（失败单元会被重试），4 个失败单元可闭合；当前机制不会自动补跑失败单元，所以需要手动重扫。
+平台侧（后续）：给 analyzer/confirmer/专项视角补上 scanner 同款的 peer-reset 降级重试（缩小上下文重试），并在扫描收尾加一轮“失败单元清扫重跑”。
+三、问题 2：monica 剩余 39 个——性质已经从“缺陷”变成“证据边界”
+逐个看了 39 个任务，构成如下：
+
+21 个 external_evidence——质量比上批高很多：unknown 理由里已经出现“（主机确认无全局幂等中间件）”这样的引用，说明恢复授权生效。剩余外部依赖分三类：
+
+产品业务规则（主流）：如“重复提交是否允许同名 vault 取决于产品规则”——这类事实本地永远无法判定，是上轮说的“物理边界”；
+vendor 包内部：Fortify 的 NewPasswordController/PasswordBroker 在 laravel/fortify 里，扫描范围外；
+1 个 host 已验证无 DDL：external_evidence_required:database_constraint:address_book_subscriptions——新加的 auto-DDL 兜底已触发并确认扫描范围内无该表建表语句。值得人工核对一次：monica 仓库若其实有该迁移，则是 DDL fallback 匹配遗漏；若真没有，判定正确。
+9 个 no_new——我抽查了 3 个“方法体缺失”案例（VaultCompanyController::show、VaultSettingsController::update、PersonalizeModulesController::store），并拉取了 GitHub 上的真实源文件对照：真实文件只有 27 行、只有 index() 方法，host 交付的 1-24 行窗口是完整的。也就是说这不是检索缺陷，而是模型误读了路由绑定（引用了控制器里不存在的方法），反复索要同一个完整文件，host 正确报“无新增源码”后停止。这类任务的正确闭合方式是按“路由指向不存在的方法”给出观察性结论，而不是继续检索。
+
+9 个其他：unclosed=5、budget=3（12 轮耗尽，DAV 导入链确实长）、contract=1。
+
+方案：不变——上轮的“部署事实清单入口”（业务规则问卷 + vendor 源码通道）能让这 39 个里约 30 个闭合；剩下的靠模型对“路由→不存在方法”这类死路由的观察性结论授权。这批已经不需要新的检索侧修复。
+
+四、问题 3：jshERP 剩余 46 个——对象归属/租户隔离为主，混合模型计划性失败
+unknown 维度：object_ownership 24、tenant_isolation 15（全部 external）、state_transition 15、idempotency 14。cross_repository 的 TenantSqlParser unknown 基本消失（transaction_boundary 只剩 1），64224e0 的依赖事实改进生效。
+细因里 repeated_failed_lookup=10、reference_not_found=8：callers 解析在 QueryUtils#order、AccountHeadExample#setOrderByClause 等目标上反复未命中。
+29 个被阻塞候选：我重建了 traces——21 个 no_new_evidence + 4 个 no_unattempted_targets + 2 个 incomplete_verification_fields，其中约 13 个是“本轮未提出新的可执行本地检索目标”：模型在最后轮说不出要取什么，属模型规划失败而非检索缺陷；另有 1 个是“分析与确认模型请求均失败”（即上述网络问题），重跑网络恢复后会自动闭合。
+新高优告警“所请求的声明行未返回”：全量只有 1 处 declaration_not_delivered——translate.js:234 的 set 声明没在返回页里。translate.js 是 1.2 万行大文件，整文件请求分页后首页窗口没覆盖声明行。1120 批的 4 处 symbol_not_in_delivered_source 已修复消失，只剩这个大文件分页排序问题：整文件请求应优先返回“声明区段”而非纯页头。方案：分页窗口选择时把已声明符号所在页排在前面。
+五、其他告警定性
+CWE 标签漂移 40 处（monica/jshERP）：决策路径恢复授权后结论自然漂移，属预期波动，再观察一批；若下批仍漂移，考虑对 verdict cache 的 key 加入 policy 版本。
+monica 驳回被完整性检查重开 1 个：防误杀机制正常工作，非缺陷。
+“无法在源码内判定类突增：cross_repository”（monica）：monica 的 cross_repository 缺口转向 Fortify/vendor 边界，与“业务规则残留”同源。
+导出日志里告警文本乱码（GBK mojibake）：是导出工具的编码问题，不是平台产生的内容问题，顺手修导出脚本即可。
+六、行动清单（按优先级）
+#	动作	类型	消除的告警
+1	SEC 网关切 HTTPS 或加 WAF 白名单（配置/网络操作，无需改代码）	运维	3 条阶段失败告警 + 1 个候选阻塞
+2	重跑 jshERP 失败单元	运维	同上剩余部分
+3	analyzer/confirmer/perspective 补 peer-reset 降级重试 + 收尾失败单元清扫	平台小改	未来同类故障
+4	大文件整文件请求优先返回声明窗口	平台小改	1 处 declaration_not_delivered
+5	部署事实清单入口（业务规则问卷 + vendor 源码通道）	产品/平台	monica ~30、jshERP ~20 个未完成
+6	人工核对 address_book_subscriptions DDL 是否真缺	验证项	确认 auto-DDL 判定正确性
+7	金丝雀指纹门禁（上轮建议）	工程流程	防止下批提示词改动回归
+一句话总结：64224e0 把“打地鼠”阶段终结了——业务链未完成塌缩到 39/46/1/0，且剩余部分的构成第一次与“证据边界”理论吻合；本批唯一的新硬故障是 SEC 网关的明文 HTTP 被 WAF 重置，属于一次网络/配置动作就能根治的运维问题，而不是又一个新的代码缺陷类。

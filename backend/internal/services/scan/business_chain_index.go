@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -353,6 +354,7 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 // queue/CLI entry is trusted. Migrations and mapper contracts remain audited.
 func businessChainEntryKind(file string, httpEntry bool) string {
 	p := "/" + strings.ToLower(normalizeRelativePath(file))
+	base := path.Base(p)
 	switch {
 	case strings.Contains(p, "/database/migrations/") || strings.Contains(p, "/migrations/"):
 		return "database_migration"
@@ -364,6 +366,10 @@ func businessChainEntryKind(file string, httpEntry bool) string {
 		return "background_job"
 	case strings.HasSuffix(p, ".vue") || strings.Contains(p, "/frontend/") || strings.Contains(p, "/resources/js/"):
 		return "frontend_component"
+	case !httpEntry && (base == "setup.js" || base == "seed.js" || base == "install.js"):
+		return "initialization"
+	case !httpEntry && (strings.Contains(p, "/scripts/") || strings.Contains(p, "/bin/") || strings.Contains(p, "/cli/")):
+		return "cli_command"
 	case httpEntry:
 		return "http_or_registered_entry"
 	default:
@@ -449,9 +455,13 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 	scheduled := map[string]bool{entry: true}
 	// The route statement that registers a controller entry is part of its
 	// chain (middleware/prefix context), visited right after the entry.
+	// Keep route_registration isolated as context only: do not follow its
+	// Calls into sibling controller actions (e.g. Resource index -> store/destroy).
+	isRouteContext := map[string]bool{}
 	for _, registration := range x.routeContext[entry] {
 		if !scheduled[registration] {
 			scheduled[registration] = true
+			isRouteContext[registration] = true
 			queue = append(queue, registration)
 		}
 	}
@@ -464,6 +474,9 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 			break
 		}
 		job.FunctionIDs = append(job.FunctionIDs, id)
+		if isRouteContext[id] {
+			continue
+		}
 		for _, call := range x.summaries[id].Calls {
 			for _, target := range call.Targets {
 				if !scheduled[target] && len(scheduled) < navLimit+1 {
@@ -477,6 +490,76 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 	return job
 }
 
+func (r *repositoryEvidenceResolver) packageJSONCLIScriptFact(entryPath, entryKind string) string {
+	if r == nil {
+		return ""
+	}
+	norm := normalizeRelativePath(entryPath)
+	base := strings.ToLower(path.Base(norm))
+	if norm == "" || base == "" || base == "." {
+		return ""
+	}
+	for dir := path.Dir(norm); ; dir = path.Dir(dir) {
+		pkgPath := path.Join(dir, "package.json")
+		if _, ok := r.allowed[pkgPath]; ok {
+			src := r.source(pkgPath)
+			if src.reason == "" && strings.TrimSpace(src.code) != "" {
+				var pkg struct {
+					Scripts map[string]string `json:"scripts"`
+				}
+				if json.Unmarshal([]byte(src.code), &pkg) == nil && len(pkg.Scripts) > 0 {
+					rel := norm
+					if dir != "." && dir != "/" {
+						rel = strings.TrimPrefix(norm, strings.TrimSuffix(dir, "/")+"/")
+					}
+					relLower := strings.ToLower(rel)
+					names := make([]string, 0, len(pkg.Scripts))
+					for k := range pkg.Scripts {
+						names = append(names, k)
+					}
+					sort.Strings(names)
+					var matched []string
+					for _, name := range names {
+						cmd := pkg.Scripts[name]
+						lowerCmd := strings.ToLower(strings.ReplaceAll(cmd, "\\", "/"))
+						if containsPackageScriptFileToken(lowerCmd, relLower) || containsPackageScriptFileToken(lowerCmd, base) {
+							matched = append(matched, fmt.Sprintf("%s=%q", name, ai.PrefixTextToTokens(strings.TrimSpace(cmd), 32)))
+						}
+					}
+					if len(matched) > 0 {
+						return fmt.Sprintf("入口声明事实：%s 在 %s 的 scripts（%s）中声明，该文件为 package.json CLI 脚本，未挂载 HTTP 路由；请按 %s 入口核验执行前提与权限，勿检索不存在的 HTTP routes 目录。", norm, pkgPath, strings.Join(matched, ", "), entryKind)
+					}
+				}
+			}
+		}
+		if dir == "." || dir == "/" {
+			break
+		}
+	}
+	return ""
+}
+
+func containsPackageScriptFileToken(cmd, needle string) bool {
+	if needle == "" {
+		return false
+	}
+	offset := 0
+	for {
+		idx := strings.Index(cmd[offset:], needle)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		end := pos + len(needle)
+		leftOK := pos == 0 || strings.ContainsRune(" \t\r\n/\\'\"=:", rune(cmd[pos-1]))
+		rightOK := end == len(cmd) || strings.ContainsRune(" \t\r\n'\"&;|,", rune(cmd[end]))
+		if leftOK && rightOK {
+			return true
+		}
+		offset = pos + 1
+	}
+}
+
 func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJob, budget int) ai.BusinessChainPacket {
 	packet := ai.BusinessChainPacket{Gaps: append([]string(nil), job.Gaps...)}
 	if x.resolver != nil {
@@ -485,6 +568,11 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 			packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
 		}
 		packet.RepositoryFacts = append(packet.RepositoryFacts, x.resolver.repositoryArchitectureFacts(ctx)...)
+		if !job.Entry.Entry && (job.Entry.EntryKind == "cli_command" || job.Entry.EntryKind == "initialization") {
+			if fact := x.resolver.packageJSONCLIScriptFact(job.Entry.FilePath, job.Entry.EntryKind); fact != "" {
+				packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
+			}
+		}
 	}
 	if job.SourceFingerprint != x.fingerprint {
 		packet.Gaps = append(packet.Gaps, "summary_snapshot_mismatch")

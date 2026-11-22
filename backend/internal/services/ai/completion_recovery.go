@@ -14,7 +14,7 @@ import (
 
 type completionTokensContextKey struct{}
 
-const CompletionRecoveryPolicy = "sec-completion-recovery-v13-reuse-unit-json-recovery"
+const CompletionRecoveryPolicy = "sec-completion-recovery-v14-escalate-to-standard-before-no-thinking"
 
 const (
 	completionRecoveryStateLimit = 4096
@@ -293,13 +293,13 @@ func completionOutputCeiling(adapter LLMAdapter, route string) int {
 // SEC's reasoning tokens share max_tokens with the final JSON body. Retrying
 // the same exhausted 8192-token request as "format repair" cannot reliably
 // repair it. Grow only an observed truncated scan call, with source unchanged,
-// doubling at most twice up to 32K. Above 32K only a reply whose answer had
-// already begun is continued, once, up to the timeout ceiling; a reply still
-// thinking at 32K or out of budget at the ceiling is a runaway, and the unit's
-// next call samples a new trajectory at the ceiling. If that also runs away,
-// one last attempt asks the route to answer without thinking. Each retry
-// traverses the normal fair limiter and token meter. No reasoning text
-// becomes findings.
+// keeping thinking enabled up to 32K (standard). Above 32K only a reply whose
+// answer had already begun is continued, once, up to the timeout ceiling. If a
+// structured-JSON reply still exhausts 32K+ on reasoning alone with no body,
+// ask the route to answer without thinking; if the route cannot switch
+// thinking off or the ceiling is exhausted, it is a runaway and the unit's
+// next call samples a new trajectory at the ceiling. Each retry traverses the
+// normal fair limiter and token meter. No reasoning text becomes findings.
 func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter, messages []Message, call func(context.Context, LLMAdapter, []Message) (string, error)) (finalResponse string, finalErr error, finalTruncated bool) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -329,11 +329,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		output = learned
 	}
 	remembered := rememberedCompletionState(scope)
-	reuseDirect := remembered.directJSON && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 	if inherited := min(remembered.highest, ceiling); inherited > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=budget_inherited output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, inherited)
 		output = inherited
 	}
+	reuseDirect := remembered.directJSON && output >= standard && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 	if _, overridden := requestTemperatureOverride(ctx); remembered.runaway && !overridden {
 		// A new trajectory also gets the largest budget the timeout allows.
 		ctx = withRunawayResample(ctx)
@@ -385,8 +385,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if thinkingFirstPending {
 			thinkingFirstPending = false
 			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
-			if err == nil && !truncated && !reasoningSpent && structuredCompletionJSON(response) {
-				updateCompletionRecovery(scope, func(s *completionRecoveryState) { s.directJSON = true })
+			if output >= standard && err == nil && !truncated && !reasoningSpent && structuredCompletionJSON(response) {
+				updateCompletionRecovery(scope, func(s *completionRecoveryState) {
+					s.directJSON = true
+					s.highest = max(s.highest, output)
+				})
 			}
 			switch {
 			case err != nil || !truncated:
@@ -428,12 +431,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			standard = min(standard, ceiling)
 			continue
 		}
-		thinkingFirst := !thinkingFirstTried && err == nil && truncated && strings.TrimSpace(response) == "" && reasoningSpent && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
+		thinkingFirst := !thinkingFirstTried && output >= standard && err == nil && truncated && strings.TrimSpace(response) == "" && reasoningSpent && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 		if attempt == 0 && err == nil {
-			// Reasoning that consumed the whole budget is answered without
-			// thinking, not with a larger budget: do not teach the stage to
-			// start higher from it.
-			recordStageFirstAttempt(stageScope, output, truncated && !thinkingFirst)
+			// Below standard, even reasoning-only exhaustion teaches the stage to
+			// raise its starting budget up to standard (32768) before disabling thinking.
+			recordStageFirstAttempt(stageScope, output, truncated)
 		}
 		if thinkingFirst {
 			thinkingFirstTried, thinkingFirstPending = true, true
@@ -486,7 +488,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		}
 		next, reason := ceiling, "answer_started"
 		if output < standard {
-			if attempt >= 2 {
+			if attempt >= 4 {
 				return response, err, truncated
 			}
 			next, reason = min(standard, max(output+1024, output*2)), "observed_truncation"
@@ -510,13 +512,12 @@ func thinkingParameterRejected(err error) bool {
 	return len(match) > 1 && (match[1] == "400" || match[1] == "422")
 }
 
-// Production scans: 4425 of 4488 LLM failures in the analyzer, confirmer,
-// business_chain_audit and scanner stages were replies whose reasoning used
-// the whole output budget (finish_reason=length, no content, reasoning
-// observed), and escalating to 32K/49K mostly bought more reasoning. For these structured-JSON stages
-// the first recovery of such a reply is the same request at the same budget
-// with thinking disabled; budget escalation follows only when that answer
-// started but was cut off, or when the route cannot switch thinking off.
+// Production scans: when a structured-JSON stage exhausts a sub-32K budget
+// (8K/16K) on reasoning alone, first keep thinking enabled and escalate up to
+// standard (32768). Only when standard (32768+) is still exhausted on reasoning
+// alone with no content does recovery retry at that budget with thinking
+// disabled; budget escalation follows only when that answer started but was
+// cut off, or when the route cannot switch thinking off.
 func thinkingFirstRecoveryEligible(ctx context.Context, adapter LLMAdapter, scope, route string) bool {
 	return adapter != nil && adapter.Name() == SECLLMProvider && scope != "" &&
 		structuredJSONStage(llmRequestMetadata(ctx).Stage) && !thinkingDisabledRequested(ctx) &&
@@ -527,7 +528,7 @@ func thinkingFirstRecoveryEligible(ctx context.Context, adapter LLMAdapter, scop
 // model, source and temperature unchanged and honor context/timeout ceilings.
 func verificationInitialOutput(ctx context.Context, adapter LLMAdapter, messages []Message, output, ceiling int) int {
 	stage := llmRequestMetadata(ctx).Stage
-	if adapter == nil || adapter.Name() != SECLLMProvider || (stage != string(AgentAnalyzer) && stage != string(AgentConfirmer)) || EstimateMessageTokens(messages) < 20000 {
+	if adapter == nil || adapter.Name() != SECLLMProvider || (stage != string(AgentAnalyzer) && stage != string(AgentConfirmer) && stage != "business_chain_audit") || EstimateMessageTokens(messages) < 2048 {
 		return output
 	}
 	n := verificationInitialOutputSetting()

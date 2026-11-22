@@ -35,10 +35,20 @@ const (
 var ddlFallbackStart = regexp.MustCompile(
 	"(?i)" +
 		"\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s*\\(" +
+		"|\\balter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s+rename\\s+(?:to|as)\\s+(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?(?:\\s|;|,|$)" +
 		"|\\balter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s+" +
 		"|\\bcreate\\s+unique\\s+index\\s+(?:if\\s+not\\s+exists\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s+on\\s+(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s*\\(" +
+		"|\\brename\\s+table\\s+(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s+to\\s+(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?(?:\\s|;|,|$)" +
 		"|\\bSchema\\s*::\\s*(?:connection\\s*\\([^)]*\\)\\s*->\\s*)?(?:create|table)\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]" +
+		"|\\bSchema\\s*::\\s*(?:connection\\s*\\([^)]*\\)\\s*->\\s*)?rename\\s*\\(\\s*['\"][A-Za-z_][A-Za-z0-9_]*['\"]\\s*,\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]" +
 		"|\\$this\\s*->\\s*table\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]",
+)
+
+var ddlRenameSourcePattern = regexp.MustCompile(
+	"(?i)" +
+		"\\bSchema\\s*::\\s*(?:connection\\s*\\([^)]*\\)\\s*->\\s*)?rename\\s*\\(\\s*['\"]([A-Za-z_][A-Za-z0-9_]*)['\"]" +
+		"|\\brename\\s+table\\s+(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s+to\\b" +
+		"|\\balter\\s+table\\s+(?:if\\s+exists\\s+)?(?:only\\s+)?(?:[`\"\\[]?[A-Za-z_][A-Za-z0-9_]*[`\"\\]]?\\s*\\.\\s*)?[`\"\\[]?([A-Za-z_][A-Za-z0-9_]*)[`\"\\]]?\\s+rename\\s+(?:to|as)\\b",
 )
 
 // maskDDLCommentsAndLiterals replaces SQL/PHP comments with spaces while
@@ -358,7 +368,9 @@ func ddlStatementEnd(code string, start int) (int, bool) {
 type ddlFallbackCandidate struct {
 	ref           ai.RepositorySourceReference
 	isCreate      bool
+	isRename      bool
 	hasConstraint bool
+	renameFrom    string
 }
 
 func selectDDLFallbackRefs(candidates []ddlFallbackCandidate, limit int) []ai.RepositorySourceReference {
@@ -386,6 +398,7 @@ func selectDDLFallbackRefs(candidates []ddlFallbackCandidate, limit int) []ai.Re
 		}
 	}
 	pick(func(c ddlFallbackCandidate) bool { return c.isCreate })
+	pick(func(c ddlFallbackCandidate) bool { return c.isRename })
 	pick(func(c ddlFallbackCandidate) bool { return c.hasConstraint })
 	pick(func(c ddlFallbackCandidate) bool { return true })
 	refs := make([]ai.RepositorySourceReference, 0, count)
@@ -397,14 +410,29 @@ func selectDDLFallbackRefs(candidates []ddlFallbackCandidate, limit int) []ai.Re
 	return refs
 }
 
+func ddlRenameSourceTable(head string) string {
+	loc := ddlRenameSourcePattern.FindStringSubmatchIndex(head)
+	if loc == nil {
+		return ""
+	}
+	return ddlMatchedTableName(head, loc)
+}
+
 // ddlFallbackEvidence searches repository SQL/migration files for the table's
-// definition and follow-up alter/index statements. Exact table names win over
+// definition and follow-up alter/index/rename statements. Exact table names win over
 // prefixed matches, bounded by ddlFallbackMaxRefs and ddlFallbackMaxStatement.
 func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f ai.FindingInput, table string) []ai.RepositorySourceReference {
+	return r.ddlFallbackEvidenceWithDepth(ctx, f, table, 0)
+}
+
+func (r *repositoryEvidenceResolver) ddlFallbackEvidenceWithDepth(ctx context.Context, f ai.FindingInput, table string, depth int) []ai.RepositorySourceReference {
 	if !evidenceTableName.MatchString(table) || strings.Contains(table, ".") {
 		return nil
 	}
 	cacheKey := "@ddl-fallback:" + strings.ToLower(table)
+	if depth > 0 {
+		cacheKey = "@ddl-fallback-d1:" + strings.ToLower(table)
+	}
 	if cached, ok := r.cache.Load(cacheKey); ok {
 		return cached.([]ai.RepositorySourceReference)
 	}
@@ -465,7 +493,7 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f 
 			if lines := strings.Split(statement, "\n"); len(lines) > ddlFallbackMaxStatement {
 				statement, truncated = strings.Join(lines[:ddlFallbackMaxStatement], "\n"), true
 			}
-			applicability := "exact table definition/alter statement only (CREATE/ALTER TABLE / CREATE UNIQUE INDEX / Schema::create / Schema::table / migration table()); verify dialect, migration order, active schema, table prefix and ORM mapping independently; not a live database guarantee"
+			applicability := "exact table definition/alter statement only (CREATE/ALTER TABLE / CREATE UNIQUE INDEX / RENAME TABLE / Schema::create / Schema::table / Schema::rename / migration table()); verify dialect, migration order, active schema, table prefix and ORM mapping independently; not a live database guarantee"
 			if !selected {
 				applicability = ddlOutsideSelectionNotes + applicability
 			}
@@ -475,11 +503,15 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f 
 			headLower := strings.ToLower(code[loc[0]:loc[1]])
 			stmtLower := strings.ToLower(statement)
 			isCreate := strings.HasPrefix(headLower, "create table") || strings.Contains(headLower, "::create") || strings.Contains(headLower, "->create")
+			renameFrom := ddlRenameSourceTable(masked[loc[0]:loc[1]])
+			isRename := renameFrom != ""
 			hasConstraint := strings.Contains(stmtLower, "unique") || strings.Contains(stmtLower, "primary") || strings.Contains(stmtLower, "foreign") || strings.Contains(stmtLower, "constraint") || strings.Contains(stmtLower, "index") || strings.Contains(stmtLower, "check")
 			cand := ddlFallbackCandidate{
 				ref:           ai.RepositorySourceReference{Kind: "database_table_definition", Symbol: name, FilePath: p, Line: startLine, EndLine: startLine + strings.Count(statement, "\n"), Code: strings.Clone(statement), Truncated: truncated, Applicability: applicability},
 				isCreate:      isCreate,
+				isRename:      isRename,
 				hasConstraint: hasConstraint,
+				renameFrom:    renameFrom,
 			}
 			if isExact {
 				if len(exact) < maxExactPool {
@@ -490,10 +522,55 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidence(ctx context.Context, f 
 			}
 		}
 	}
-	refs := selectDDLFallbackRefs(exact, ddlFallbackMaxRefs)
-	if len(refs) == 0 {
-		refs = selectDDLFallbackRefs(prefixed, ddlFallbackMaxRefs)
+	pool := exact
+	if len(pool) == 0 {
+		pool = prefixed
 	}
+	if depth == 0 && len(pool) > 0 && ctx.Err() == nil {
+		seenOldTables := map[string]bool{strings.ToLower(table): true}
+		var renameSources []string
+		for _, c := range pool {
+			if c.renameFrom == "" {
+				continue
+			}
+			key := strings.ToLower(c.renameFrom)
+			if !seenOldTables[key] {
+				seenOldTables[key] = true
+				renameSources = append(renameSources, c.renameFrom)
+			}
+		}
+		if len(renameSources) > 0 {
+			type refKey struct {
+				path          string
+				line, endLine int
+			}
+			seenRefs := map[refKey]bool{}
+			for _, c := range pool {
+				seenRefs[refKey{c.ref.FilePath, c.ref.Line, c.ref.EndLine}] = true
+			}
+			for _, oldTable := range renameSources {
+				if ctx.Err() != nil {
+					break
+				}
+				for _, oldRef := range r.ddlFallbackEvidenceWithDepth(ctx, f, oldTable, depth+1) {
+					rk := refKey{oldRef.FilePath, oldRef.Line, oldRef.EndLine}
+					if seenRefs[rk] {
+						continue
+					}
+					seenRefs[rk] = true
+					oldRef.Applicability = "resolved via table rename (" + oldTable + " -> " + table + "); " + oldRef.Applicability
+					oldLower := strings.ToLower(oldRef.Code)
+					trimmedLower := strings.TrimSpace(oldLower)
+					pool = append(pool, ddlFallbackCandidate{
+						ref:           oldRef,
+						isCreate:      strings.HasPrefix(trimmedLower, "create table") || strings.Contains(oldLower, "::create") || strings.Contains(oldLower, "->create"),
+						hasConstraint: strings.Contains(oldLower, "unique") || strings.Contains(oldLower, "primary") || strings.Contains(oldLower, "foreign") || strings.Contains(oldLower, "constraint") || strings.Contains(oldLower, "index") || strings.Contains(oldLower, "check"),
+					})
+				}
+			}
+		}
+	}
+	refs := selectDDLFallbackRefs(pool, ddlFallbackMaxRefs)
 	if ctx.Err() == nil {
 		r.cache.LoadOrStore(cacheKey, refs)
 	}

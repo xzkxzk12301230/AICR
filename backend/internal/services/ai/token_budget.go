@@ -376,6 +376,60 @@ func isPlainHTTPRequestError(err error) bool {
 	return errors.As(err, &requestError) && strings.HasPrefix(strings.ToLower(strings.TrimSpace(requestError.URL)), "http://")
 }
 
+type llmPhysicalAttemptTimingKey struct{}
+
+// llmPhysicalAttemptTiming records the physical HTTP round-trip duration for a
+// single adapter attempt so upstream local queue wait does not hide a sub-second
+// plain-HTTP middlebox/WAF TCP reset.
+type llmPhysicalAttemptTiming struct {
+	mu      sync.Mutex
+	elapsed time.Duration
+}
+
+func withLLMPhysicalAttemptTiming(ctx context.Context) (context.Context, *llmPhysicalAttemptTiming) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	timing := &llmPhysicalAttemptTiming{}
+	return context.WithValue(ctx, llmPhysicalAttemptTimingKey{}, timing), timing
+}
+
+func (t *llmPhysicalAttemptTiming) Reset() {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.elapsed = 0
+	t.mu.Unlock()
+}
+
+func (t *llmPhysicalAttemptTiming) Set(elapsed time.Duration) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	t.elapsed = elapsed
+	t.mu.Unlock()
+}
+
+func (t *llmPhysicalAttemptTiming) Get() time.Duration {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.elapsed
+}
+
+func recordLLMPhysicalAttemptDuration(ctx context.Context, elapsed time.Duration) {
+	if ctx == nil || elapsed <= 0 {
+		return
+	}
+	if timing, ok := ctx.Value(llmPhysicalAttemptTimingKey{}).(*llmPhysicalAttemptTiming); ok && timing != nil {
+		timing.Set(elapsed)
+	}
+}
+
 var llmHTTPStatusPattern = regexp.MustCompile(`(?i)(?:LLM error|Claude error|Gemini error|API 错误|HTTP(?: error| status)?)\s+([0-9]{3})(?:[^0-9]|$)`)
 
 func IsRetryableGatewayError(err error) bool {
@@ -418,20 +472,26 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 	var err error
 	previousReset := false
 	consecutiveFastPlainHTTPResets := 0
+	retryCtx, physicalTiming := withLLMPhysicalAttemptTiming(ctx)
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		attemptCtx := withLLMRetryAttempt(ctx, attempt+1)
+		physicalTiming.Reset()
+		attemptCtx := withLLMRetryAttempt(retryCtx, attempt+1)
 		// Only the final physical request describes this returned response.
 		// A failed SSE attempt must not leave a sticky truncation flag after a
 		// successful transport retry and trigger an unnecessary budget restart.
-		if observed, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && observed != nil {
+		if observed, ok := attemptCtx.Value(completionObservationContextKey{}).(*completionObservation); ok && observed != nil {
 			observed.truncated = false
 		}
 		attemptStart := time.Now()
 		response, err = adapter.Chat(attemptCtx, messages)
 		attemptElapsed := time.Since(attemptStart)
+		networkElapsed := attemptElapsed
+		if physical := physicalTiming.Get(); physical > 0 {
+			networkElapsed = physical
+		}
 		// A successful HTTP/SSE exchange without any assistant content is not a
 		// usable model result. Treat it as transient provider pressure so Scanner,
 		// Analyzer and Confirmer retry it instead of recording a completed but
@@ -441,24 +501,29 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		}
 		delays := llmTransientRetryDelays
 		// An isolated stale connection gets a quick retry. Consecutive socket
-		// resets from the HTTP peer need the upstream outage interval.
+		// resets from the HTTP peer need the upstream outage interval, except
+		// repeated sub-3s plain-HTTP resets which indicate middlebox/WAF RST.
 		reset := httpPeerReset(err)
-		if reset && attemptElapsed < 3*time.Second && isPlainHTTPRequestError(err) {
+		fastPlainReset := (reset || isPeerResetError(err)) && networkElapsed < 3*time.Second && isPlainHTTPRequestError(err)
+		if fastPlainReset {
 			consecutiveFastPlainHTTPResets++
+			if consecutiveFastPlainHTTPResets >= 2 {
+				return response, fmt.Errorf("%w [gateway_content_reset: 疑似明文 HTTP 链路被网关 WAF/IPS 规则阻断代码内容，请为 LLM API 路径配置 WAF/IPS 请求体白名单]", err)
+			}
 		} else {
 			consecutiveFastPlainHTTPResets = 0
 		}
-		if IsRetryableGatewayError(err) || (reset && previousReset) {
+		if !fastPlainReset && (IsRetryableGatewayError(err) || (reset && previousReset)) {
 			delays = llmGatewayRetryDelays
 		}
 		previousReset = reset
 		if err == nil || !isTransientLLMError(err) || attempt >= len(delays) {
-			if err != nil && consecutiveFastPlainHTTPResets >= 2 {
-				err = fmt.Errorf("%w [疑似明文 HTTP 链路被网关 WAF/IPS 规则阻断代码内容，建议切换 HTTPS 或为 LLM API 路径配置 WAF 白名单]", err)
-			}
 			return response, err
 		}
 		delay := delays[attempt]
+		if fastPlainReset && len(llmTransientRetryDelays) > 0 {
+			delay = llmTransientRetryDelays[0]
+		}
 		if providerDiskOverloaded(err) {
 			// Infrastructure saturation is not a bad prompt. Give the upstream
 			// time to recover instead of repeatedly resending within 19 seconds.

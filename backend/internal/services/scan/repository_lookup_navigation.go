@@ -140,18 +140,155 @@ func (r *repositoryEvidenceResolver) declarationMissNavigation(ctx context.Conte
 		facts = r.dependencyFacts(factScope)
 	}
 	unindexedSuper := r.unindexedSuperclasses(scope, factScope, q.Symbol)
+	controllerActionAbsent := r.isAbsentPHPControllerAction(scope, q.Symbol, unindexedSuper)
+	if controllerActionAbsent && len(alternatives) == 0 {
+		if src := r.index.sources[scope]; src != nil && len(src.classes) == 1 {
+			cls := src.classes[0]
+			if cls.declaration >= 0 && cls.declaration < len(src.tokens) && cls.close >= 0 && cls.close < len(src.tokens) {
+				alternatives = append(alternatives, ai.EvidenceRequest{
+					Kind:     "source",
+					FilePath: scope,
+					Symbol:   cls.qualified,
+					Line:     src.tokens[cls.declaration].line,
+					EndLine:  src.tokens[cls.close].line,
+				})
+			}
+		}
+	}
+	nextAction := "Inspect actual declarations, imports, registrations and local overrides; dependency manifests do not prove method ownership or behavior. When unindexed_superclasses lists an external framework base class (e.g. MyBatis-Plus ServiceImpl/BaseMapper or ThinkPHP BaseDao/Model), do not re-query the missing inherited CRUD helper locally. If required implementation/runtime facts are unavailable, retain unknown with that exact gap. Do not repeat this identical target or infer not_applicable/safety from absence."
+	if controllerActionAbsent {
+		nextAction = "The target PHP controller class hierarchy in searched_scope was completely parsed with zero unindexed superclasses, zero __call magic handlers, and no declaration of the requested action method. Do not repeat this identical lookup; you may cite the controller class source in scope and mark this nonexistent controller action (e.g. an unimplemented Laravel Route::resource action) as not_applicable. Do not infer not_applicable or safety for existing implemented actions."
+	}
 	payload := map[string]interface{}{
 		"request": q, "searched_scope": scope, "selected_files_in_scope": selected,
 		"result": "requested_declaration_unresolved", "actual_local_declarations": alternatives,
 		"alternatives_partial": partial, "matching_imports": imports,
 		"scoped_dependency_manifests": facts,
-		"next_action":                 "Inspect actual declarations, imports, registrations and local overrides; dependency manifests do not prove method ownership or behavior. When unindexed_superclasses lists an external framework base class (e.g. MyBatis-Plus ServiceImpl/BaseMapper or ThinkPHP BaseDao/Model), do not re-query the missing inherited CRUD helper locally. If required implementation/runtime facts are unavailable, retain unknown with that exact gap. Do not repeat this identical target or infer not_applicable/safety from absence.",
+		"next_action":                 nextAction,
+	}
+	if controllerActionAbsent {
+		payload["controller_action_absent_in_class"] = true
 	}
 	if len(unindexedSuper) > 0 {
 		payload["unindexed_superclasses"] = unindexedSuper
 	}
 	raw, _ := json.Marshal(payload)
 	return alternatives, "Scoped declaration lookup (navigation only; no absence-of-vulnerability conclusion): " + string(raw)
+}
+
+func (r *repositoryEvidenceResolver) isAbsentPHPControllerAction(scope, rawSymbol string, unindexedSuper []string) bool {
+	if r == nil || r.index == nil || scope == "" || len(unindexedSuper) > 0 {
+		return false
+	}
+	if _, exact := r.allowed[scope]; !exact {
+		return false
+	}
+	src := r.index.sources[scope]
+	if src == nil || src.language != "php" || len(src.parseGaps) > 0 || len(src.classes) != 1 {
+		return false
+	}
+	cls := src.classes[0]
+	if cls == nil || cls.traitAdapted {
+		return false
+	}
+	lowerScope := strings.ToLower(scope)
+	if !strings.Contains(lowerScope, "controller") && !strings.HasSuffix(strings.ToLower(cls.name), "controller") {
+		return false
+	}
+	actionName, ok := extractPHPControllerActionName(rawSymbol, cls)
+	if !ok {
+		return false
+	}
+	for _, m := range r.index.methodsByFile[scope] {
+		if strings.EqualFold(m.name, actionName) || strings.EqualFold(m.name, "__call") || strings.EqualFold(m.name, "__callStatic") {
+			return false
+		}
+	}
+	return !r.phpHierarchyHasMethodOrUnindexedAncestor(cls, actionName)
+}
+
+func extractPHPControllerActionName(rawSymbol string, cls *semanticClass) (string, bool) {
+	sym := strings.TrimSpace(rawSymbol)
+	if sym == "" || cls == nil {
+		return "", false
+	}
+	if open := strings.IndexByte(sym, '('); open >= 0 && strings.HasSuffix(sym, ")") {
+		sym = strings.TrimSpace(sym[:open])
+	}
+	sym = strings.ReplaceAll(sym, "::", "#")
+	sym = strings.ReplaceAll(sym, ".", "#")
+	method := sym
+	if sep := strings.LastIndex(sym, "#"); sep >= 0 {
+		owner := strings.TrimPrefix(strings.TrimSpace(sym[:sep]), `\`)
+		method = strings.TrimSpace(sym[sep+1:])
+		if owner != "" {
+			matchesOwner := strings.EqualFold(owner, cls.name) ||
+				strings.EqualFold(owner, cls.qualified) ||
+				(strings.Contains(owner, `\`) && strings.HasSuffix(strings.ToLower(cls.qualified), `\`+strings.ToLower(owner)))
+			if !matchesOwner {
+				return "", false
+			}
+		}
+	} else if strings.Contains(sym, `\`) {
+		return "", false
+	}
+	if method == "" || !evidenceIdentifierSymbol(method) || strings.ContainsAny(method, ".#:\\") || strings.EqualFold(method, cls.name) {
+		return "", false
+	}
+	return method, true
+}
+
+// phpHierarchyHasMethodOrUnindexedAncestor returns true either when the target
+// method / magic handler exists anywhere in the hierarchy OR when completeness
+// cannot be proven (missing source, ancestor parse gaps, trait adaptation,
+// depth limit exceeded, or an unindexed transitive superclass/trait).
+func (r *repositoryEvidenceResolver) phpHierarchyHasMethodOrUnindexedAncestor(root *semanticClass, actionName string) bool {
+	visited := map[*semanticClass]bool{}
+	var walk func(*semanticClass, int) bool
+	walk = func(c *semanticClass, depth int) bool {
+		if c == nil || depth > 8 || c.source == nil || len(c.source.parseGaps) > 0 || c.traitAdapted {
+			return true
+		}
+		if visited[c] {
+			return false
+		}
+		visited[c] = true
+		for _, m := range c.methods {
+			if strings.EqualFold(m.name, actionName) || strings.EqualFold(m.name, "__call") || strings.EqualFold(m.name, "__callStatic") {
+				return true
+			}
+		}
+		for _, trait := range c.traits {
+			if strings.TrimSpace(trait) == "" {
+				continue
+			}
+			candidates := r.index.classes[r.index.qualifyType(c.source, trait)]
+			if len(candidates) == 0 {
+				return true
+			}
+			for _, candidate := range candidates {
+				if walk(candidate, depth+1) {
+					return true
+				}
+			}
+		}
+		for _, parent := range c.parents {
+			if strings.TrimSpace(parent) == "" {
+				continue
+			}
+			candidates := r.index.classes[r.index.qualifyType(c.source, parent)]
+			if len(candidates) == 0 {
+				return true
+			}
+			for _, candidate := range candidates {
+				if walk(candidate, depth+1) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(root, 0)
 }
 
 func (r *repositoryEvidenceResolver) unindexedSuperclasses(scope, factScope, symbol string) []string {

@@ -136,7 +136,7 @@ func checkRejectionIntegrity(checker *chainProofChecker, finding models.Finding,
 		counter++
 		file := firstNonEmpty(node.FilePath, finding.FilePath)
 		located, problem := checker.locate(chainProofNode{File: file, Line: node.Line, Statement: node.Evidence})
-		if problem == "" && isCommentOnlySourceLineForFile(file, located.Statement) {
+		if problem == "" && !(isTemplateExampleEnvFile(finding.FilePath) && isTemplateExampleEnvFile(file)) && isCommentOnlySourceLineForFile(file, located.Statement) {
 			commentOnly++
 			result.CommentNodes = append(result.CommentNodes, fmt.Sprintf("%s:%d", normalizeRelativePath(file), located.Line))
 		}

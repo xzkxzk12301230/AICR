@@ -171,7 +171,13 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		}
 		req.Header.Set("Authorization", "Bearer "+a.apiKey)
 
+		httpStart := time.Now()
 		resp, err := client.Do(req)
+		httpElapsed := time.Since(httpStart)
+		if httpElapsed <= 0 {
+			httpElapsed = time.Nanosecond
+		}
+		recordLLMPhysicalAttemptDuration(ctx, httpElapsed)
 		if err != nil {
 			return "", fmt.Errorf("LLM request failed: %w", err)
 		}
@@ -230,6 +236,11 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			content, streamErr := readCompletionStreamObserved(ctx, reader, func(input, output, reasoning int, _ bool) {
 				promptTokens, completionTokens, reasoningEstimate = input, output, reasoning
 			}, a.Name(), a.model)
+			if streamErr != nil {
+				if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
+					recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
+				}
+			}
 			recordLLMTokenUsageWithReasoning(ctx, a.Name(), a.model, messages, content, promptTokens, completionTokens, reasoningEstimate, true)
 			log.Printf("[LLM transport] provider=%s stream=true complete=%t body_duration_ms=%d content_bytes=%d", a.Name(), streamErr == nil, time.Since(started).Milliseconds(), len(content))
 			return content, streamErr
@@ -238,6 +249,11 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			log.Printf("[LLM transport] provider=%s requested_stream=true response_format=json event=buffered_compatible_response", a.Name())
 		}
 		content, bodyErr := a.readCompletionBody(ctx, reader, messages)
+		if bodyErr != nil {
+			if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
+				recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
+			}
+		}
 		resp.Body.Close()
 		return content, bodyErr
 	}

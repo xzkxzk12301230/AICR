@@ -1,0 +1,47 @@
+这批日志里，最值得先处理的是 jshERP 连续两批失败的同两份输入，以及扫描器不能准确说明下一步该做什么的 17 个候选。 全量重扫已经复现了前一个问题；后一个问题里，有的缺业务规则，有的只是引用编号无效，需要完全不同的处理。
+
+我只读核对了 scan-tasks-since-1122-0100 的任务摘要、业务链检查点、候选补证轨迹和后端请求日志，并与 11 月 20 日同一批源码逐入口比较。未修改代码，也未重新扫描。
+这批告警有多少
+项目	计划业务链	未完成	其中标为只缺外部证据	其余未完成	自动补证未完成的候选
+Monica	540	39	21	18	7
+IDURAR	91	1	0	1	1
+JavaSecurity	30	0	0	0	0
+jshERP	419	46	28	18	29
+合计	1,080	86	49	37	37
+
+
+表中两个 37 是不同统计口径。前者数业务链，后者数候选，存在关联，不能相加。jshERP 标题中的 48 是 46 条未完成业务链加 2 个失败专项请求。其后单列的 Analyzer 和 Confirmer 告警又指向同一个候选 ComputerInfo.java:50。[jshERP 完整阶段事件 (line 103459)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/jshERP-master-1122-01h07/agent_events.json:103459)
+
+与 11 月 20 日相比，未完成业务链从 233 降到 86。 两批源码指纹一致，1,080 个入口按文件、方法、行号都能对齐。其中 173 条从未完成变为完成，另有 26 条从完成变为未完成。前次 365 个未知检查中，本次 138 个产生候选，90 个记为未观察到问题，51 个判为不适用，86 个仍未知。因此，既要看告警下降，也要抽查这 26 条反向变化和 51 个不适用判断。例如 JavaSecurity 的 3 个租户检查，是依据 186 个已读文件中未发现租户标识或插件，在本次源码范围内判为不适用；生产部署情况仍需独立材料才能确认。[JavaSecurity 检查点 (line 208598)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/java-1122-01h07/agent_checkpoints.json:208598)
+建议按以下顺序处理
+1. 先查 jshERP 的定点网关失败
+四个项目共有 9,454 条模型调用最终记录，5 条失败，全部来自 jshERP。这 5 条对应 4 个阶段工作项。
+工作项	日志证据	具体处理
+两个专项输入	11 月 22 日分别在 02:14:19、02:21:15 重置连接。与 11 月 20 日失败的两份输入指纹完全相同。本次其余 198/200 个专项请求成功。	由网关负责人按这两个时间、任务 ID 和输入指纹关联访问日志、负载均衡日志及上游错误。先查同两份输入为何反复失败。
+ComputerInfo.java:50 的分析与确认	Analyzer 两轮各尝试 4 次，最终分别为 01:23:10 HTTP 502、01:30:56 写连接重置。Confirmer 在 07:35:24 读连接重置。	保留同一候选身份，恢复时先分析、后确认。验收应能看到两个阶段各自的结果，并保留已成功的 198 个专项输入。
+
+
+日志中的“疑似 WAF/IPS”来自本地判断规则：明文 HTTP 上连续出现快速连接重置就会附上这段提示。目前没有网关规则命中记录支撑配置白名单。 现有“继续扫描”接口只接受暂停任务；对这类已完成但带告警的任务，按失败输入恢复应作为产品改进项。[专项失败日志 (line 19960)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/backend_logs_full.txt:19960)、[确认失败日志 (line 86670)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/backend_logs_full.txt:86670)、[WAF 提示触发条件 (line 445)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/backend/internal/services/ai/token_budget.go:445)、[恢复接口条件 (line 471)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/backend/internal/handlers/scan_handler.go:471)
+2. 把候选的“最后做了什么”和“现在缺什么”分开记录
+37 个自动补证未完成候选中，17 个最后一轮没有提出可执行的本地检索目标。这条告警准确描述了最后一轮的动作，却不足以决定派给谁。逐条看剩余缺口，至少能区分以下情况。
+实际案例	建议的下一步
+17 个中有 7 个已记录明确的 business_rule，其中 1 个还混有其他缺口。例如 Monica DestroyPostTemplate.php:46。	把已经写明的业务问题直接列给项目负责人。混合缺口分别保留，业务答复只关闭它实际回答的检查。
+jshERP StringUtil.java:458 唯一剩余项是 invalid_evidence_id。另有两个独立盲审候选也记录了无效引用。	交给证据校验环节，对照本轮已交付的源码片段重建引用。若找不到对应片段，保留待复核并写明缺哪一段。
+IDURAR DoSingleStorage.js:38 的源码和清单已经交付，缺的是挂载入口和调用处实参。	先核对本地注册位置与调用关系。若同版源码确实无法确定，再列出需要部署方回答的具体问题。
+另有 6 个候选重复请求已确认未命中的目标，5 个已经尝试全部待验证目标。	保留已尝试的目标和结果。只有文件、符号、调用关系或外部材料发生变化时才恢复；已有材料足够判读的直接进入验证。
+
+
+验收很直接：打开候选后，应能回答“缺哪项事实、谁能提供、什么变化后值得继续”。这条规则可以用于任何仓库。[Monica 业务规则案例 (line 1270331)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/monica-main-1122-01h07/findings.json:1270331)、[jshERP 无效引用 (line 1375897)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/jshERP-master-1122-01h07/findings.json:1375897)、[IDURAR 补证轨迹 (line 157035)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/idurar-erp-crm-master-1122-01h07/findings.json:157035)
+3. 用两个明确反例验收检索和输出校验
+- 检索返回了调用附近的代码，未证实所请求的声明。 jshERP translate.js:4539 请求 nodeAnalyse.set。第 4 轮查声明返回未命中，第 5 轮取源码标为 supplied，实际交付第 4480–4639 行。自检又按短名 set 指向第 234 行；现有导出不足以证明这一行属于 nodeAnalyse。建议把验收条件定为“对象身份和声明区间均可核对”。仅有同名方法或调用点时，返回“部分交付”或“待消歧”。这是本批唯一一条检索一致性告警，上批有 4 条。[检索自检 (line 1889)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/jshERP-master-1122-01h07/task_summary.json:1889)、[实际交付轨迹 (line 1470796)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/jshERP-master-1122-01h07/findings.json:1470796)
+- 输出绑定到了错误的任务 ID。 Monica 唯一一条业务链输出契约错误已明确到 GroupController.index:23 的 job_id_mismatch。建议在摘要直接展示这个原因，并只对原任务重做输出校验。验收条件是错绑结果无法写入另一条业务链，原任务可以独立恢复。[契约错误检查点 (line 841449)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/monica-main-1122-01h07/agent_checkpoints.json:841449)
+4. 对 49 个“只缺外部证据”的任务，先校验归属，再合并索取材料
+jshERP 的 28 个此类任务中，13 个指向 MyBatis-Plus 租户处理，4 个指向同一 StarBlues 插件操作库。前者可由维护方一次提供锁定版本、实际注册配置及各类数据库操作的适用范围，后者按锁定版本和对应操作提供依赖实现或说明。同一事实可以被多个入口引用，每个入口保留自己的适用条件。
+
+归属也值得检查。Monica 的 VaultController.index 和 show 都因创建 Vault 的幂等性未闭合，两条记录都引用 CreateVault.php:55，理由里指向 store。建议先核对这是有意合并审计的写入口，还是当前入口确实可达该操作。另有 jshERP 任务把“本地没有定位到调用方”归入 runtime_configuration，应先查明是否真的依赖动态注册，再向部署方索取材料。[Monica 两个入口之一 (line 1797146)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/monica-main-1122-01h07/agent_checkpoints.json:1797146)、[jshERP 调用方分类 (line 2597459)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/jshERP-master-1122-01h07/agent_checkpoints.json:2597459)
+5. 按停止时有没有新证据决定预算
+其余 37 条未完成业务链的主因是 23 条本地检索无新增、8 条补证计划未闭合、4 条达到轮次上限、1 条达到调用预算、1 条输出契约错误。只有 5 条直接停在轮次或调用上限，统一增加预算的收益有限。
+
+jshERP 有两个可以直接用来验收的相反情形。`insertOrgaUserRel` 用完 14 次调用，末轮仍在查看已提供的实体文件，应停止重复检索并指出未定位的调用关系。`updateDepotItemWithObj` 停在轮次上限前刚取得两段新的 DepotHeadService.java 源码，应为这类任务预留一次判读机会。验收看最后一次取得的新材料有没有被使用，以及重复材料有没有再次消耗额度。 [jshERP 业务链记录 (line 797)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1122-0100/jshERP-master-1122-01h07/task_summary.json:797)
+
+这轮可以有明确的结束条件。 用现有日志固定验证四种行为：失败请求能独立恢复，声明必须匹配所请求的对象，候选能指明下一步，外部事实能追溯到实际入口。再复核从完成退回未完成的 26 条入口，记录变化原因。达到这些条件后，剩余确实依赖部署材料或业务答复的项目可以保留待复核状态，无需为了清零告警继续更换仓库、反复全量扫描。

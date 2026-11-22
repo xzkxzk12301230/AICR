@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -39,6 +40,7 @@ func triageDeterministicToolFindings(rootPath string, files []string, findings [
 	for i := range findings {
 		findings[i] = triageSecretToolFinding(findings[i], options, counts)
 	}
+	findings = triageTemplateExampleMisconfigurationFindings(findings, counts)
 	var reachability map[string]int
 	findings, reachability = applyDependencyReachability(rootPath, files, findings)
 	for status, count := range reachability {
@@ -50,6 +52,62 @@ func triageDeterministicToolFindings(rootPath string, files []string, findings [
 		counts["trivy_configuration_lines_aggregated"] = aggregated
 	}
 	return findings, counts
+}
+
+func isTemplateExampleEnvFile(filePath string) bool {
+	norm := normalizeRelativePath(filePath)
+	if norm == "" || norm == "." {
+		return false
+	}
+	base := strings.ToLower(path.Base(norm))
+	switch base {
+	case ".env.example", ".env.sample", ".env.template", ".env.dist", "example.env":
+		return true
+	}
+	for _, prefix := range []string{".env.example.", ".env.sample.", ".env.template.", ".env.dist."} {
+		if strings.HasPrefix(base, prefix) && len(base) > len(prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func triageTemplateExampleMisconfigurationFindings(findings []models.Finding, counts map[string]int) []models.Finding {
+	for i := range findings {
+		finding := &findings[i]
+		if !isTemplateExampleEnvFile(finding.FilePath) {
+			continue
+		}
+		ftype := ToolFindingTypeFromEvidence(finding.EvidenceJSON)
+		if ftype == "secret" || (dedicatedSecretScanner(finding.Scanner) && ftype == "") {
+			continue
+		}
+		switch normalizeAgentVerificationStatus(finding.VerificationStatus) {
+		case "confirmed", "rejected":
+			continue
+		}
+		metadata := findingMetadataObject(finding.FindingMetadata)
+		if section, ok := metadata["template_example_triage"].(map[string]interface{}); ok && section["version"] == toolTriageVersion {
+			continue
+		}
+		norm := normalizeRelativePath(finding.FilePath)
+		finding.VerificationStatus = "rejected"
+		finding.Status = "false_positive"
+		finding.VerificationMethod = "tool_triage"
+		finding.IsVerified = false
+		finding.FixCode = ""
+		finding.VerificationReason = appendTextBlock(finding.VerificationReason, "命中位置位于示例环境配置模板文件（"+path.Base(norm)+"），仅作部署环境变量样例，不是实际生效的运行配置或可执行代码。")
+		metadata["template_example_triage"] = map[string]interface{}{
+			"version":  toolTriageVersion,
+			"decision": "template_example_env",
+			"file":     norm,
+		}
+		finding.FindingMetadata = marshalFindingObject(metadata)
+		if counts != nil {
+			counts["template_example_rejected"]++
+		}
+	}
+	return findings
 }
 
 func findingHasTag(finding models.Finding, tag string) bool {

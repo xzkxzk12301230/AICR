@@ -3,6 +3,8 @@ package scan
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -12,8 +14,9 @@ import (
 )
 
 var (
-	ErrScanNotPaused     = errors.New("scan is not paused")
-	ErrScanStillStopping = errors.New("paused scan execution has not exited yet")
+	ErrScanNotPaused       = errors.New("scan is not paused")
+	ErrScanStillStopping   = errors.New("paused scan execution has not exited yet")
+	ErrScanSourceCleanedUp = errors.New("uploaded scan source was already cleaned up")
 )
 
 // Durable statuses that end an execution without completing it. Writes made
@@ -44,13 +47,54 @@ func Pause(db *gorm.DB, taskID string) (bool, error) {
 	return true, nil
 }
 
-// Resume queues a paused scan again. Progress counters (total_files/
-// scanned_files) stay: the resumed run continues from its checkpoints, so the
-// queueing transition must not look like a restart from zero. Findings the
-// next run regenerates are dropped, while checkpoints stay; findings of
-// repositories whose verification checkpoint completed are kept, because the
-// resumed run restores them from that checkpoint instead of scanning the
-// repository again.
+func taskHasRetryableExecutionWarning(task models.ScanTask) bool {
+	if strings.TrimSpace(task.Status) != "completed_with_warnings" {
+		return false
+	}
+	msg := strings.TrimSpace(task.ErrorMsg)
+	if msg == "" {
+		return false
+	}
+	lower := strings.ToLower(msg)
+	for _, marker := range []string{
+		"请求失败",
+		"请求均失败",
+		"llm request failed",
+		"连接重置",
+		"connection reset",
+		"gateway_content_reset",
+		"扫描阶段仅部分完成",
+		"分析阶段仅部分完成",
+		"确认阶段仅部分完成",
+		"超时",
+		"context deadline exceeded",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func uploadedProjectSourceExists(project models.Project) bool {
+	uploadPath := strings.TrimSpace(project.RepoURL)
+	if uploadPath == "" {
+		if strings.TrimSpace(project.ID) == "" {
+			return false
+		}
+		uploadPath = filepath.Join(".", "uploads", project.ID)
+	}
+	info, err := os.Stat(uploadPath)
+	return err == nil && info.IsDir()
+}
+
+// Resume queues a paused scan (or a completed_with_warnings scan with retryable
+// execution failures) again. Progress counters (total_files/scanned_files) stay:
+// the resumed run continues from its checkpoints, so the queueing transition
+// must not look like a restart from zero. Findings the next run regenerates are
+// dropped, while checkpoints stay; findings of repositories whose verification
+// checkpoint completed are kept when resuming a paused scan, because the resumed
+// run restores them from that checkpoint instead of scanning the repository again.
 func Resume(db *gorm.DB, taskID string) error {
 	taskID = strings.TrimSpace(taskID)
 	release, err := BeginScanAdmission()
@@ -67,25 +111,50 @@ func Resume(db *gorm.DB, taskID string) error {
 	if err := db.First(&task, "id = ?", taskID).Error; err != nil {
 		return err
 	}
-	if task.Status != "paused" {
+	resumingFromWarning := taskHasRetryableExecutionWarning(task)
+	if task.Status != "paused" && !resumingFromWarning {
 		return ErrScanNotPaused
 	}
+	if resumingFromWarning && strings.TrimSpace(task.ProjectID) != "" {
+		var project models.Project
+		if err := db.First(&project, "id = ?", task.ProjectID).Error; err != nil {
+			return err
+		}
+		if project.RepoType == "upload" && !uploadedProjectSourceExists(project) {
+			return ErrScanSourceCleanedUp
+		}
+	}
 	resumePhase := "resume_queued"
-	if strings.EqualFold(task.Phase, "reporting") || strings.EqualFold(task.Phase, "resume_reporting") {
+	if !resumingFromWarning && (strings.EqualFold(task.Phase, "reporting") || strings.EqualFold(task.Phase, "resume_reporting")) {
 		resumePhase = "resume_reporting"
 	}
 	var keep []string
-	for _, ids := range loadCompletedAgentSources(db, task.ID) {
-		keep = append(keep, ids...)
+	if !resumingFromWarning {
+		for _, ids := range loadCompletedAgentSources(db, task.ID) {
+			keep = append(keep, ids...)
+		}
 	}
 	now := time.Now()
 	err = db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Model(&models.ScanTask{}).Where("id = ? AND status = ?", task.ID, "paused").Updates(map[string]interface{}{
+		updates := map[string]interface{}{
 			"status": "pending", "phase": resumePhase, "started_at": nil,
 			"completed_at": nil, "queued_at": now,
 			"findings": 0,
 			"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0,
-		})
+		}
+		if resumingFromWarning {
+			nextAttempts := task.Attempts + 1
+			updates["error_msg"] = ""
+			updates["attempts"] = nextAttempts
+			resumedTask := task
+			resumedTask.Attempts = nextAttempts
+			// Scheduler.execute rejects pending tasks with scanFailureAttempts >= MaxAttempts
+			// before incrementing Attempts; ensure a manual warning resume retains budget.
+			if maxAttempts := normalizedScanMaxAttempts(task.MaxAttempts); scanFailureAttempts(resumedTask) >= maxAttempts {
+				updates["max_attempts"] = scanFailureAttempts(resumedTask) + 1
+			}
+		}
+		result := tx.Model(&models.ScanTask{}).Where("id = ? AND status = ?", task.ID, task.Status).Updates(updates)
 		if result.Error != nil {
 			return result.Error
 		}
@@ -94,6 +163,14 @@ func Resume(db *gorm.DB, taskID string) error {
 		}
 		if resumePhase == "resume_reporting" {
 			return nil
+		}
+		if resumingFromWarning {
+			// Warning-completed scans already wrote verification_complete at the end
+			// of runAgentScan/runFullScan; clear it so the resumed run re-enters
+			// runAIAgentScan and reuses batch/verdict checkpoints for only failed units.
+			if err := tx.Unscoped().Where("task_id = ? AND phase = ?", task.ID, "verification_complete").Delete(&models.AgentCheckpoint{}).Error; err != nil {
+				return err
+			}
 		}
 		findings := tx.Where("scan_task_id = ?", task.ID)
 		if len(keep) > 0 {
@@ -105,8 +182,12 @@ func Resume(db *gorm.DB, taskID string) error {
 		return err
 	}
 	if task.ScanType == "agent" {
+		message := "AI Agent 扫描已继续，正在从已保存的检查点恢复"
+		if resumingFromWarning {
+			message = "检测到可重试的执行失败告警，正在从已保存的检查点增量恢复未完成单元"
+		}
 		recordAgentEvent(db, task.ID, "task_resumed", "orchestrator", "Agent Orchestrator", resumePhase, "", "started",
-			"AI Agent 扫描已继续，正在从已保存的检查点恢复",
+			message,
 			map[string]interface{}{"previous_phase": task.Phase, "kept_findings": len(keep)})
 	}
 	events.PublishScanEvent(context.Background(), task.ID, map[string]interface{}{

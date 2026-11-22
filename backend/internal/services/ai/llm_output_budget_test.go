@@ -23,10 +23,12 @@ type thinkingFirstFixture struct {
 	need        int
 	noThink     string
 	partialNeed int
+	timeout     time.Duration
 	calls       []ceilingCall
 }
 
-func (f *thinkingFirstFixture) Name() string { return SECLLMProvider }
+func (f *thinkingFirstFixture) Name() string                  { return SECLLMProvider }
+func (f *thinkingFirstFixture) RequestTimeout() time.Duration { return f.timeout }
 func (f *thinkingFirstFixture) ChatStream(context.Context, []Message, func(string)) error {
 	return nil
 }
@@ -69,9 +71,29 @@ func TestReuseThinkingSwitchOnlyForUnitThatRecoveredJSON(t *testing.T) {
 	run(1)
 	run(1)
 	run(2)
-	want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}, {output: 8192, noThinking: true}, {output: 8192}, {output: 8192, noThinking: true}}
+	want := []ceilingCall{
+		{output: 8192}, {output: 16384}, {output: 32768}, {output: 32768, noThinking: true},
+		{output: 32768, noThinking: true},
+		{output: 8192}, {output: 16384}, {output: 32768}, {output: 32768, noThinking: true},
+	}
 	if !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("unexpected unit budgets: %+v", f.calls)
+	}
+
+	// Even if directJSON was remembered for a scope, sub-standard budgets must not
+	// bypass escalating to 32K thinking.
+	subStandardScope := completionRecoveryScope(stageBudgetContext(t.Name()+"-guard", "analyzer", 1), adapter, AdapterPromptBudget(adapter))
+	updateCompletionRecovery(subStandardScope, func(s *completionRecoveryState) {
+		s.directJSON = true
+		s.highest = 16384
+	})
+	f2 := &thinkingFirstFixture{noThink: "json", need: 32768}
+	if got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name()+"-guard", "analyzer", 1), thinkingFirstAdapter(f2), nil); got != "complete" || err != nil || truncated {
+		t.Fatalf("sub-standard directJSON guard failed: %q %v %t", got, err, truncated)
+	}
+	wantGuard := []ceilingCall{{output: 16384}, {output: 32768}}
+	if !reflect.DeepEqual(f2.calls, wantGuard) {
+		t.Fatalf("sub-standard budget bypassed 32K thinking via directJSON: %+v", f2.calls)
 	}
 }
 
@@ -79,15 +101,24 @@ func thinkingFirstAdapter(f *thinkingFirstFixture) LLMAdapter {
 	return &budgetedAdapter{base: f, budget: NewPromptBudget(250000, 8192)}
 }
 
-func TestReasoningExhaustionFirstRetriesWithoutThinkingAtTheSameBudget(t *testing.T) {
+func TestReasoningExhaustionEscalatesToStandardBeforeDisablingThinking(t *testing.T) {
 	for _, stage := range []string{"analyzer", "confirmer", "business_chain_audit", "scanner"} {
-		t.Run(stage, func(t *testing.T) {
+		t.Run(stage+"/fallback_after_32k", func(t *testing.T) {
 			isolateCompletionRouteLimits(t)
 			f := &thinkingFirstFixture{noThink: "answer"}
 			got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), stage, 1), thinkingFirstAdapter(f), nil)
-			want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}}
+			want := []ceilingCall{{output: 8192}, {output: 16384}, {output: 32768}, {output: 32768, noThinking: true}}
 			if got != "direct answer" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
-				t.Fatalf("reasoning exhaustion escalated instead of answering without thinking: %q %v %t %+v", got, err, truncated, f.calls)
+				t.Fatalf("expected thinking escalation to 32768 before noThinking: %q %v %t %+v", got, err, truncated, f.calls)
+			}
+		})
+		t.Run(stage+"/succeeds_with_thinking_at_32k", func(t *testing.T) {
+			isolateCompletionRouteLimits(t)
+			f := &thinkingFirstFixture{need: 32768, noThink: "answer"}
+			got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), stage, 2), thinkingFirstAdapter(f), nil)
+			want := []ceilingCall{{output: 8192}, {output: 16384}, {output: 32768}}
+			if got != "complete" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
+				t.Fatalf("expected 32K thinking completion without disabling thinking: %q %v %t %+v", got, err, truncated, f.calls)
 			}
 		})
 	}
@@ -95,9 +126,9 @@ func TestReasoningExhaustionFirstRetriesWithoutThinkingAtTheSameBudget(t *testin
 
 func TestThinkingDisabledAnswerCutOffThenEscalates(t *testing.T) {
 	isolateCompletionRouteLimits(t)
-	f := &thinkingFirstFixture{noThink: "partial", partialNeed: 16384}
+	f := &thinkingFirstFixture{timeout: 900 * time.Second, noThink: "partial", partialNeed: 49152}
 	got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "analyzer", 1), thinkingFirstAdapter(f), nil)
-	want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}, {output: 16384, noThinking: true}}
+	want := []ceilingCall{{output: 8192}, {output: 16384}, {output: 32768}, {output: 32768, noThinking: true}, {output: 49152, noThinking: true}}
 	if got != "direct complete" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("a started thinking-disabled answer was not given more room: %q %v %t %+v", got, err, truncated, f.calls)
 	}
@@ -107,16 +138,18 @@ func TestRouteWithoutThinkingSwitchResumesBudgetEscalation(t *testing.T) {
 	for _, mode := range []string{"ignore", "reject"} {
 		t.Run(mode, func(t *testing.T) {
 			isolateCompletionRouteLimits(t)
-			f := &thinkingFirstFixture{noThink: mode, need: 16384}
-			got, err, truncated := chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "confirmer", 1), thinkingFirstAdapter(f), nil)
-			want := []ceilingCall{{output: 8192}, {output: 8192, noThinking: true}, {output: 16384}}
+			f := &thinkingFirstFixture{timeout: 900 * time.Second, noThink: mode, need: 49152}
+			ctx1 := WithLLMRequestMetadata(WithLLMTaskID(context.Background(), t.Name()), LLMRequestMetadata{Stage: "confirmer", UnitID: "u1", InputCount: 1})
+			got, err, truncated := chatWithTransientRetryObserved(ctx1, thinkingFirstAdapter(f), nil)
+			want := []ceilingCall{{output: 8192}, {output: 16384}, {output: 32768}, {output: 32768, noThinking: true}, {output: 49152}}
 			if got != "complete" || err != nil || truncated || !reflect.DeepEqual(f.calls, want) {
-				t.Fatalf("a route that cannot disable thinking lost the old recovery: %q %v %t %+v", got, err, truncated, f.calls)
+				t.Fatalf("a route that cannot disable thinking lost ceiling recovery: %q %v %t %+v", got, err, truncated, f.calls)
 			}
-			// The route is remembered; the next unit escalates directly.
+			// The route is remembered; the next unit skips noThinking.
 			f.calls = nil
-			_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "confirmer", 2), thinkingFirstAdapter(f), nil)
-			if want := []ceilingCall{{output: 8192}, {output: 16384}}; !reflect.DeepEqual(f.calls, want) {
+			ctx2 := WithLLMRequestMetadata(WithLLMTaskID(context.Background(), t.Name()), LLMRequestMetadata{Stage: "confirmer", UnitID: "u2", InputCount: 1})
+			_, _, _ = chatWithTransientRetryObserved(ctx2, thinkingFirstAdapter(f), nil)
+			if want := []ceilingCall{{output: 8192}, {output: 16384}, {output: 32768}, {output: 49152}}; !reflect.DeepEqual(f.calls, want) {
 				t.Fatalf("a route without the switch was asked again: %+v", f.calls)
 			}
 		})
@@ -133,7 +166,7 @@ func TestOtherStagesKeepEscalatingOnReasoningExhaustion(t *testing.T) {
 	}
 }
 
-func TestReasoningExhaustionAnsweredWithoutThinkingDoesNotRaiseStageStart(t *testing.T) {
+func TestReasoningExhaustionBelowStandardRaisesStageStartUpTo32K(t *testing.T) {
 	isolateCompletionRouteLimits(t)
 	f := &thinkingFirstFixture{noThink: "answer"}
 	for unit := 0; unit < 2*completionStageMinSamples; unit++ {
@@ -141,8 +174,38 @@ func TestReasoningExhaustionAnsweredWithoutThinkingDoesNotRaiseStageStart(t *tes
 	}
 	f.calls = nil
 	_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(t.Name(), "analyzer", 999), thinkingFirstAdapter(f), nil)
-	if len(f.calls) == 0 || f.calls[0].output != 8192 {
-		t.Fatalf("reasoning exhaustion taught the stage a larger start: %+v", f.calls)
+	want := []ceilingCall{{output: 32768}, {output: 32768, noThinking: true}}
+	if !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("sub-32K reasoning exhaustion did not raise stage start to 32768: %+v", f.calls)
+	}
+}
+
+func TestVerificationInitialOutputCoversBusinessChainAndLowerThreshold(t *testing.T) {
+	a := &thinkingFirstFixture{}
+	medium := []Message{{Role: "user", Content: strings.Repeat("source ", 2500)}}
+	if EstimateMessageTokens(medium) < 2048 || EstimateMessageTokens(medium) >= 20000 {
+		t.Fatalf("unexpected fixture token size: %d", EstimateMessageTokens(medium))
+	}
+	small := []Message{{Role: "user", Content: "short prompt"}}
+
+	t.Setenv("AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS", "")
+	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "business_chain_audit", 1), a, medium, 8192, 32768); got != 8192 {
+		t.Fatalf("unset env changed output: %d", got)
+	}
+
+	t.Setenv("AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS", "32768")
+	for _, stage := range []string{"analyzer", "confirmer", "business_chain_audit"} {
+		if got := verificationInitialOutput(stageBudgetContext(t.Name(), stage, 1), a, medium, 8192, 32768); got != 32768 {
+			t.Fatalf("stage %s did not receive initial 32768: %d", stage, got)
+		}
+		if got := verificationInitialOutput(stageBudgetContext(t.Name(), stage, 2), a, small, 8192, 32768); got != 8192 {
+			t.Fatalf("stage %s small prompt below 2048 changed output: %d", stage, got)
+		}
+	}
+	for _, unrelated := range []string{"scanner", "remediation"} {
+		if got := verificationInitialOutput(stageBudgetContext(t.Name(), unrelated, 1), a, medium, 8192, 32768); got != 8192 {
+			t.Fatalf("unrelated stage %s changed output: %d", unrelated, got)
+		}
 	}
 }
 

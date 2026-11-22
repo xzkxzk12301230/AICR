@@ -323,19 +323,21 @@ func (r *repositoryEvidenceResolver) javascriptEvidence(ctx context.Context, f a
 		needFactory := len(selected) == 0
 		if strings.Contains(q.Symbol, ".") {
 			needFactory = true
-			member := q.Symbol[strings.LastIndex(q.Symbol, ".")+1:]
+			member := jsStripCallableSuffix(q.Symbol[strings.LastIndex(q.Symbol, ".")+1:])
 			for p := range selected {
-				if jsDeclaresEvidenceSymbol(r.source(p).code, member) {
+				code := r.source(p).code
+				if jsDeclaresEvidenceSymbol(code, q.Symbol) || jsDeclaresEvidenceSymbol(code, member) {
 					needFactory = false
 					break
 				}
 			}
 		}
-		if needFactory && jsEvidenceMember.MatchString(q.Symbol) {
+		if needFactory && jsEvidenceMember.MatchString(jsStripCallableSuffix(q.Symbol)) {
 			// A factory-exported object is not a function named "object.member".
 			// Supply its actual module and literal factory imports as context;
 			// this locates source, it does not prove a runtime property binding.
-			member := q.Symbol[strings.LastIndex(q.Symbol, ".")+1:]
+			cleaned := jsStripCallableSuffix(q.Symbol)
+			member := cleaned[strings.LastIndex(cleaned, ".")+1:]
 			frontier := []string{anchor}
 			for p := range selected {
 				frontier = append(frontier, p)
@@ -349,7 +351,7 @@ func (r *repositoryEvidenceResolver) javascriptEvidence(ctx context.Context, f a
 					}
 					visited[p] = true
 					code := r.source(p).code
-					if jsDeclaresEvidenceSymbol(code, member) || p == anchor && jsDeclaresEvidenceSymbol(code, binding) {
+					if jsDeclaresEvidenceSymbol(code, cleaned) || jsDeclaresEvidenceSymbol(code, member) || p == anchor && jsDeclaresEvidenceSymbol(code, binding) {
 						selected[p] = true
 					}
 					for _, e := range graph[p] {
@@ -474,14 +476,28 @@ func (r *repositoryEvidenceResolver) javascriptEvidence(ctx context.Context, f a
 		}
 		lines := strings.Split(s.code, "\n")
 		start, end := 1, len(lines)
-		member := q.Symbol[strings.LastIndex(q.Symbol, ".")+1:]
-		if first, last := jsEvidenceDeclarationSpan(s.code, member); first > 0 && !mountOwners[p] {
-			start, end = first, last
+		applicability := "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"
+		if !mountOwners[p] {
+			symbol := jsStripCallableSuffix(q.Symbol)
+			if strings.Contains(symbol, ".") {
+				if first, last := jsQualifiedDeclarationSpan(s.code, symbol); first > 0 {
+					start, end = first, last
+				} else {
+					member := symbol[strings.LastIndex(symbol, ".")+1:]
+					if first, last := jsUniqueUnqualifiedMemberFallbackSpan(s.code, member, p != anchor); first > 0 {
+						start, end = first, last
+					} else if !callerPaths[p] {
+						applicability = "disambiguation_pending: qualified member " + symbol + " has no unique static declaration or has multi-object ambiguity in " + p + "; whole-file source paging retained rather than substituting another object's member; " + applicability
+					}
+				}
+			} else if first, last := jsEvidenceDeclarationSpan(s.code, symbol); first > 0 {
+				start, end = first, last
+			}
 		}
 		// A matching declaration after line 240 must not be represented by an
 		// unrelated module header. Whole-module fallbacks retain an explicit
 		// full interval and are paged by the resolver with that same scope.
-		ref := ai.RepositorySourceReference{Kind: "javascript_module_source", FilePath: p, Line: start, EndLine: end, Code: strings.Join(lines[start-1:end], "\n"), Applicability: "exact local declaration, literal import or declared package alias; inspect actual route mount order, middleware, export and invocation; source proximity is not proof of authorization or reachability"}
+		ref := ai.RepositorySourceReference{Kind: "javascript_module_source", FilePath: p, Line: start, EndLine: end, Code: strings.Join(lines[start-1:end], "\n"), Applicability: applicability}
 		if callerPaths[p] {
 			ref.Kind = "javascript_caller_source"
 		}
@@ -563,12 +579,287 @@ func (r *repositoryEvidenceResolver) jsMemberSourcePaths(graph map[string][]jsEv
 var jsModelRead = regexp.MustCompile(`\bmongoose\.model\s*\(\s*['"]([^'"]+)['"]\s*\)`)
 var jsEvidenceMember = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*$`)
 
-func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
-	if symbol == "" {
+func jsStripCallableSuffix(symbol string) string {
+	symbol = strings.TrimSpace(symbol)
+	if idx := strings.IndexByte(symbol, '('); idx >= 0 && strings.HasSuffix(symbol, ")") {
+		symbol = strings.TrimSpace(symbol[:idx])
+	}
+	return symbol
+}
+
+func jsTokenChainMatches(tokens []semanticToken, start int, parts []string) bool {
+	if start < 0 || len(parts) == 0 || start+2*len(parts)-2 >= len(tokens) {
+		return false
+	}
+	for idx, part := range parts {
+		tok := tokens[start+idx*2]
+		if tok.kind == "literal" || tok.text != part {
+			return false
+		}
+		if idx > 0 && tokens[start+idx*2-1].text != "." {
+			return false
+		}
+	}
+	return true
+}
+
+func jsOperatorContinuesExpr(tok string) bool {
+	switch tok {
+	case "+", "-", "*", "/", "%", ".", ",", "?", ":", "=", "=>", "&&", "||", "??", "==", "===", "!=", "!==", "<", ">", "<=", ">=", "(", "[", "{", "!", "~":
+		return true
+	}
+	return false
+}
+
+func jsTokenContinuesExpr(tok string) bool {
+	switch tok {
+	case ".", "(", "[", "?", ":", "+", "-", "&&", "||", "??", "==", "===", "!=", "!==", ";":
+		return true
+	}
+	return false
+}
+
+func jsAssignmentFunctionSpan(tokens []semanticToken, startTok, rhsIdx, limit int) (int, int) {
+	if rhsIdx < 0 || rhsIdx >= limit || startTok < 0 || startTok >= rhsIdx {
+		return 0, 0
+	}
+	j := rhsIdx
+	if tokens[j].text == "async" {
+		j++
+		if j >= limit {
+			return 0, 0
+		}
+	}
+	if tokens[j].text == "function" {
+		j++
+		if j < limit && tokens[j].text == "*" {
+			j++
+		}
+		if j < limit && tokens[j].kind == "identifier" {
+			j++
+		}
+		if j >= limit || tokens[j].text != "(" || tokens[j].pair <= j || tokens[j].pair >= limit {
+			return 0, 0
+		}
+		body := tokens[j].pair + 1
+		if body >= limit || tokens[body].text != "{" || tokens[body].pair <= body || tokens[body].pair >= limit {
+			return 0, 0
+		}
+		return tokens[startTok].line, tokens[tokens[body].pair].line
+	}
+	arrowIdx := -1
+	if tokens[j].text == "(" && tokens[j].pair > j && tokens[j].pair+1 < limit && tokens[tokens[j].pair+1].text == "=>" {
+		arrowIdx = tokens[j].pair + 1
+	} else if tokens[j].kind == "identifier" && j+1 < limit && tokens[j+1].text == "=>" {
+		arrowIdx = j + 1
+	}
+	if arrowIdx < 0 || arrowIdx+1 >= limit {
+		return 0, 0
+	}
+	bodyStart := arrowIdx + 1
+	if tokens[bodyStart].text == "{" && tokens[bodyStart].pair > bodyStart && tokens[bodyStart].pair < limit {
+		return tokens[startTok].line, tokens[tokens[bodyStart].pair].line
+	}
+	for k := bodyStart; k < limit; k++ {
+		if (tokens[k].text == "(" || tokens[k].text == "[" || tokens[k].text == "{") && tokens[k].pair > k && tokens[k].pair < limit {
+			k = tokens[k].pair
+			continue
+		}
+		if tokens[k].text == ";" {
+			return tokens[startTok].line, tokens[k].line
+		}
+		if tokens[k].text == "}" || tokens[k].text == ")" || tokens[k].text == "]" {
+			if k > bodyStart {
+				return tokens[startTok].line, tokens[k-1].line
+			}
+			return 0, 0
+		}
+		if k > bodyStart && tokens[k].line > tokens[k-1].line && !jsOperatorContinuesExpr(tokens[k-1].text) && !jsTokenContinuesExpr(tokens[k].text) {
+			return tokens[startTok].line, tokens[k-1].line
+		}
+	}
+	return tokens[startTok].line, tokens[limit-1].line
+}
+
+func jsCollectQualifiedInContainer(tokens []semanticToken, openIdx, closeIdx int, remaining []string, record func(int, int, int)) {
+	if len(remaining) == 0 || openIdx < 0 || closeIdx <= openIdx || closeIdx >= len(tokens) {
+		return
+	}
+	target := remaining[0]
+	if len(remaining) == 1 {
+		for j := openIdx + 1; j < closeIdx; j++ {
+			if tokens[j].kind != "literal" && tokens[j].text == target && jsObjectMethodAt(tokens, j) {
+				if first, last := jsObjectMethodSpan(tokens, j); first > 0 {
+					record(j, first, last)
+				}
+			}
+			if (tokens[j].text == "{" || tokens[j].text == "(" || tokens[j].text == "[") && tokens[j].pair > j && tokens[j].pair < closeIdx {
+				j = tokens[j].pair
+			}
+		}
+		return
+	}
+	for j := openIdx + 1; j < closeIdx; j++ {
+		if tokens[j].kind != "literal" && tokens[j].text == target &&
+			(j == openIdx+1 || tokens[j-1].text == "," || tokens[j-1].text == "{") &&
+			j+2 < closeIdx && tokens[j+1].text == ":" && tokens[j+2].text == "{" &&
+			tokens[j+2].pair > j+2 && tokens[j+2].pair < closeIdx {
+			jsCollectQualifiedInContainer(tokens, j+2, tokens[j+2].pair, remaining[1:], record)
+			j = tokens[j+2].pair
+			continue
+		}
+		if (tokens[j].text == "{" || tokens[j].text == "(" || tokens[j].text == "[") && tokens[j].pair > j && tokens[j].pair < closeIdx {
+			j = tokens[j].pair
+		}
+	}
+}
+
+// jsQualifiedDeclarationSpan locates the unique static member declaration span
+// (1-based firstLine, lastLine) for a dot-qualified JS symbol such as
+// "nodeAnalyse.set" or "translate.nodeAnalyse.set". Returns (0, 0) when the
+// symbol is unqualified, absent, or ambiguous across/within containers.
+func jsQualifiedDeclarationSpan(code, symbol string) (int, int) {
+	cleaned := jsStripCallableSuffix(symbol)
+	if !strings.Contains(cleaned, ".") || !jsEvidenceMember.MatchString(cleaned) {
+		return 0, 0
+	}
+	parts := strings.Split(cleaned, ".")
+	tokens, _ := lexJavaScriptSource(code)
+	if len(tokens) == 0 {
+		return 0, 0
+	}
+	matches := map[int][2]int{}
+	record := func(tokIdx, firstLine, lastLine int) {
+		if tokIdx < 0 || tokIdx >= len(tokens) || firstLine <= 0 || lastLine < firstLine {
+			return
+		}
+		matches[tokens[tokIdx].start] = [2]int{firstLine, lastLine}
+	}
+
+	chainLen := len(parts)
+	chainTokWidth := 2*chainLen - 1
+	for i := 0; i+chainTokWidth+1 < len(tokens); i++ {
+		if !jsTokenChainMatches(tokens, i, parts) {
+			continue
+		}
+		eqIdx := i + chainTokWidth
+		if tokens[eqIdx].text != "=" {
+			continue
+		}
+		if first, last := jsAssignmentFunctionSpan(tokens, i, eqIdx+1, len(tokens)); first > 0 {
+			record(eqIdx-1, first, last)
+		}
+	}
+
+	for i := 0; i < len(tokens); i++ {
+		if chainLen == 2 && i > 0 && tokens[i-1].text == "class" && (i == 1 || tokens[i-2].text != ".") && tokens[i].kind != "literal" && tokens[i].text == parts[0] {
+			open := i + 1
+			for open < len(tokens) && tokens[open].text != "{" && tokens[open].text != ";" {
+				open++
+			}
+			if open < len(tokens) && tokens[open].text == "{" && tokens[open].pair > open {
+				jsCollectQualifiedInContainer(tokens, open, tokens[open].pair, parts[1:], record)
+			}
+			continue
+		}
+		for prefixLen := 1; prefixLen < chainLen; prefixLen++ {
+			tokWidth := 2*prefixLen - 1
+			if i+tokWidth+1 >= len(tokens) {
+				continue
+			}
+			if !jsTokenChainMatches(tokens, i, parts[:prefixLen]) {
+				continue
+			}
+			sepIdx := i + tokWidth
+			openIdx := sepIdx + 1
+			if tokens[openIdx].text != "{" || tokens[openIdx].pair <= openIdx {
+				continue
+			}
+			isAssign := tokens[sepIdx].text == "="
+			isPropKey := prefixLen == 1 && tokens[sepIdx].text == ":" && (i == 0 || tokens[i-1].text == "{" || tokens[i-1].text == ",")
+			if isAssign || isPropKey {
+				jsCollectQualifiedInContainer(tokens, openIdx, tokens[openIdx].pair, parts[prefixLen:], record)
+			}
+		}
+	}
+
+	if len(matches) != 1 {
+		return 0, 0
+	}
+	for _, span := range matches {
+		return span[0], span[1]
+	}
+	return 0, 0
+}
+
+func jsUniqueUnqualifiedMemberFallbackSpan(code, member string, allowNamedObjectMethod bool) (int, int) {
+	if member == "" || strings.Contains(member, ".") || !jsEvidenceMember.MatchString(member) {
 		return 0, 0
 	}
 	tokens, _ := lexJavaScriptSource(code)
-	if owner, member, ok := strings.Cut(symbol, ".prototype."); ok {
+	declOffsets := map[int]bool{}
+	isNamedOwner := false
+	var braceStack []int
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok.text == "{" && tok.pair > i {
+			braceStack = append(braceStack, i)
+		} else if tok.text == "}" && len(braceStack) > 0 && tokens[braceStack[len(braceStack)-1]].pair == i {
+			braceStack = braceStack[:len(braceStack)-1]
+		}
+		if tok.kind == "literal" || tok.text != member || i == 0 {
+			continue
+		}
+		switch tokens[i-1].text {
+		case "function", "class", "const", "let", "var":
+			declOffsets[tok.start] = true
+			continue
+		}
+		if tokens[i-1].text == "*" && i >= 2 && tokens[i-2].text == "function" {
+			declOffsets[tok.start] = true
+			continue
+		}
+		if tokens[i-1].text == "." && i+1 < len(tokens) && tokens[i+1].text == "=" {
+			if first, _ := jsAssignmentFunctionSpan(tokens, i, i+2, len(tokens)); first > 0 {
+				declOffsets[tok.start] = true
+				if !(i >= 2 && tokens[i-2].text == "exports") {
+					isNamedOwner = true
+				}
+				continue
+			}
+			if i >= 2 && tokens[i-2].text == "exports" {
+				declOffsets[tok.start] = true
+				continue
+			}
+		}
+		if jsObjectMethodAt(tokens, i) {
+			declOffsets[tok.start] = true
+			if len(braceStack) > 0 {
+				open := braceStack[len(braceStack)-1]
+				if open > 0 && tokens[open-1].text == ":" {
+					isNamedOwner = true
+				} else if open > 0 && tokens[open-1].text == "=" && !(open >= 2 && tokens[open-2].text == "exports") {
+					isNamedOwner = true
+				}
+			}
+		}
+	}
+	if len(declOffsets) != 1 {
+		return 0, 0
+	}
+	if isNamedOwner && !allowNamedObjectMethod {
+		return 0, 0
+	}
+	return jsEvidenceDeclarationSpan(code, member)
+}
+
+func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
+	cleaned := jsStripCallableSuffix(symbol)
+	if cleaned == "" {
+		return 0, 0
+	}
+	tokens, _ := lexJavaScriptSource(code)
+	if owner, member, ok := strings.Cut(cleaned, ".prototype."); ok {
 		start, end := 0, 0
 		for i := 0; i+7 < len(tokens); i++ {
 			if tokens[i].text != owner || tokens[i+1].text != "." || tokens[i+2].text != "prototype" ||
@@ -591,8 +882,15 @@ func jsEvidenceDeclarationSpan(code, symbol string) (int, int) {
 			}
 			start, end = tokens[i].line, tokens[tokens[body].pair].line
 		}
-		return start, end
+		if start > 0 {
+			return start, end
+		}
+		return jsQualifiedDeclarationSpan(code, cleaned)
 	}
+	if strings.Contains(cleaned, ".") {
+		return jsQualifiedDeclarationSpan(code, cleaned)
+	}
+	symbol = cleaned
 	declarations := 0
 	for i := 1; i < len(tokens); i++ {
 		if tokens[i].text != symbol || tokens[i].kind == "literal" {
@@ -675,12 +973,17 @@ func (r *repositoryEvidenceResolver) jsRegisteredModelSources(ctx context.Contex
 }
 
 func jsDeclaresEvidenceSymbol(code, symbol string) bool {
-	if !regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`).MatchString(symbol) {
+	cleaned := jsStripCallableSuffix(symbol)
+	if strings.Contains(cleaned, ".") {
+		first, _ := jsEvidenceDeclarationSpan(code, cleaned)
+		return first > 0
+	}
+	if !regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`).MatchString(cleaned) {
 		return false
 	}
 	tokens, _ := lexJavaScriptSource(code)
 	for i := 1; i < len(tokens); i++ {
-		if tokens[i].text != symbol || tokens[i].kind == "literal" {
+		if tokens[i].text != cleaned || tokens[i].kind == "literal" {
 			continue
 		}
 		switch tokens[i-1].text {
@@ -733,10 +1036,12 @@ func jsObjectMethodAt(tokens []semanticToken, i int) bool {
 func jsObjectMethodSpan(tokens []semanticToken, i int) (int, int) {
 	for j := i + 1; j < len(tokens); j++ {
 		switch {
-		case tokens[j].text == "(" && tokens[j].pair > j:
+		case (tokens[j].text == "(" || tokens[j].text == "[") && tokens[j].pair > j:
 			j = tokens[j].pair
 		case tokens[j].text == "{" && tokens[j].pair > j:
 			return tokens[i].line, tokens[tokens[j].pair].line
+		case tokens[j].text == "}" && j > i && tokens[j-1].line >= tokens[i].line:
+			return tokens[i].line, tokens[j-1].line
 		case tokens[j].text == "," || tokens[j].text == "}" || tokens[j].text == ";":
 			return tokens[i].line, tokens[j].line
 		}

@@ -406,7 +406,7 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 		"event": "completed", "status": finalStatus, "phase": finalPhase,
 		"scanned": task.ScannedFiles, "total": task.TotalFiles, "findings": task.Findings,
 	})
-	cleanupUploadedSourceAfterScan(db, &project)
+	cleanupUploadedSourceAfterCompletion(db, task, &project, finalStatus)
 	if task.ScanType == "agent" {
 		message := "AI Agent 扫描已完成"
 		if finalStatus == "completed_with_warnings" {
@@ -462,7 +462,7 @@ func completeScan(db *gorm.DB, task *models.ScanTask, project *models.Project) {
 		"event": "completed", "status": finalStatus, "phase": finalPhase,
 		"scanned": task.ScannedFiles, "total": task.TotalFiles, "findings": task.Findings,
 	})
-	cleanupUploadedSourceAfterScan(db, project)
+	cleanupUploadedSourceAfterCompletion(db, task, project, finalStatus)
 	if task.ScanType == "agent" {
 		message := "AI Agent 扫描已完成"
 		if finalStatus == "completed_with_warnings" {
@@ -531,6 +531,18 @@ func scanOutputLanguage(task *models.ScanTask) string {
 type scanCleanupConfig struct {
 	Enabled               bool `json:"enabled"`
 	DeleteSourceAfterScan bool `json:"delete_source_after_scan"`
+}
+
+func cleanupUploadedSourceAfterCompletion(db *gorm.DB, task *models.ScanTask, project *models.Project, finalStatus string) {
+	if task != nil && finalStatus == "completed_with_warnings" {
+		checkTask := *task
+		checkTask.Status = finalStatus
+		if taskHasRetryableExecutionWarning(checkTask) {
+			log.Printf("[Scan %s] keeping uploaded source after %s for incremental warning resume", task.ID, finalStatus)
+			return
+		}
+	}
+	cleanupUploadedSourceAfterScan(db, project)
 }
 
 func cleanupUploadedSourceAfterScan(db *gorm.DB, project *models.Project) {

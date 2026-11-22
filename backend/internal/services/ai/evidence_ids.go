@@ -49,7 +49,129 @@ func resolveEvidenceNode(node *FindingChainNode, refs []RepositorySourceReferenc
 		node.EvidenceOffset = offset
 		return true
 	}
-	return false
+	return rebindUnmatchedEvidenceNode(node, refs)
+}
+
+// rebindUnmatchedEvidenceNode deterministically rebuilds an unmatched or stale
+// evidence_id only when non-conflicting coordinates/snippet uniquely resolve
+// to a non-truncated supplied reference. Conflicting or ambiguous inputs fail.
+func rebindUnmatchedEvidenceNode(node *FindingChainNode, refs []RepositorySourceReference) bool {
+	if node == nil || node.EvidenceID == "" {
+		return false
+	}
+	if node.EvidenceLine > 0 && node.Line > 0 && node.EvidenceLine != node.Line {
+		return false
+	}
+	targetLine := node.EvidenceLine
+	if targetLine <= 0 {
+		targetLine = node.Line
+	}
+	if targetLine <= 0 {
+		return false
+	}
+	type candidateMatch struct {
+		ref    RepositorySourceReference
+		offset int
+		quote  string
+	}
+	extractAtTarget := func(ref RepositorySourceReference) (candidateMatch, bool) {
+		if ref.Truncated || ref.Line < 1 {
+			return candidateMatch{}, false
+		}
+		lines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+		refEndLine := ref.Line + len(lines) - 1
+		if ref.EndLine > 0 {
+			refEndLine = min(refEndLine, ref.EndLine)
+		}
+		if targetLine < ref.Line || targetLine > refEndLine {
+			return candidateMatch{}, false
+		}
+		offset := targetLine - ref.Line
+		if offset < 0 || offset >= len(lines) {
+			return candidateMatch{}, false
+		}
+		quote := lines[offset]
+		if strings.TrimSpace(quote) == "" {
+			return candidateMatch{}, false
+		}
+		return candidateMatch{ref: ref, offset: offset, quote: quote}, true
+	}
+
+	if strings.TrimSpace(node.FilePath) != "" {
+		var matches []candidateMatch
+		distinctFiles := map[string]bool{}
+		cleanNodePath := cleanValidatedAgentFilePath(node.FilePath)
+		var exactMatches []candidateMatch
+		for _, ref := range refs {
+			if !chainPathMatches(node.FilePath, ref.FilePath) {
+				continue
+			}
+			m, ok := extractAtTarget(ref)
+			if !ok {
+				continue
+			}
+			if node.Evidence != "" && strings.TrimSpace(node.Evidence) != strings.TrimSpace(m.quote) {
+				continue
+			}
+			matches = append(matches, m)
+			distinctFiles[ref.FilePath] = true
+			if cleanNodePath != "" && cleanNodePath == cleanValidatedAgentFilePath(ref.FilePath) {
+				exactMatches = append(exactMatches, m)
+			}
+		}
+		if len(distinctFiles) > 1 {
+			if len(exactMatches) == 0 {
+				return false
+			}
+			exactFiles := map[string]bool{}
+			for _, m := range exactMatches {
+				exactFiles[m.ref.FilePath] = true
+			}
+			if len(exactFiles) != 1 {
+				return false
+			}
+			matches = exactMatches
+		}
+		if len(matches) == 0 {
+			return false
+		}
+		chosen := matches[0]
+		node.EvidenceID = sourceEvidenceID(chosen.ref)
+		node.FilePath = chosen.ref.FilePath
+		node.Line = targetLine
+		node.Evidence = chosen.quote
+		node.EvidenceOffset = chosen.offset
+		return true
+	}
+
+	trimmedEvidence := strings.TrimSpace(node.Evidence)
+	if len(trimmedEvidence) < 12 {
+		return false
+	}
+	var uniqueMatches []candidateMatch
+	seenIDs := map[string]bool{}
+	for _, ref := range refs {
+		m, ok := extractAtTarget(ref)
+		if !ok || strings.TrimSpace(m.quote) != trimmedEvidence {
+			continue
+		}
+		id := sourceEvidenceID(ref)
+		if seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
+		uniqueMatches = append(uniqueMatches, m)
+	}
+	if len(uniqueMatches) != 1 {
+		return false
+	}
+	chosen := uniqueMatches[0]
+	node.EvidenceID = sourceEvidenceID(chosen.ref)
+	node.FilePath = chosen.ref.FilePath
+	node.Line = targetLine
+	node.Evidence = chosen.quote
+	node.EvidenceOffset = chosen.offset
+	return true
 }
 
 const evidenceIDInstruction = ` Source snippets carry host evidence_id. Prefer evidence nodes {"evidence_id":"src_...","evidence_line":123,"role":"proof or counterexample role"}; copy evidence_line directly from the ORIGINAL_LINE printed beside the chosen nonblank source statement, within that reference's line..end_line. The example 123 is a placeholder, never a default. The host reconstructs exact file, original line and source; omit redundant file_path/line/evidence. Legacy evidence_offset is a zero-based snippet offset, NOT ORIGINAL_LINE; use only one coordinate form. Never cite an empty line as evidence. An ID proves only source identity. Explain the operation, binding and proof/counterexample relationship in the check reason; missing facts remain unknown.`

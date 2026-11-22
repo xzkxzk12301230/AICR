@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"path"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -433,9 +434,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		agentFiles = append(append([]string(nil), entrySlices...), agentFiles...)
 		entrySlices = nil
 	}
-	if plan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode); plan != nil {
-		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(plan)
-		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis_telemetry", len(plan.Inputs), perspectivePlanSummary(plan))
+	perspectivePlan := buildScannerPerspectivePlan(task, agentFiles, securityModels, executionMode)
+	if perspectivePlan != nil {
+		agentContext[ai.ScannerPerspectivePlanContextKey] = scannerPerspectivePlanJSON(perspectivePlan)
+		recordAgentCheckpoint(db, task.ID, "perspective_plan", "Perspective Plan", "analysis_telemetry", len(perspectivePlan.Inputs), perspectivePlanSummary(perspectivePlan))
 	}
 	if entryReport.Entries > 0 {
 		recordAgentCheckpoint(db, task.ID, "entry_slices", "Entry Slices", "analysis_telemetry", entryReport.Sliced, map[string]interface{}{"report": entryReport, "entry_ids": firstStrings(entryReport.EntryIDs, 200)})
@@ -474,8 +476,9 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 	trackedAnalyzer := stageAdapter(runtime.AnalyzerModel)
 	trackedConfirmer := stageAdapter(firstNonEmpty(runtime.ConfirmerModel, runtime.AnalyzerModel))
+	businessChainRerun := chainIndex != nil && businessChainsNeedScannerRerun(chainIndex.jobs, chainCompleted, chainStates)
 	if resumeAgent != "" {
-		if chainIndex != nil && businessChainsNeedScannerRerun(chainIndex.jobs, chainCompleted, chainStates) {
+		if businessChainRerun {
 			resumeAgent = string(ai.AgentScanner)
 		}
 		agentContext["resume_agent"] = resumeAgent
@@ -546,6 +549,16 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	// Candidate-level verdict resume: decisive Analyzer/Confirmer verdicts of a
 	// paused scan are restored instead of re-spending their model calls.
 	wireAgentVerdictResume(db, task, &input, srcScope)
+	if resumeAgent != "" {
+		resumeAgent = resolveResumedAgentStage(resumeAgent, agentFiles, perspectivePlan, scannerCompletedInputs, businessChainRerun, input)
+		agentContext["resume_agent"] = resumeAgent
+		if input.Context != nil {
+			input.Context["resume_agent"] = resumeAgent
+		}
+		if strings.EqualFold(resumeAgent, string(ai.AgentConfirmer)) {
+			input.Findings = restoreAnalyzerVerdictsForFailedConfirmer(input.Findings, input.AnalyzerCompletedCandidates)
+		}
+	}
 	originalScannerContextTokens, scopedScannerContextTokens := ai.ScannerPromptContextTokenCounts(trackedScanner, input)
 	plannedScannerBatches := ai.ScannerPlannedBatchCount(trackedScanner, input, runtime.ScannerBatchMax)
 	agentTimeoutSecondsValue := agentTimeoutSeconds(runtime.Timeout, plannedScannerBatches+len(input.BusinessChainJobs)*3, selectedReviewFindings, input.WorkerLimit)
@@ -580,6 +593,9 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	finishPlan()
 	agentOutputs, err := orchestrator.Run(ctx, input, func(event ai.Event) {
 		eventMessage := compactAIEventMessage(event)
+		if notice, ok := event.Metadata["business_chain_external_notice"].(string); ok && strings.TrimSpace(notice) != "" {
+			recordScanNotice(db, task, strings.TrimSpace(notice))
+		}
 		if event.Partial {
 			recordScanWarning(db, task, partialAIStageWarning(event, eventMessage))
 		}
@@ -944,10 +960,12 @@ func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) 
 			POC: item.POC, POCCode: item.POCCode, POCDescription: item.POCDescription, POCSteps: marshalFindingList(item.POCSteps),
 			CWE: item.CWE, CVE: item.CVE, Confidence: item.Confidence, Status: item.Status,
 			EvidenceJSON:       evidenceJSON,
+			FindingMetadata:    recoveryTraceMetadata(repositoryEvidenceMetadata("", item.RepositoryEvidence), item.EvidenceRecovery),
 			VerificationStatus: item.VerificationStatus, VerificationReason: item.VerificationReason,
 			VerificationMethod: item.VerificationMethod, AIExplanation: item.AIExplanation,
 			References: marshalFindingList(item.References), CVSSScore: item.CVSSScore, CVSSVector: item.CVSSVector,
-			Tags: marshalFindingList(item.Tags), ChainNodes: agentChainNodesJSON(item.ChainNodes),
+			Tags: marshalFindingList(item.Tags), MissingEvidence: marshalFindingList(item.MissingEvidence),
+			ChainNodes: agentChainNodesJSON(item.ChainNodes),
 		})
 	}
 	return state.NextAgent, result, nil
@@ -1000,7 +1018,7 @@ func partialAIStageWarning(event ai.Event, eventMessage string) string {
 	if detail == "" {
 		return message
 	}
-	return message + " 具体原因：" + truncateUTF8Text(detail, 500, "...")
+	return message + " 具体原因：" + truncateUTF8Text(detail, 1500, "...")
 }
 
 func shouldRecordAgentResumeCheckpoint(event ai.Event) bool {
@@ -1268,4 +1286,283 @@ func businessChainsNeedScannerRerun(jobs []ai.BusinessChainJob, completed map[st
 		return true
 	}
 	return false
+}
+
+// resolveResumedAgentStage prevents a resumed scan from jumping past incomplete
+// Scanner chunks/perspective units or unanalyzed candidates, while still reusing
+// every completed unit/verdict checkpoint.
+func resolveResumedAgentStage(
+	resumeAgent string,
+	agentFiles []string,
+	perspectivePlan *ai.ScannerPerspectivePlan,
+	scannerCompletedInputs map[string]bool,
+	businessChainRerun bool,
+	input ai.AgentInput,
+) string {
+	resumeAgent = strings.TrimSpace(resumeAgent)
+	if resumeAgent == "" || strings.EqualFold(resumeAgent, string(ai.AgentRecon)) {
+		return resumeAgent
+	}
+	if businessChainRerun || scannerPlanHasIncompleteUnits(agentFiles, perspectivePlan, scannerCompletedInputs) {
+		return string(ai.AgentScanner)
+	}
+	if strings.EqualFold(resumeAgent, string(ai.AgentConfirmer)) || strings.EqualFold(resumeAgent, string(ai.AgentReporter)) {
+		if agentInputsNeedAnalyzerResume(input.Findings, input.AnalyzerCompletedCandidates) {
+			return string(ai.AgentAnalyzer)
+		}
+		if strings.EqualFold(resumeAgent, string(ai.AgentReporter)) && agentInputsNeedConfirmerResume(input.Findings) {
+			return string(ai.AgentConfirmer)
+		}
+	}
+	return resumeAgent
+}
+
+func scannerPlanHasIncompleteUnits(agentFiles []string, plan *ai.ScannerPerspectivePlan, completed map[string]bool) bool {
+	for _, fileInput := range agentFiles {
+		if !completed[ai.ScannerInputFingerprint(fileInput)] {
+			return true
+		}
+	}
+	for _, fp := range plannedPerspectiveUnitFingerprints(agentFiles, plan) {
+		if !completed[fp] {
+			return true
+		}
+	}
+	return false
+}
+
+func plannedPerspectiveUnitFingerprints(agentFiles []string, plan *ai.ScannerPerspectivePlan) []string {
+	if plan == nil || len(plan.Inputs) == 0 || len(agentFiles) == 0 {
+		return nil
+	}
+	byFingerprint := make(map[string]bool, len(agentFiles))
+	for _, fileInput := range agentFiles {
+		byFingerprint[ai.ScannerInputFingerprint(fileInput)] = true
+	}
+	samples := plan.Samples
+	if samples < 1 {
+		samples = 1
+	}
+	if samples > 3 {
+		samples = 3
+	}
+	maxRequests := plan.MaxRequests
+	if maxRequests <= 0 {
+		maxRequests = defaultPerspectiveMaxRequests
+	}
+	units := make([]string, 0)
+	for sample := 0; sample < samples; sample++ {
+		for _, planned := range plan.Inputs {
+			if !byFingerprint[planned.Fingerprint] {
+				continue
+			}
+			seen := map[string]bool{}
+			for _, category := range planned.Categories {
+				perspectiveID := scannerPerspectiveIDForCategory(category)
+				if perspectiveID == "" || seen[perspectiveID] {
+					continue
+				}
+				seen[perspectiveID] = true
+				if len(units) >= maxRequests {
+					continue
+				}
+				units = append(units, ai.ScannerInputFingerprint(fmt.Sprintf("perspective-v1|%s|%s|%d", planned.Fingerprint, perspectiveID, sample)))
+			}
+		}
+	}
+	return units
+}
+
+func scannerPerspectiveIDForCategory(category string) string {
+	switch strings.ToLower(strings.TrimSpace(category)) {
+	case "sql_injection", "nosql_injection", "ldap_injection", "xpath_injection":
+		return "query_injection"
+	case "command_injection", "code_injection", "template_injection", "expression_injection":
+		return "code_execution"
+	case "path_traversal", "file_upload", "zip_slip", "arbitrary_file":
+		return "file_access"
+	case "ssrf", "open_redirect":
+		return "outbound_request"
+	case "xss", "response_splitting", "log_injection":
+		return "output_injection"
+	case "deserialization", "xxe":
+		return "parser_trust"
+	case "authorization", "object_authorization", "authentication":
+		return "access_control"
+	default:
+		return ""
+	}
+}
+
+func agentInputsNeedAnalyzerResume(findings []ai.FindingInput, completed map[string]ai.FindingInput) bool {
+	if len(findings) == 0 {
+		return false
+	}
+	normalizedCompleted := make(map[string]ai.FindingInput, len(completed))
+	for id, verdict := range completed {
+		if key := strings.ToLower(strings.TrimSpace(id)); key != "" {
+			normalizedCompleted[key] = verdict
+		}
+	}
+	computedIDs := agentInputCandidateIDs(findings)
+	for i, finding := range findings {
+		if containsAnyString(finding.MissingEvidence, "analyzer_request_failed") {
+			return true
+		}
+		if isAnalyzerBypassedInput(finding) || hasTerminalNonBlockedRecoveryStop(finding) {
+			continue
+		}
+		rawID := strings.ToLower(strings.TrimSpace(finding.CandidateID))
+		if rawID != "" {
+			if verdict, ok := normalizedCompleted[rawID]; ok && ai.AgentVerdictIsDecisive(verdict.VerificationStatus) {
+				continue
+			}
+		}
+		if verdict, ok := normalizedCompleted[computedIDs[i]]; ok && ai.AgentVerdictIsDecisive(verdict.VerificationStatus) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func agentInputsNeedConfirmerResume(findings []ai.FindingInput) bool {
+	for _, finding := range findings {
+		if containsAnyString(finding.MissingEvidence,
+			"confirmer_request_failed", "confirmer_parallel_failed",
+			"confirmer_invalid_output", "confirmer_output_missing",
+		) {
+			return true
+		}
+	}
+	return false
+}
+
+func restoreAnalyzerVerdictsForFailedConfirmer(findings []ai.FindingInput, analyzerCompleted map[string]ai.FindingInput) []ai.FindingInput {
+	if len(findings) == 0 || len(analyzerCompleted) == 0 {
+		return findings
+	}
+	normalizedCompleted := make(map[string]ai.FindingInput, len(analyzerCompleted))
+	for id, verdict := range analyzerCompleted {
+		if key := strings.ToLower(strings.TrimSpace(id)); key != "" {
+			normalizedCompleted[key] = verdict
+		}
+	}
+	computedIDs := agentInputCandidateIDs(findings)
+	updated := append([]ai.FindingInput(nil), findings...)
+	for i, finding := range updated {
+		if !containsAnyString(finding.MissingEvidence,
+			"confirmer_request_failed", "confirmer_parallel_failed",
+			"confirmer_invalid_output", "confirmer_output_missing",
+		) {
+			continue
+		}
+		rawID := strings.ToLower(strings.TrimSpace(finding.CandidateID))
+		if rawID != "" {
+			if verdict, ok := normalizedCompleted[rawID]; ok && ai.AgentVerdictIsDecisive(verdict.VerificationStatus) {
+				updated[i] = verdict
+				continue
+			}
+		}
+		if verdict, ok := normalizedCompleted[computedIDs[i]]; ok && ai.AgentVerdictIsDecisive(verdict.VerificationStatus) {
+			updated[i] = verdict
+		}
+	}
+	return updated
+}
+
+func isAnalyzerBypassedInput(finding ai.FindingInput) bool {
+	if strings.EqualFold(strings.TrimSpace(finding.VerificationMethod), "exact_verdict_cache") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(finding.VerificationStatus), "not_required") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(finding.VerificationMethod), "defense_profile") &&
+		strings.EqualFold(strings.TrimSpace(finding.VerificationStatus), "rejected") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(finding.VerificationStatus), "rejected") &&
+		strings.Contains(finding.VerificationReason, "测试") {
+		return true
+	}
+	toolType := strings.ToLower(strings.TrimSpace(finding.ToolFindingType))
+	scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
+	switch toolType {
+	case "dependency":
+		return true
+	case "misconfiguration", "license":
+		return scanner == "trivy"
+	}
+	switch scanner {
+	case "osv-scanner", "npm-audit", "pip-audit", "safety", "govulncheck":
+		return true
+	case "trivy":
+		if strings.TrimSpace(finding.CVE) != "" {
+			return true
+		}
+		ruleID := strings.ToLower(strings.TrimSpace(finding.ToolRuleID))
+		return strings.HasPrefix(ruleID, "cve-") || strings.HasPrefix(ruleID, "ghsa-") ||
+			strings.HasPrefix(ruleID, "osv-") || strings.HasPrefix(ruleID, "ds-") ||
+			strings.HasPrefix(ruleID, "avd-ds-")
+	}
+	return false
+}
+
+func hasTerminalNonBlockedRecoveryStop(finding ai.FindingInput) bool {
+	trace := finding.EvidenceRecovery
+	if trace == nil || trace.Blocked {
+		return false
+	}
+	switch strings.TrimSpace(trace.StopReason) {
+	case ai.EvidenceStopSourceNotInScan, "external_evidence_required", "unmounted_dead_code", "external_or_business_rule_gap":
+		return true
+	default:
+		return false
+	}
+}
+
+func agentInputCandidateIDs(findings []ai.FindingInput) []string {
+	ids := make([]string, len(findings))
+	assigned := make(map[string]bool, len(findings))
+	nextSuffix := make(map[string]int, len(findings))
+	for index, finding := range findings {
+		candidateID := strings.ToLower(strings.TrimSpace(finding.CandidateID))
+		if candidateID == "" || !strings.HasPrefix(candidateID, "aicr-") || len(candidateID) > 64 {
+			candidateID = computedAgentFindingCandidateID(finding)
+		}
+		finalID := candidateID
+		if assigned[finalID] {
+			suffix := nextSuffix[candidateID]
+			if suffix < 2 {
+				suffix = 2
+			}
+			for {
+				finalID = fmt.Sprintf("%s-%d", candidateID, suffix)
+				if !assigned[finalID] {
+					break
+				}
+				suffix++
+			}
+			nextSuffix[candidateID] = suffix + 1
+		}
+		assigned[finalID] = true
+		ids[index] = finalID
+	}
+	return ids
+}
+
+func computedAgentFindingCandidateID(finding ai.FindingInput) string {
+	taxonomy := firstNonEmpty(finding.CWE, finding.Category, finding.Title)
+	filePath := strings.ToLower(path.Clean(strings.ReplaceAll(finding.FilePath, "\\", "/")))
+	findingIdentity := fmt.Sprintf("%s|%d|%s", filePath, finding.LineNumber, strings.ToLower(strings.TrimSpace(taxonomy)))
+	identity := strings.Join([]string{
+		findingIdentity,
+		strconv.Itoa(finding.EndLine),
+		strings.ToLower(strings.TrimSpace(finding.Scanner)),
+		strings.ToLower(strings.TrimSpace(finding.ToolRuleID)),
+		strings.ToLower(strings.TrimSpace(finding.ToolFindingType)),
+	}, "|")
+	digest := sha256.Sum256([]byte(identity))
+	return fmt.Sprintf("aicr-%x", digest[:10])
 }

@@ -167,7 +167,7 @@ Return ONE JSON object: {"job_id":"exact job id","checks":[{"dimension":"one of 
 Every dimension must appear exactly once. no_issue_observed is only a bounded audit observation, NEVER proof of global safety. A non-unknown check (including not_applicable) needs real quoted source, not a summary: cite the actual operation establishing its bounded applicability; otherwise use unknown. Code uses ORIGINAL_LINE | source: quote source without the prefix, and use that original line, not the excerpt offset. Use unknown for missing code or unresolved deployment facts. Each remaining LOCAL source gap needs an actionable evidence_requests target; a prose reason without a retrieval target cannot drive lookup. External deployment/runtime facts may remain unknown without invented local requests. Request exact local source with evidence_requests [{"kind":"search_files|search_declarations|search_schema|callers|source|service_callee|policy|mapper_query|global_auth_config|database_constraint|transaction_locking|tenant_plugin|payment_callback_validation","file_path":"...","symbol":"...","line":1,"end_line":20}]. If the file boundary is not known, use line=0 without end_line to request complete source rather than guessing an interval. Do not invent paths. inventory_feedback is host navigation feedback, not security proof; use real paths from it and source_references. source_continuations are unfinished exact intervals.
 evidence_requests are BLOCKING sources still necessary to support the current bounded checks or a concrete candidate's call binding. Request the missing caller/model/policy, not the already-supplied sink or navigation list. Put only optional broader background investigations that do not affect any current check or candidate in additional_context_requests. This classification must reflect the actual source boundary; do not move a required source to additional_context_requests to finish. Unknown checks, missing exact intervals and unresolved required proof remain incomplete. source_lookup_review is host source-availability feedback, not proof: read its current_source in packet.source_references, do not infer protection from a filename or fingerprint.
 tenant_isolation covers tenant/org/company/workspace scoping (user isolation is object_ownership); absence in repository_facts never proves safety. When repository_facts confirms all selected files read with 0 tenant/org/company/workspace ids/plugins and supplied queries/models only filter by PK or single-user ID, mark tenant_isolation not_applicable citing that query/model (single-tenant source scope). When it confirms 0 global transaction middleware or custom PlatformTransactionManager and multi-write source is supplied, evaluate transaction_boundary from supplied source (DB::transaction/@Transactional -> no_issue_observed; unprotected multi-write -> candidate/observation) rather than staying unknown for absent wrappers.
-When inventory_feedback reports an absent path or declaration, this establishes only the reported search scope, not that the feature is absent or safe. Follow actual route/registration/import/caller source and local overrides. Do not repeatedly guess equivalent filenames. Required dependency implementation or runtime facts remain unknown; never mark a check not_applicable merely because a framework method or guessed file cannot be retrieved.
+When inventory_feedback reports an absent path or declaration, this establishes only the reported search scope, not that the feature is absent or safe. Follow actual route/registration/import/caller source and local overrides. Do not repeatedly guess equivalent filenames. Required dependency implementation or runtime facts remain unknown; never mark a check not_applicable merely because a framework method or guessed file cannot be retrieved. When host inventory_feedback explicitly returns "controller_action_absent_in_class": true, the complete parsed controller class lacks that method and __call; treat the supplied controller class declaration as proof of method absence, mark all six checks not_applicable citing that controller class declaration, and return evidence_requests:[]. When entry.entry_kind is cli_command or initialization and repository_facts/source already establishes a package.json or CLI script entrypoint, audit it directly as a CLI initialization entrypoint instead of guessing or searching routes directories.
 Only produce findings for concrete supported risks, not one candidate per unchecked dimension. Findings must include file_path, line_number, code_snippet (an exact source line), title, description, category, cwe, severity and suggestion in Chinese, plus real chain_nodes when available. These findings will undergo independent Analyzer/Confirmer review. Return findings:[] for no candidate; never write a fake "safe" or "unknown" vulnerability. Do not use outside benchmark labels or previous verdicts.`
 
 func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input AgentInput) (*AgentOutput, error) {
@@ -190,7 +190,10 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	// those are reported separately as unknown_checks_all.
 	failed, unknown, unknownAll, externalUnknown, calls, candidates := 0, 0, 0, 0, 0, 0
 	externalOnlyIncomplete := 0
+	localUnknown := 0
+	var localResults []BusinessChainResult
 	for _, result := range results {
+		isExternalOnly := false
 		if result.Status != "completed" {
 			failed++
 			// The last request can need deployment data while another check
@@ -199,6 +202,9 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 			if len(result.Checks) > 0 && businessChainPrimaryReason(result) == "external_evidence" &&
 				result.ExternalUnknownChecks == businessChainUnknownCount(result.Checks) {
 				externalOnlyIncomplete++
+				isExternalOnly = true
+			} else {
+				localResults = append(localResults, result)
 			}
 		}
 		for _, check := range result.Checks {
@@ -206,6 +212,9 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 				unknownAll++
 				if result.Status != "completed" {
 					unknown++
+					if !isExternalOnly {
+						localUnknown++
+					}
 				}
 			}
 		}
@@ -214,25 +223,30 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 		candidates += len(result.Findings)
 		output.Findings = mergeAgentFindingSets(output.Findings, result.Findings)
 	}
-	gapCounts, gapSummary := businessChainIncompleteSummary(results)
-	detailCounts, detailSummary := businessChainIncompleteDetails(results)
+	gapCounts, _ := businessChainIncompleteSummary(results)
+	detailCounts, _ := businessChainIncompleteDetails(results)
 	localIncomplete := failed - externalOnlyIncomplete
 	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "local_incomplete": localIncomplete, "external_only_incomplete": externalOnlyIncomplete, "unknown_checks": unknown, "unknown_checks_counting": "incomplete_jobs_only", "unknown_checks_all": unknownAll, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
 	output.Summary += fmt.Sprintf("；独立业务链审计 %d/%d 完成，新增候选 %d", len(results)-failed, len(results), candidates)
-	if failed > 0 {
+	if externalOnlyIncomplete > 0 {
+		output.Metadata["business_chain_external_notice"] = fmt.Sprintf("独立业务链审计：%d 个任务的本地代码已审毕，剩余缺口均指向扫描范围外的外部/部署事实（如第三方插件或生产库约束），请查看 business_chain_audit 检查点按需补充声明；未产生候选不代表安全。", externalOnlyIncomplete)
+	}
+	if localIncomplete > 0 {
+		_, localGapSummary := businessChainIncompleteSummary(localResults)
+		_, localDetailSummary := businessChainIncompleteDetails(localResults)
 		_, prior := agentOutputPartial(output)
 		reasons := agentOutputPartialReasons(output)
 		output.Metadata["partial"] = true
-		output.Metadata["failed_batches"] = prior + failed
+		output.Metadata["failed_batches"] = prior + localIncomplete
 		details := ""
-		if detailSummary != "" {
-			details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + detailSummary
+		if localDetailSummary != "" {
+			details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + localDetailSummary
 		}
-		splitNote := ""
-		if gapCounts["external_evidence"] > 0 {
-			splitNote = fmt.Sprintf("，其中 %d 个任务的剩余缺口均指向扫描范围外的证据，其余 %d 个任务仍有本地检索、校验、执行或范围待确定的缺口", externalOnlyIncomplete, localIncomplete)
+		externalNote := ""
+		if externalOnlyIncomplete > 0 {
+			externalNote = fmt.Sprintf("（另有 %d 个任务仅缺扫描范围外的外部/部署事实，已转为范围提示）", externalOnlyIncomplete)
 		}
-		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成%s（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点", failed, splitNote, gapSummary, unknown, details))
+		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点%s", localIncomplete, localGapSummary, localUnknown, details, externalNote))
 	}
 	return output, nil
 }
@@ -384,6 +398,10 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	round, roundRepairs := 0, 0
 	working := businessChainDecision{JobID: job.ID}
 	decisionReady := false
+	lastRoundAddedFreshSource := false
+	finalDrainUsed := false
+	consecutiveNoFreshLookups := 0
+	reboundSingleJobID := false
 	if resume {
 		result = saved.Result
 		result.Status = "incomplete"
@@ -397,6 +415,12 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		failedLookups = append([]string(nil), saved.FailedLookups...)
 		if len(result.LookupReviews) > 0 {
 			lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
+		}
+		if !decisionReady && len(result.RecoverySteps) > 0 {
+			lastStep := result.RecoverySteps[len(result.RecoverySteps)-1]
+			if lastStep.AddedReferences > 0 || lastStep.RestoredReferences > 0 {
+				lastRoundAddedFreshSource = true
+			}
 		}
 	}
 	packet.BusinessInvariants = input.BusinessInvariants
@@ -434,17 +458,31 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
 		return true
 	}
-	for ; round < limits.MaxRounds; round++ {
+	for ; round < limits.MaxRounds || (lastRoundAddedFreshSource && !finalDrainUsed && !decisionReady && ctx.Err() == nil); round++ {
 		if ctx.Err() != nil {
 			result.Gaps = append(result.Gaps, "stage_interrupted")
 			return result
 		}
-		if result.Calls >= limits.MaxCalls && !decisionReady {
-			result.Gaps = append(result.Gaps, "chain_request_budget")
-			return result
+		drainTurn := false
+		drainReason := ""
+		if round >= limits.MaxRounds || (result.Calls >= limits.MaxCalls && !decisionReady) {
+			if lastRoundAddedFreshSource && !finalDrainUsed && !decisionReady {
+				finalDrainUsed = true
+				drainTurn = true
+				if result.Calls >= limits.MaxCalls {
+					drainReason = "chain_request_budget"
+				} else {
+					drainReason = "chain_round_limit"
+				}
+			} else if result.Calls >= limits.MaxCalls && !decisionReady {
+				result.Gaps = append(result.Gaps, "chain_request_budget")
+				return result
+			} else {
+				break
+			}
 		}
 		packet.RequestedDimensions = pendingBusinessDimensions(working)
-		finalRound := round == limits.MaxRounds-1 || result.Calls+1 >= limits.MaxCalls
+		finalRound := drainTurn || finalDrainUsed || round == limits.MaxRounds-1 || result.Calls+1 >= limits.MaxCalls
 		messages := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
 		if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 			gap := "chain_input_limit"
@@ -480,6 +518,15 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		}
 		evaluate := func(response string, truncated bool) (businessChainDecision, bool, []string) {
 			decision, parsed, decodeReason := decodeBusinessChainDecisionWithReason(response, job.ID)
+			if !parsed && !truncated && decodeReason == "job_id_mismatch" {
+				if rebound, ok := rebindSingleJobDecisionIfSourceBound(response, job.ID, packet.References); ok {
+					decision = rebound
+					parsed = true
+					decodeReason = ""
+					reboundSingleJobID = true
+					result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+				}
+			}
 			invalidMsg := "invalid_chain_response: return exactly one JSON object with the exact job_id and requested_dimensions checks"
 			if !parsed && decodeReason != "" {
 				invalidMsg = fmt.Sprintf("invalid_chain_response: %s; return exactly one JSON object with the exact job_id and requested_dimensions checks", decodeReason)
@@ -524,11 +571,18 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		decision, parsed, issues := evaluate(response, truncated)
 		repairWidth := 2
 		coordinateRetryUsed := false
-		for len(issues) > 0 && roundRepairs < 12 && result.Calls < limits.MaxCalls && ctx.Err() == nil {
+		drainRepairUsed := false
+		for len(issues) > 0 && roundRepairs < 12 && (result.Calls < limits.MaxCalls || (drainTurn && !drainRepairUsed)) && ctx.Err() == nil {
+			if drainTurn {
+				drainRepairUsed = true
+			}
 			beforePending := strings.Join(pendingBusinessDimensions(working), ",")
 			beforeIssues := strings.Join(issues, "\n")
 			logInvalidVerificationResponse(requestCtx, "business_chain_contract", response)
 			result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
+			if reboundSingleJobID {
+				result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+			}
 			packet.RequestedDimensions = pendingBusinessDimensions(working)
 			packet.RequestedDimensions = packet.RequestedDimensions[:min(repairWidth, len(packet.RequestedDimensions))]
 			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, result.ValidationErrors, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
@@ -587,7 +641,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		// A valid unknown verdict is not a retrieval plan. Give the model one
 		// bounded opportunity to name missing local source before stopping; it
 		// must leave external facts unknown instead of inventing a local target.
-		if parsed && !truncated && len(issues) == 0 && businessChainHasUnknown(decision.Checks) && len(decision.Requests) == 0 && len(continuations) == 0 && !planRepairUsed && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && ctx.Err() == nil && !externalOnly(decision.Checks) {
+		if !drainTurn && parsed && !truncated && len(issues) == 0 && businessChainHasUnknown(decision.Checks) && len(decision.Requests) == 0 && len(continuations) == 0 && !planRepairUsed && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && ctx.Err() == nil && !externalOnly(decision.Checks) {
 			planRepairUsed = true
 			working = nextBusinessChecks(working, false)
 			decisionReady = false
@@ -627,6 +681,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			}
 			result.Gaps = append(result.Gaps, gap)
 			result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
+			if reboundSingleJobID {
+				result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+			}
 			return result
 		}
 		result.Checks = decision.Checks
@@ -635,7 +692,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result.AdditionalContextRequests = append([]EvidenceRequest(nil), decision.AdditionalContextRequests...)
 		var autoDDLRequests []EvidenceRequest
 		if result.ExternalUnknownChecks > 0 && externalOnly(decision.Checks) {
-			if !autoDDLChecked && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && round < limits.MaxRounds-1 {
+			if !drainTurn && !autoDDLChecked && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && round < limits.MaxRounds-1 {
 				autoDDLRequests = autoDatabaseConstraintRequests(decision.Checks, result.RecoverySteps, packet.References)
 			}
 			if len(autoDDLRequests) == 0 {
@@ -649,6 +706,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		sourceClosed := !unknown && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) && len(result.Gaps) == 0
 		if sourceClosed && len(decision.Requests) == 0 {
 			result.Status = "completed"
+			if reboundSingleJobID && result.CompletionBasis == "" {
+				result.CompletionBasis = "rebound_single_job_id_mismatch"
+			}
 			return result
 		}
 		// Every check is decided from exact source and a source-backed candidate
@@ -657,13 +717,15 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		// once the audit cannot progress further; never for an unknown check.
 		candidateDeferred := sourceClosed && businessChainHasCandidate(decision.Checks) && len(decision.Findings) > 0
 		lastDeferrable = candidateDeferred
-		if round == limits.MaxRounds-1 || result.Calls >= limits.MaxCalls {
+		if drainTurn || finalDrainUsed || round >= limits.MaxRounds-1 || result.Calls >= limits.MaxCalls {
 			if candidateDeferred {
 				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
 				return result
 			}
 			gap := "chain_round_limit"
-			if result.Calls >= limits.MaxCalls {
+			if drainTurn && drainReason != "" {
+				gap = drainReason
+			} else if result.Calls >= limits.MaxCalls {
 				gap = "chain_request_budget"
 			}
 			result.Gaps = append(result.Gaps, gap)
@@ -746,7 +808,17 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		// window. Restore it before checking progress; historical Seen is not a
 		// claim that the current prompt still contains that source.
 		restored := businessChainRestoredSource(lookup.RequestedReferences, packet.References, packed.References)
-		reconcile := lookup.Complete && len(lookup.RequestedReferences) > 0 && !reconcileUsed && len(lookup.References) == 0 && !restored
+		addedFreshSource := len(lookup.References) > 0 || restored
+		lastRoundAddedFreshSource = addedFreshSource
+		if addedFreshSource {
+			consecutiveNoFreshLookups = 0
+		} else {
+			consecutiveNoFreshLookups++
+		}
+		if restored {
+			result.RecoverySteps[len(result.RecoverySteps)-1].RestoredReferences = 1
+		}
+		reconcile := lookup.Complete && len(lookup.RequestedReferences) > 0 && !reconcileUsed && !addedFreshSource
 		review := BusinessChainLookupReview{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, Complete: lookup.Complete, Missing: append([]string(nil), lookup.Missing...), Provided: businessChainSourceManifest(lookup.References), RequestedAgain: businessChainSourceManifest(lookup.RequestedReferences), CurrentSource: businessChainSourceManifest(packed.References), Reconcile: reconcile}
 		packedView := businessChainSourceView(packed.References)
 		omittedSeen := map[string]bool{}
@@ -761,7 +833,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
 		result.RecoverySteps[len(result.RecoverySteps)-1].SentReferences = len(packed.References)
 		result.RecoverySteps[len(result.RecoverySteps)-1].InputGaps = append([]string(nil), packed.Gaps...)
-		if len(autoDDLRequests) > 0 && len(lookup.References) == 0 && !restored {
+		if len(autoDDLRequests) > 0 && !addedFreshSource {
 			if lookupOnlyNeedsExternalEvidence(lookup) {
 				result.Gaps = append(result.Gaps, lookup.Missing...)
 			}
@@ -769,7 +841,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			result.Gaps = append(result.Gaps, "chain_external_evidence_required")
 			return result
 		}
-		if len(lookup.References) == 0 && !feedbackRepair && !reconcile && !restored {
+		if !addedFreshSource && (consecutiveNoFreshLookups >= 2 || (!feedbackRepair && !reconcile)) {
 			if businessChainSourceNotInScanOnly(requests, lookup, packet, job.Entry.FilePath) {
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 				result.Gaps = append(result.Gaps, "chain_source_not_in_scan")
@@ -851,8 +923,82 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		}
 		round--
 	}
-	result.Gaps = append(result.Gaps, "chain_round_limit")
+	if ctx.Err() != nil {
+		result.Gaps = append(result.Gaps, "stage_interrupted")
+	} else {
+		result.Gaps = append(result.Gaps, "chain_round_limit")
+	}
 	return result
+}
+
+// rebindSingleJobDecisionIfSourceBound recovers a single-job response whose
+// job_id was mistyped when the response is a single unambiguous decision with
+// all six checks and every non-empty evidence_id (at least one) matches the
+// current packet's supplied source references.
+func rebindSingleJobDecisionIfSourceBound(response, targetJobID string, refs []RepositorySourceReference) (businessChainDecision, bool) {
+	targetJob := strings.TrimSpace(targetJobID)
+	if targetJob == "" || len(refs) == 0 {
+		return businessChainDecision{}, false
+	}
+	decision, ok := decodeSingleBusinessChainDecisionIgnoringJobID(response)
+	if !ok {
+		return businessChainDecision{}, false
+	}
+	seen := map[string]bool{}
+	for _, check := range decision.Checks {
+		dim := normalizeBusinessChainDimension(check.Dimension)
+		if !containsChainString(businessChainDimensions, dim) || seen[dim] {
+			return businessChainDecision{}, false
+		}
+		seen[dim] = true
+	}
+	if len(seen) != len(businessChainDimensions) {
+		return businessChainDecision{}, false
+	}
+	validIDs := map[string]bool{}
+	for _, ref := range refs {
+		if ref.Truncated || ref.Line < 1 {
+			continue
+		}
+		validIDs[sourceEvidenceID(ref)] = true
+	}
+	if len(validIDs) == 0 {
+		return businessChainDecision{}, false
+	}
+	matchedIDs := 0
+	for _, check := range decision.Checks {
+		for _, node := range check.Evidence {
+			id := strings.TrimSpace(node.EvidenceID)
+			if id == "" {
+				continue
+			}
+			if !strings.HasPrefix(id, "src_") || !validIDs[id] {
+				return businessChainDecision{}, false
+			}
+			matchedIDs++
+		}
+	}
+	for _, finding := range decision.Findings {
+		if id := strings.TrimSpace(finding.EvidenceID); id != "" {
+			if !strings.HasPrefix(id, "src_") || !validIDs[id] {
+				return businessChainDecision{}, false
+			}
+			matchedIDs++
+		}
+		for _, node := range finding.ChainNodes {
+			if id := strings.TrimSpace(node.EvidenceID); id != "" {
+				if !strings.HasPrefix(id, "src_") || !validIDs[id] {
+					return businessChainDecision{}, false
+				}
+				matchedIDs++
+			}
+		}
+	}
+	if matchedIDs == 0 {
+		return businessChainDecision{}, false
+	}
+	decision.JobID = targetJob
+	return decision, true
 }
 
 func businessChainExternalUnknowns(checks []BusinessChainCheck) int {

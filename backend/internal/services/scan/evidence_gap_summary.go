@@ -10,6 +10,10 @@ import (
 )
 
 func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
+	return noNewEvidenceLabelWithContext(steps, nil, nil)
+}
+
+func noNewEvidenceLabelWithContext(steps []ai.EvidenceRecoveryStep, remainingGaps, missingEvidence []string) string {
 	const (
 		unspecified         = "本轮未新增证据，验证仍待完成"
 		noActionableRequest = "本轮未提出新的可执行本地检索目标（仍待明确缺失源码或外部事实）"
@@ -55,6 +59,9 @@ func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
 		return "本轮仅涉及已提供源码或清单，验证仍待完成"
 	}
 	if len(last.Requests) == 0 && len(last.RepeatedFailedRequests) == 0 && len(last.RequestStatuses) == 0 {
+		if label := noActionableRequestGapLabel(last, remainingGaps, missingEvidence); label != "" {
+			return label
+		}
 		if last.RepairKind == "no_actionable_request" || historicalOnly || last.Round > 0 || last.Outcome != "" {
 			return noActionableRequest
 		}
@@ -69,6 +76,35 @@ func noNewEvidenceLabel(steps []ai.EvidenceRecoveryStep) string {
 	return unspecified
 }
 
+func noActionableRequestGapLabel(last ai.EvidenceRecoveryStep, remainingGaps, missingEvidence []string) string {
+	combined := make([]string, 0, len(remainingGaps)+len(last.ValidationErrors)+len(missingEvidence))
+	combined = append(combined, remainingGaps...)
+	combined = append(combined, last.ValidationErrors...)
+	combined = append(combined, missingEvidence...)
+	for _, raw := range combined {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(raw)), "invalid_evidence_id") {
+			return "证据引用编号未对齐（末轮未发起新检索，需校验源码行号引用）"
+		}
+	}
+	for _, raw := range combined {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(raw)), "unmounted_entrypoint") {
+			return "全仓未发现静态挂载或调用入口（死代码/待确认动态挂载）"
+		}
+	}
+	for _, raw := range combined {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(raw)), "business_rule") {
+			return "待项目方确认业务规则边界（末轮无新增本地检索目标）"
+		}
+	}
+	for _, raw := range combined {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		if strings.Contains(lower, "runtime_configuration:") || strings.Contains(lower, "cross_repository:") {
+			return "依赖扫描范围外的运行配置或外部仓库实现（末轮无新增本地检索目标）"
+		}
+	}
+	return ""
+}
+
 func automatedEvidenceGapLabel(f models.Finding) string {
 	if trace := recoveryTraceFromMetadata(f.FindingMetadata); trace != nil && trace.Blocked {
 		switch trace.StopReason {
@@ -77,7 +113,7 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 		case "input_budget_exhausted", "no_new_evidence_after_compaction":
 			return "证据输入窗口不足"
 		case "no_new_evidence":
-			return noNewEvidenceLabel(trace.Steps)
+			return noNewEvidenceLabelWithContext(trace.Steps, trace.RemainingGaps, parseFindingStringList(f.MissingEvidence))
 		case "integrity_repair_incomplete":
 			return "注释反证的源码复核尚未完成"
 		case "round_limit":
@@ -157,7 +193,13 @@ func automatedEvidenceGapLabel(f models.Finding) string {
 func automatedEvidenceGapSummary(findings []models.Finding) string {
 	counts := map[string]int{}
 	for _, f := range findings {
-		if normalizeAgentVerificationStatus(f.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(f) {
+		if normalizeAgentVerificationStatus(f.VerificationStatus) != "needs_review" {
+			continue
+		}
+		if isExternalOrRuleBoundaryOnly(f, recoveryTraceFromMetadata(f.FindingMetadata)) {
+			continue
+		}
+		if findingHasAutomatedVerificationFailure(f) {
 			counts[automatedEvidenceGapLabel(f)]++
 		}
 	}

@@ -239,14 +239,26 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 // evidence contract and can close a candidate; on 2026-10-13 a Java scan
 // warned about 3 unfinished candidates that were all closed before saving.
 func recordUnfinishedEvidenceWarning(db *gorm.DB, task *models.ScanTask, candidates []models.Finding) {
-	blockedEvidence := 0
+	blockedCandidates := make([]models.Finding, 0)
+	externalRuleOnly := 0
 	for _, candidate := range candidates {
+		if normalizeAgentVerificationStatus(candidate.VerificationStatus) != "needs_review" {
+			continue
+		}
+		trace := recoveryTraceFromMetadata(candidate.FindingMetadata)
+		if isExternalOrRuleBoundaryOnly(candidate, trace) {
+			externalRuleOnly++
+			continue
+		}
 		if automatedEvidenceUnfinished(candidate) {
-			blockedEvidence++
+			blockedCandidates = append(blockedCandidates, candidate)
 		}
 	}
-	if blockedEvidence > 0 {
-		recordScanWarning(db, task, fmt.Sprintf("%d 个候选的自动补证尚未完成：%s。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。", blockedEvidence, automatedEvidenceGapSummary(candidates)))
+	if len(blockedCandidates) > 0 {
+		recordScanWarning(db, task, fmt.Sprintf("%d 个候选的自动补证尚未完成：%s。这些候选不是已确认漏洞，也不能按误报处理；请按补证轨迹区分检索缺口与执行失败。", len(blockedCandidates), automatedEvidenceGapSummary(blockedCandidates)))
+	}
+	if externalRuleOnly > 0 {
+		recordScanNotice(db, task, fmt.Sprintf("%d 个待复核候选的本地代码链路已核查完毕，剩余待确认项为业务规则或部署/外部依赖边界", externalRuleOnly))
 	}
 	// Source the upload never contained cannot be retrieved by a rerun; say
 	// what is missing instead of reporting an unfinished automated stage.
@@ -275,6 +287,77 @@ func recordUnfinishedEvidenceWarning(db *gorm.DB, task *models.ScanTask, candida
 
 func automatedEvidenceUnfinished(finding models.Finding) bool {
 	return normalizeAgentVerificationStatus(finding.VerificationStatus) == "needs_review" && findingHasAutomatedVerificationFailure(finding)
+}
+
+func isExternalOrRuleBoundaryOnly(finding models.Finding, trace *ai.EvidenceRecoveryTrace) bool {
+	if trace == nil || trace.Blocked || len(findingSourceNotInScanFiles(finding)) > 0 {
+		return false
+	}
+	switch strings.TrimSpace(trace.StopReason) {
+	case "request_failed", "queue_retry_exhausted", "invalid_output", "incomplete_verification_fields",
+		"request_budget_exhausted", "input_budget_exhausted", "no_new_evidence_after_compaction",
+		"round_limit", "no_unattempted_targets", "progress_stalled", "integrity_repair_incomplete",
+		"no_new_evidence", ai.EvidenceStopSourceNotInScan:
+		return false
+	}
+	reason := strings.ToLower(strings.Join([]string{finding.VerificationReason, finding.Description}, "\n"))
+	if textContainsAny(reason,
+		"analyzer llm 请求失败", "analyzer 批次执行失败", "analyzer 未返回该候选项",
+		"确认 agent 请求失败", "confirmer 并行执行失败", "confirmer 未返回判定结果",
+		"确认 agent 的判定输出无效") {
+		return false
+	}
+	matchedExternal := false
+	for _, gap := range trace.RemainingGaps {
+		if strings.TrimSpace(gap) == "" {
+			continue
+		}
+		if !isExternalOrUnmountedGapToken(gap) {
+			return false
+		}
+		matchedExternal = true
+	}
+	for _, gap := range parseFindingStringList(finding.MissingEvidence) {
+		if strings.TrimSpace(gap) == "" {
+			continue
+		}
+		if isEvidenceContractReviewPlaceholder(gap) {
+			continue
+		}
+		if !isExternalOrUnmountedGapToken(gap) {
+			return false
+		}
+		matchedExternal = true
+	}
+	return matchedExternal
+}
+
+func isExternalOrUnmountedGapToken(raw string) bool {
+	normalized := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(raw)))
+	if normalized == "" {
+		return false
+	}
+	if strings.Contains(normalized, "unmounted_entrypoint") {
+		return true
+	}
+	for _, prefix := range []string{"business_rule", "runtime_configuration", "cross_repository"} {
+		if normalized == prefix || strings.HasPrefix(normalized, prefix+":") || strings.HasPrefix(normalized, prefix+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+func isEvidenceContractReviewPlaceholder(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "file", "line", "code snippet", "verified source-to-sink flow",
+		"business entry/object-or-state/sensitive-effect chain",
+		"global control and counterexample inspection",
+		"context support", "code or scanner evidence":
+		return true
+	default:
+		return false
+	}
 }
 
 func filterFindingsBySelectedDimensions(task *models.ScanTask, findings []models.Finding) []models.Finding {

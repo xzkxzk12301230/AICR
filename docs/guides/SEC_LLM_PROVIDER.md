@@ -44,6 +44,11 @@ API Key 为 32 位小写字母/数字，不含 `Bearer` 前缀。更换内部网
 
 从其他提供方切换到内部网关时，界面清空旧的阶段模型覆盖项，留空后使用内部默认模型。个人/部门内部配置也不会继承其他全局提供方的密钥、网关和阶段模型名称。
 
+## 生产实践建议（思考预算与明文 HTTP WAF 白名单）
+
+1. **无私有思考限额字段名时配置验证初始输出预算为 32768**：当不知道网关支持的私有推理限额请求字段名（`AICR_LLM_REASONING_BUDGET_FIELD` 留空）时，建议在 `.env` 中配置 `AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS=32768`（`docker-compose.yml` 默认透传 `${AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS:-32768}`）。这会让 `analyzer`、`confirmer` 和 `business_chain_audit` 阶段直接从 `32768` 标准输出预算起步，消除 `Qwen/Qwen3-235B-A22B` 等推理模型在 16K 思考预算下思考耗尽被截断的问题；当预算低于 `32768` 发生纯思考截断时，恢复机制也会保持思考先升至 `32768`，仅在 `32768` 仍纯思考耗尽且未输出正文时才关闭思考回退。
+2. **明文 HTTP 链路配置网关 WAF/IPS 请求体白名单**：在未接入公司 HTTPS 代理、仍使用上述明文 `http://` 网关地址时，发送给模型的被审源码中包含系统命令执行（如 `exec`、`bash`）或 SQL 语句字面量，极易触发中间网关 WAF/IPS 检测规则并在亚秒级发出 TCP RST 断开连接。请协调网关/安全运维为路径 `/apigateway/SEDTAIGC/sec-llm-api/` 配置 WAF/IPS 请求体白名单（或改用 HTTPS 入口）。若在同一明文 HTTP 请求上连续两次遭遇 3 秒内物理网络极速重置，后端在快速重试 1 次（2s）后将立即中止并提示 `gateway_content_reset`，避免无意义等待 60s/120s 网关退避。
+
 ## Embedding 与重排
 
 文档中的 `bge-large-zh-v1.5` 可复用 AICR 现有兼容格式的 Embedding 服务。可点击“使用内部向量模型”，再在 Embedding 页签填写对应的 API Key 并测试。Base URL 使用上表相同的 `/v1` 地址，维度设为 `0`（不发送 dimensions 覆盖参数，使用模型固有维度）。切换已有向量服务地址时需要填写对应密钥。
@@ -57,6 +62,8 @@ LLM_PROVIDER=sec_llm
 LLM_MODEL=Qwen/Qwen3-235B-A22B
 LLM_BASE_URL=http://222.66.108.176/apigateway/SEDTAIGC/sec-llm-api/v1
 LLM_API_KEY=<通过部署密钥管理填写，不要提交仓库>
+# 无私有思考限额字段名时，建议直接设为 32768 以消除 16K 思考截断
+AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS=32768
 ```
 
 如需 RAG，另行配置 `EMBEDDING_MODEL=bge-large-zh-v1.5`、对应的 `EMBEDDING_BASE_URL` 和 `EMBEDDING_API_KEY`，`EMBEDDING_DIMENSIONS=0`。已有数据库配置优先级仍高于环境变量；不要在只修改环境变量后误以为个人/部门/全局配置已同时更改。

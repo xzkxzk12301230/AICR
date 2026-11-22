@@ -160,3 +160,66 @@ func TestNoNewEvidenceLabelDistinguishesNoActionableRequestCoverageNoiseAndLooku
 		})
 	}
 }
+
+func TestNoNewEvidenceLabelUsesRemainingGapsValidationErrorsAndMissingEvidenceWhenNoNewRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		remainingGaps   []string
+		validationErrs  []string
+		missingEvidence string
+		want            string
+	}{
+		{
+			name:           "invalid_evidence_id in validation errors",
+			validationErrs: []string{"chain_nodes[0]: invalid_evidence_id"},
+			want:           "证据引用编号未对齐（末轮未发起新检索，需校验源码行号引用）",
+		},
+		{
+			name:          "business_rule in remaining gaps",
+			remainingGaps: []string{"business_rule:退款审批是否允许跨租户操作"},
+			want:          "待项目方确认业务规则边界（末轮无新增本地检索目标）",
+		},
+		{
+			name:          "unmounted_entrypoint overrides runtime_configuration prefix",
+			remainingGaps: []string{"runtime_configuration:unmounted_entrypoint"},
+			want:          "全仓未发现静态挂载或调用入口（死代码/待确认动态挂载）",
+		},
+		{
+			name:            "runtime_configuration in missing evidence",
+			missingEvidence: `["runtime_configuration:deployed_waf_policy"]`,
+			want:            "依赖扫描范围外的运行配置或外部仓库实现（末轮无新增本地检索目标）",
+		},
+		{
+			name:          "cross_repository in remaining gaps",
+			remainingGaps: []string{"cross_repository:com.example.shared:AuthClient"},
+			want:          "依赖扫描范围外的运行配置或外部仓库实现（末轮无新增本地检索目标）",
+		},
+		{
+			name: "fallback without specific markers",
+			want: "本轮未提出新的可执行本地检索目标（仍待明确缺失源码或外部事实）",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			trace := &ai.EvidenceRecoveryTrace{
+				Blocked:       true,
+				StopReason:    "no_new_evidence",
+				RemainingGaps: tc.remainingGaps,
+				Steps: []ai.EvidenceRecoveryStep{{
+					Round:            2,
+					RepairKind:       "no_actionable_request",
+					Outcome:          "no_new_evidence",
+					ValidationErrors: tc.validationErrs,
+				}},
+			}
+			f := models.Finding{
+				VerificationStatus: "needs_review",
+				MissingEvidence:    tc.missingEvidence,
+				FindingMetadata:    recoveryTraceMetadata("{}", trace),
+			}
+			got := automatedEvidenceGapLabel(f)
+			if got != tc.want {
+				t.Fatalf("automatedEvidenceGapLabel() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

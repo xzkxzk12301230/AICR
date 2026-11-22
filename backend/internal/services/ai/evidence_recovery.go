@@ -680,6 +680,28 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 			break
 		}
 		if len(refs) == 0 && len(restore) == 0 && !fieldRepair && !feedbackRepair && !reconcile {
+			if candidateHasUnmountedDeadCode(f, d, step, trace, result, repeatedFailed, lastSentSource, fieldErrors, continuation) {
+				d.MissingEvidence = normalizeMissingEvidence(appendUniqueRecoveryGap(d.MissingEvidence, "runtime_configuration:unmounted_entrypoint"))
+				trace.RemainingGaps = appendUniqueRecoveryGap(trace.RemainingGaps, "runtime_configuration:unmounted_entrypoint")
+				trace.PendingRequests = nil
+				d.VerificationStatus = "needs_review"
+				step.Outcome = "unmounted_dead_code"
+				trace.Steps = append(trace.Steps, step)
+				trace.StopReason = step.Outcome
+				trace.Blocked = false
+				break
+			}
+			if candidateOnlyExternalOrBusinessRuleGaps(f, d, result, repeatedFailed, trace, fieldErrors, continuation) {
+				if d.VerificationStatus != "needs_review" {
+					d.VerificationStatus = "needs_review"
+				}
+				trace.PendingRequests = nil
+				step.Outcome = "external_or_business_rule_gap"
+				trace.Steps = append(trace.Steps, step)
+				trace.StopReason = step.Outcome
+				trace.Blocked = false
+				break
+			}
 			step.Outcome = "no_new_evidence"
 			trace.Steps = append(trace.Steps, step)
 			trace.StopReason = step.Outcome
@@ -1054,4 +1076,231 @@ func canRepairVerificationFromCurrentSource(f FindingInput, d findingVerificatio
 		}
 	}
 	return true
+}
+
+func candidateHasUnmountedDeadCode(f FindingInput, d findingVerificationDecision, step EvidenceRecoveryStep, trace EvidenceRecoveryTrace, result EvidenceLookupResult, repeatedFailed []EvidenceRequest, lastSentSource []RepositorySourceReference, fieldErrors []string, continuation []EvidenceRequest) bool {
+	if len(continuation) > 0 || len(fieldErrors) > 0 || containsChainString(d.MissingEvidence, "invalid_evidence_id") {
+		return false
+	}
+	hasCallersNotFoundInRound := false
+	for _, st := range result.RequestStatuses {
+		if strings.EqualFold(strings.TrimSpace(st.Request.Kind), "callers") {
+			if st.Status == "not_found" && st.DiagnosticCode != "declaration_not_located_or_unindexed" &&
+				(st.DiagnosticCode == "declared_no_bound_callers" || hasReferenceNotFoundMissing(st.Missing)) {
+				hasCallersNotFoundInRound = true
+			}
+			continue
+		}
+		switch st.Status {
+		case "failed", "ambiguous", "partial":
+			return false
+		case "not_found":
+			if !businessChainMissingAllExternal(st.Missing) {
+				return false
+			}
+		}
+		if len(st.Missing) > 0 && !businessChainMissingAllExternal(st.Missing) {
+			return false
+		}
+	}
+	hasCallersRepeatInRound := false
+	for _, req := range repeatedFailed {
+		if !strings.EqualFold(strings.TrimSpace(req.Kind), "callers") {
+			return false
+		}
+		hasCallersRepeatInRound = true
+	}
+	for _, gap := range result.Missing {
+		if strings.TrimSpace(gap) == "" {
+			continue
+		}
+		if strings.HasPrefix(gap, ExternalEvidenceRequiredPrefix) || isVendorOutsideSelectionGap(gap) {
+			continue
+		}
+		if hasCallersRepeatInRound && strings.HasPrefix(gap, failedLookupGap+":callers|") {
+			continue
+		}
+		if hasCallersNotFoundInRound && hasReferenceNotFoundMissing([]string{gap}) {
+			continue
+		}
+		return false
+	}
+	callersCount := 0
+	allSteps := append(append([]EvidenceRecoveryStep(nil), trace.Steps...), step)
+	for _, s := range allSteps {
+		for _, st := range s.RequestStatuses {
+			if !strings.EqualFold(strings.TrimSpace(st.Request.Kind), "callers") {
+				continue
+			}
+			callersCount++
+			if st.Status != "not_found" || st.DiagnosticCode == "declaration_not_located_or_unindexed" {
+				return false
+			}
+			if st.DiagnosticCode != "declared_no_bound_callers" && !hasReferenceNotFoundMissing(st.Missing) {
+				return false
+			}
+		}
+	}
+	if callersCount == 0 {
+		return false
+	}
+	var evidenceGaps []string
+	if f.RepositoryEvidence != nil {
+		evidenceGaps = f.RepositoryEvidence.Gaps
+	}
+	return candidateOwnFileSourceDelivered(f, lastSentSource, evidenceGaps, trace.RemainingGaps, result.Missing)
+}
+
+func candidateOwnFileSourceDelivered(f FindingInput, lastSentSource []RepositorySourceReference, gapLists ...[]string) bool {
+	if strings.TrimSpace(f.FilePath) == "" {
+		return false
+	}
+	allRefs := append([]RepositorySourceReference(nil), lastSentSource...)
+	if f.RepositoryEvidence != nil {
+		allRefs = append(allRefs, f.RepositoryEvidence.References...)
+	}
+	var fullOwnRefs []RepositorySourceReference
+	hasDelivered := false
+	for _, ref := range allRefs {
+		if !agentCoveragePathsOverlap(ref.FilePath, f.FilePath) || strings.TrimSpace(ref.Code) == "" || ref.Truncated {
+			continue
+		}
+		fullOwnRefs = append(fullOwnRefs, ref)
+		if f.LineNumber <= 0 || (ref.Line <= f.LineNumber && max(ref.Line, ref.EndLine) >= f.LineNumber) {
+			hasDelivered = true
+		}
+	}
+	if !hasDelivered {
+		return false
+	}
+	for _, ref := range allRefs {
+		if !agentCoveragePathsOverlap(ref.FilePath, f.FilePath) || !ref.Truncated {
+			continue
+		}
+		end := max(ref.Line, ref.EndLine)
+		covered := false
+		for _, full := range fullOwnRefs {
+			if full.Line <= ref.Line && max(full.Line, full.EndLine) >= end {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return false
+		}
+	}
+	for _, gaps := range gapLists {
+		for _, gap := range gaps {
+			if strings.HasPrefix(gap, "source_window:") {
+				parts := strings.Split(strings.TrimPrefix(gap, "source_window:"), "|")
+				if len(parts) == 3 && agentCoveragePathsOverlap(parts[0], f.FilePath) && !chainSourceWindowCovered(gap, allRefs) {
+					return false
+				}
+				continue
+			}
+			for _, prefix := range []string{"lookup_source_continuation:", "source_unavailable:", "source_hash_mismatch:"} {
+				if p, ok := strings.CutPrefix(gap, prefix); ok && agentCoveragePathsOverlap(p, f.FilePath) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func candidateOnlyExternalOrBusinessRuleGaps(f FindingInput, d findingVerificationDecision, result EvidenceLookupResult, repeatedFailed []EvidenceRequest, trace EvidenceRecoveryTrace, fieldErrors []string, continuation []EvidenceRequest) bool {
+	if len(continuation) > 0 || len(fieldErrors) > 0 || containsChainString(d.MissingEvidence, "invalid_evidence_id") {
+		return false
+	}
+	if len(repeatedFailed) > 0 {
+		return false
+	}
+	for _, st := range result.RequestStatuses {
+		switch st.Status {
+		case "failed", "ambiguous", "partial":
+			return false
+		case "not_found":
+			if len(st.Missing) == 0 {
+				return false
+			}
+			for _, m := range st.Missing {
+				if !isAllowedExternalOrRuleResultMissing(f, m) {
+					return false
+				}
+			}
+		default:
+			for _, m := range st.Missing {
+				if !isAllowedExternalOrRuleResultMissing(f, m) {
+					return false
+				}
+			}
+		}
+	}
+	for _, m := range result.Missing {
+		if strings.TrimSpace(m) == "" {
+			continue
+		}
+		if !isAllowedExternalOrRuleResultMissing(f, m) {
+			return false
+		}
+	}
+	count := 0
+	for _, raw := range d.MissingEvidence {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if !isExplicitExternalOrBusinessRuleGap(f, raw) {
+			return false
+		}
+		count++
+	}
+	for _, raw := range trace.RemainingGaps {
+		if strings.TrimSpace(raw) == "" {
+			continue
+		}
+		if !isExplicitExternalOrBusinessRuleGap(f, raw) {
+			return false
+		}
+		count++
+	}
+	return count > 0
+}
+
+func isAllowedExternalOrRuleResultMissing(f FindingInput, gap string) bool {
+	return strings.HasPrefix(gap, ExternalEvidenceRequiredPrefix) ||
+		isVendorOutsideSelectionGap(gap) ||
+		isExplicitExternalOrBusinessRuleGap(f, gap)
+}
+
+func isExplicitExternalOrBusinessRuleGap(f FindingInput, gap string) bool {
+	norm := strings.TrimSpace(gap)
+	if norm == "" {
+		return false
+	}
+	if normalized := normalizeMissingEvidence([]string{norm}); len(normalized) == 1 {
+		norm = normalized[0]
+	}
+	if businessRuleGap(norm) {
+		return findingUsesLogicEvidence(f) && confirmationCategory(f) != "authorization"
+	}
+	if rest, ok := strings.CutPrefix(norm, "runtime_configuration:"); ok {
+		return strings.Trim(rest, "_ ") != ""
+	}
+	if rest, ok := strings.CutPrefix(norm, "cross_repository:"); ok {
+		return strings.Trim(rest, "_ ") != ""
+	}
+	return false
+}
+
+func hasReferenceNotFoundMissing(missing []string) bool {
+	for _, gap := range missing {
+		norm := strings.ToLower(strings.TrimSpace(gap))
+		if norm == "reference_not_found" ||
+			strings.HasPrefix(norm, "reference_not_found:") ||
+			norm == "declared_no_bound_callers" ||
+			strings.HasPrefix(norm, "declared_no_bound_callers:") {
+			return true
+		}
+	}
+	return false
 }

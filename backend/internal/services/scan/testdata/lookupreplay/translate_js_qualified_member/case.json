@@ -1,0 +1,33 @@
+{
+  "description": "2026-11-22 translate.js：文件中同时存在 storage.set（第 234 行）与 nodeAnalyse.set（第 307 行），请求 nodeAnalyse.set 时精确定位并返回 nodeAnalyse.set 区间且零违例。",
+  "lookups": [
+    {
+      "origin": "recovery",
+      "finding": {
+        "file_path": "public/static/translate.js",
+        "line_number": 309
+      },
+      "requests": [
+        {
+          "kind": "source",
+          "symbol": "nodeAnalyse.set",
+          "file_path": "public/static/translate.js"
+        }
+      ]
+    }
+  ],
+  "must_deliver": [
+    {
+      "file_path": "public/static/translate.js",
+      "contains": "node.innerHTML = text;"
+    }
+  ],
+  "must_not_missing": [
+    "local_lookup_unresolved:source:nodeAnalyse.set:public/static/translate.js",
+    "lookup_source_continuation:public/static/translate.js"
+  ],
+  "must_not_feedback": [
+    "disambiguation_pending",
+    "不是可解析的声明名"
+  ]
+}

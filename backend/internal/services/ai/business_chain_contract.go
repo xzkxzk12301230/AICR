@@ -332,6 +332,15 @@ func decodeBusinessChainDecision(raw, jobID string) (businessChainDecision, bool
 }
 
 func decodeBusinessChainDecisionWithReason(raw, jobID string) (businessChainDecision, bool, string) {
+	return decodeBusinessChainDecisionWithOptions(raw, jobID, true)
+}
+
+func decodeSingleBusinessChainDecisionIgnoringJobID(raw string) (businessChainDecision, bool) {
+	d, ok, _ := decodeBusinessChainDecisionWithOptions(raw, "", false)
+	return d, ok
+}
+
+func decodeBusinessChainDecisionWithOptions(raw, jobID string, requireTargetJob bool) (businessChainDecision, bool, string) {
 	targetJob := strings.TrimSpace(jobID)
 	candidates := verificationJSONCandidates(raw)
 	if len(candidates) == 0 {
@@ -340,7 +349,7 @@ func decodeBusinessChainDecisionWithReason(raw, jobID string) (businessChainDeci
 	var selected *businessChainDecision
 	firstReason := ""
 	for _, root := range candidates {
-		d, ok, reason := decodeBusinessChainRootWithReason(root, targetJob)
+		d, ok, reason := decodeBusinessChainRootWithOptions(root, targetJob, requireTargetJob)
 		if ok {
 			if selected != nil {
 				return businessChainDecision{}, false, "multiple_roots"
@@ -380,15 +389,24 @@ func decodeBusinessChainRoot(root, targetJob string) (businessChainDecision, boo
 }
 
 func decodeBusinessChainRootWithReason(root, targetJob string) (businessChainDecision, bool, string) {
+	return decodeBusinessChainRootWithOptions(root, targetJob, true)
+}
+
+func decodeBusinessChainRootWithOptions(root, targetJob string, requireTargetJob bool) (businessChainDecision, bool, string) {
 	value := json.RawMessage(root)
 	lastReason := "json_decode_error"
+	wrapperJobID := ""
 	for depth := 0; depth < 4; depth++ {
 		decoded, valid := decodeVerificationJSONValue(string(value))
 		if !valid {
 			lastReason = "json_decode_error"
 			break
 		}
-		d, ok, reason := parseBusinessChainDecisionFromRawWithReason(value, targetJob)
+		parseTarget := targetJob
+		if !requireTargetJob && wrapperJobID != "" {
+			parseTarget = wrapperJobID
+		}
+		d, ok, reason := parseBusinessChainDecisionFromRawWithReason(value, parseTarget)
 		if ok {
 			if object, ok := decoded.(map[string]interface{}); ok {
 				for key, v := range object {
@@ -403,8 +421,17 @@ func decodeBusinessChainRootWithReason(root, targetJob string) (businessChainDec
 					}
 				}
 			}
-			if strings.TrimSpace(d.JobID) != targetJob {
-				return businessChainDecision{}, false, "job_id_mismatch"
+			if requireTargetJob {
+				if strings.TrimSpace(d.JobID) != targetJob {
+					return businessChainDecision{}, false, "job_id_mismatch"
+				}
+			} else {
+				if strings.TrimSpace(d.JobID) == "" {
+					return businessChainDecision{}, false, "missing_job_id"
+				}
+				if wrapperJobID != "" && strings.TrimSpace(d.JobID) != wrapperJobID {
+					return businessChainDecision{}, false, "job_id_mismatch"
+				}
 			}
 			return d, true, ""
 		}
@@ -433,8 +460,16 @@ func decodeBusinessChainRootWithReason(root, targetJob string) (businessChainDec
 				if !ok {
 					return businessChainDecision{}, false, "invalid_job_id_type"
 				}
-				if strings.TrimSpace(id) != targetJob {
-					return businessChainDecision{}, false, "job_id_mismatch"
+				trimmed := strings.TrimSpace(id)
+				if requireTargetJob {
+					if trimmed != targetJob {
+						return businessChainDecision{}, false, "job_id_mismatch"
+					}
+				} else if trimmed != "" {
+					if wrapperJobID != "" && wrapperJobID != trimmed {
+						return businessChainDecision{}, false, "job_id_mismatch"
+					}
+					wrapperJobID = trimmed
 				}
 			case "result", "data", "response", "decision":
 				next = v

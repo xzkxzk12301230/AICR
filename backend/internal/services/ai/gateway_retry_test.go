@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -14,7 +15,7 @@ import (
 )
 
 func TestRepeatedHTTPResetsUseOutageBackoffWithinOriginalAttemptLimit(t *testing.T) {
-	err := fmt.Errorf("LLM request failed: %w", &url.Error{Op: "Post", URL: "http://fixture.invalid", Err: syscall.ECONNRESET})
+	err := fmt.Errorf("LLM request failed: %w", &url.Error{Op: "Post", URL: "https://fixture.invalid", Err: syscall.ECONNRESET})
 	if !isTransientLLMError(err) || httpPeerReset(errors.New("unrelated reset text")) || httpPeerReset(syscall.ECONNRESET) {
 		t.Fatal("HTTP and non-HTTP errors were not distinguished")
 	}
@@ -101,5 +102,77 @@ func TestGatewayBackoffCanBeCancelled(t *testing.T) {
 	_, err := ChatWithTransientRetry(ctx, base, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || base.calls != 1 || time.Since(start) > time.Second {
 		t.Fatalf("backoff ignored cancellation: calls=%d err=%v", base.calls, err)
+	}
+}
+
+type queuedResetAdapter struct {
+	queueWait   time.Duration
+	httpElapsed time.Duration
+	err         error
+	calls       *int
+}
+
+func (a *queuedResetAdapter) Name() string { return SECLLMProvider }
+func (a *queuedResetAdapter) ChatStream(context.Context, []Message, func(string)) error {
+	return a.err
+}
+func (a *queuedResetAdapter) Chat(ctx context.Context, _ []Message) (string, error) {
+	*a.calls++
+	time.Sleep(a.queueWait)
+	time.Sleep(a.httpElapsed)
+	recordLLMPhysicalAttemptDuration(ctx, a.httpElapsed)
+	return "", a.err
+}
+
+func TestFastPlainHTTPResetUsesPhysicalDurationAcrossQueueWaitAndFastFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rawErr := fmt.Errorf("LLM request failed: %w", &url.Error{
+			Op:  "Post",
+			URL: "http://222.66.108.173/apigateway/SEDTAIGC/sec-llm-api/v1/chat/completions",
+			Err: syscall.ECONNRESET,
+		})
+		calls := 0
+		adapter := &queuedResetAdapter{
+			queueWait:   4 * time.Second,
+			httpElapsed: 25 * time.Millisecond,
+			err:         rawErr,
+			calls:       &calls,
+		}
+		start := time.Now()
+		_, err := ChatWithTransientRetry(context.Background(), adapter, nil)
+		elapsed := time.Since(start)
+		if calls != 2 {
+			t.Fatalf("expected exactly 1 fast retry before fast-fail (2 calls total), got calls=%d err=%v", calls, err)
+		}
+		if err == nil || !errors.Is(err, syscall.ECONNRESET) || !strings.Contains(err.Error(), "gateway_content_reset") {
+			t.Fatalf("expected wrapped ECONNRESET with gateway_content_reset, got: %v", err)
+		}
+		if elapsed >= 15*time.Second {
+			t.Fatalf("plain HTTP fast reset slept outage backoff instead of fast-failing: elapsed=%s", elapsed)
+		}
+	})
+}
+
+func TestOpenAIAdapterRecordsPhysicalAttemptDuration(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	serverURL := server.URL
+	server.Close()
+
+	adapter := &OpenAIAdapter{
+		provider: SECLLMProvider,
+		baseURL:  serverURL,
+		apiKey:   secFixtureKey,
+		model:    SECLLMDefaultModel,
+		params:   llmParams{MaxTokens: 1024, TopP: 1},
+		timeout:  time.Second,
+	}
+	ctx, timing := withLLMPhysicalAttemptTiming(context.Background())
+	if _, err := adapter.Chat(ctx, []Message{{Role: "user", Content: "ping"}}); err == nil {
+		t.Fatal("expected dial error against closed server")
+	}
+	if timing.Get() <= 0 {
+		t.Fatalf("OpenAIAdapter.Chat did not record physical HTTP attempt duration: %s", timing.Get())
 	}
 }

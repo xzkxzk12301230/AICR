@@ -65,9 +65,9 @@ func TestQueueWatchdogRetainsPositionWhileProviderProgresses(t *testing.T) {
 	}
 }
 
-// A structured-JSON stage answers reasoning-only exhaustion without thinking
-// at the same budget; other stages keep growing the budget with thinking on.
-// Either way the selected source is resent unchanged.
+// A structured-JSON stage keeps thinking enabled and escalates below standard
+// (32768) before retrying without thinking at 32768; other stages keep growing
+// the budget with thinking on. Either way the selected source is resent unchanged.
 func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
 	for _, tc := range []struct {
 		stream     bool
@@ -90,21 +90,22 @@ func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
 				}
 				// The transport adds the untrusted-source policy as a system message;
 				// the selected source itself must reach the provider unchanged.
-				wantTokens, wantThinking := 8192*calls, body.Thinking == nil
-				if tc.noThinking && calls == 2 {
-					wantTokens, wantThinking = 8192, body.Thinking != nil
+				wantTokens, wantThinking := 8192<<(calls-1), body.Thinking == nil
+				if tc.noThinking && calls == 4 {
+					wantTokens, wantThinking = 32768, body.Thinking != nil
 				}
 				if body.MaxTokens != wantTokens || len(body.Messages) != 2 || body.Messages[0].Role != "system" || !strings.Contains(body.Messages[0].Content, untrustedSourcePolicyMarker) || body.Messages[1] != messages[0] || !wantThinking {
-					t.Errorf("unexpected retry payload: %#v", body)
+					t.Errorf("unexpected retry payload (call=%d): %#v", calls, body)
 				}
+				stillTruncated := (!tc.noThinking && calls == 1) || (tc.noThinking && calls <= 3)
 				if stream {
 					w.Header().Set("Content-Type", "text/event-stream")
-					if calls == 1 {
+					if stillTruncated {
 						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"private reasoning\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
 					} else {
 						fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"verification_status\\\":\\\"needs_review\\\",\\\"verification_reason\\\":\\\"source gap\\\"}\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 					}
-				} else if calls == 1 {
+				} else if stillTruncated {
 					fmt.Fprint(w, `{"choices":[{"message":{"reasoning_content":"private reasoning"},"finish_reason":"length"}]}`)
 				} else {
 					fmt.Fprint(w, `{"choices":[{"message":{"content":"{\"verification_status\":\"needs_review\",\"verification_reason\":\"source gap\"}"},"finish_reason":"stop"}]}`)
@@ -115,7 +116,11 @@ func TestSECTruncationGrowsOutputWithoutChangingSourceOrThinking(t *testing.T) {
 			adapter := &budgetedAdapter{base: base, budget: NewPromptBudget(250000, 8192)}
 			ctx := WithLLMRequestMetadata(WithLLMTaskID(context.Background(), "fixture"), LLMRequestMetadata{Stage: tc.stage, UnitID: "candidate"})
 			response, err, truncated := chatWithTransientRetryObserved(ctx, adapter, messages)
-			if err != nil || truncated || calls != 2 || !strings.Contains(response, "needs_review") || strings.Contains(response, "private reasoning") {
+			wantCalls := 2
+			if tc.noThinking {
+				wantCalls = 4
+			}
+			if err != nil || truncated || calls != wantCalls || !strings.Contains(response, "needs_review") || strings.Contains(response, "private reasoning") {
 				t.Fatalf("recovery failed: %q %v %v calls=%d", response, err, truncated, calls)
 			}
 			if base.params.MaxTokens != 8192 {

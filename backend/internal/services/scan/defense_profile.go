@@ -403,9 +403,10 @@ func (x *viewTemplateIndex) assessView(function string, library *securityModelLi
 // never consumes a model call); every other assessment only reprioritizes.
 func applyDefenseProfileTriage(rootPath string, files []string, findings []models.Finding, library *securityModelLibrary) ([]models.Finding, map[string]int) {
 	counts := map[string]int{}
+	triageBrowserStaticVendorFindings(rootPath, findings, counts)
 	var templates *viewTemplateIndex
 	for i := range findings {
-		if securityModelCategoryForFinding(findings[i]) != "xss" {
+		if library == nil || securityModelCategoryForFinding(findings[i]) != "xss" {
 			continue
 		}
 		switch normalizeAgentVerificationStatus(findings[i].VerificationStatus) {

@@ -193,9 +193,19 @@ func (r *repositoryEvidenceResolver) lookupViolations(f ai.FindingInput, request
 		if q.Kind == "database_constraint" && deliveredSatisfiesTableDDL(delivered, short) {
 			continue
 		}
-		// The declaration pattern knows JavaScript-style declarations; for a
-		// member it finds the class line (RSA#RSA() matched "class RSA").
-		if line := declarationLine(source.code, short); line > 0 && !member {
+		// For dot-qualified JavaScript/TypeScript symbols (e.g. nodeAnalyse.set),
+		// verify the owner-qualified declaration line rather than falling back
+		// to declarationLine(source.code, short), which could hit an unrelated
+		// object's same-named member (such as storage.set at line 234).
+		if isJSQualifiedSymbolFile(path) && strings.Contains(name, ".") {
+			if qFirst, _ := jsQualifiedDeclarationSpan(source.code, name); qFirst > 0 {
+				if !continued[path] && !referencesCoverRange(delivered, path, qFirst, qFirst) {
+					violations = append(violations, LookupViolation{Kind: LookupDeclarationNotDeliver, Anchor: anchor, Request: q,
+						Detail: fmt.Sprintf("%s 声明于 %s:%d，返回的源码没有覆盖该行", name, path, qFirst)})
+				}
+				continue
+			}
+		} else if line := declarationLine(source.code, short); line > 0 && !member {
 			if !referencesCoverLine(delivered, path, line) && !referencesDeclare(delivered, short) {
 				violations = append(violations, LookupViolation{Kind: LookupDeclarationNotDeliver, Anchor: anchor, Request: q,
 					Detail: fmt.Sprintf("%s 声明于 %s:%d，返回的源码没有覆盖该行", short, path, line)})
@@ -449,4 +459,14 @@ func recordLookupAuditTotals(db *gorm.DB, task *models.ScanTask, audit *lookupAu
 	}
 	log.Printf("[Lookup audit] task=%s %s", task.ID, strings.Join(parts, " "))
 	recordAgentCheckpoint(db, task.ID, "verification", lookupAuditTotalAgent, "lookup_audit", 0, map[string]interface{}{"counts": totals})
+}
+
+func isJSQualifiedSymbolFile(filePath string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filePath))
+	for _, ext := range []string{".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"} {
+		if strings.HasSuffix(lower, ext) {
+			return true
+		}
+	}
+	return false
 }
