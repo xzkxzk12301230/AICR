@@ -52,12 +52,12 @@ func TestRepositoryFactsTenantScopeFullAndPartialCoverage(t *testing.T) {
 func TestRepositoryFactsArchitectureFullAndPartialCoverage(t *testing.T) {
 	t.Run("full coverage Java PHP JS guidance without safety claims", func(t *testing.T) {
 		root, files, index := semanticFixture(t, map[string]string{
-			"pom.xml":                              `<project><dependencies><dependency><artifactId>mybatis-spring-boot-starter</artifactId></dependency></dependencies></project>`,
-			"src/app/filter/AuthFilter.java":       "package app.filter;\npublic class AuthFilter implements Filter {}\n",
-			"app/Http/Controllers/LoanCtrl.php":    "<?php\nclass LoanCtrl { public function toggle() { DB::transaction(fn() => true); } }\n",
-			"app/Http/Middleware/VerifyCsrf.php":   "<?php\nclass VerifyCsrf {}\n",
-			"backend/server.js":                    "const app = express(); app.use(cors());\n",
-			"backend/controllers/invoiceCtrl.js":   "exports.update = async (req, res) => {};\n",
+			"pom.xml":                            `<project><dependencies><dependency><artifactId>mybatis-spring-boot-starter</artifactId></dependency></dependencies></project>`,
+			"src/app/filter/AuthFilter.java":     "package app.filter;\npublic class AuthFilter implements Filter {}\n",
+			"app/Http/Controllers/LoanCtrl.php":  "<?php\nclass LoanCtrl { public function toggle() { DB::transaction(fn() => true); } }\n",
+			"app/Http/Middleware/VerifyCsrf.php": "<?php\nclass VerifyCsrf {}\n",
+			"backend/server.js":                  "const app = express(); app.use(cors());\n",
+			"backend/controllers/invoiceCtrl.js": "exports.update = async (req, res) => {};\n",
 		})
 		joined := strings.Join(newRepositoryEvidenceResolver(root, files, index).repositoryArchitectureFacts(context.Background()), "\n")
 		for _, want := range []string{

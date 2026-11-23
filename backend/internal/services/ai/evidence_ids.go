@@ -52,11 +52,38 @@ func resolveEvidenceNode(node *FindingChainNode, refs []RepositorySourceReferenc
 	return rebindUnmatchedEvidenceNode(node, refs)
 }
 
+// isPlausibleSourceEvidenceID checks that id resembles a host-issued src_<hex>
+// fingerprint from an earlier source window so fabricated labels like
+// "invented" or trivial repeating placeholders can never be rebound.
+func isPlausibleSourceEvidenceID(id string) bool {
+	hexPart, ok := strings.CutPrefix(strings.TrimSpace(id), "src_")
+	if !ok || len(hexPart) < 32 || len(hexPart) > 68 {
+		return false
+	}
+	var seen uint16
+	for i := 0; i < len(hexPart); i++ {
+		c := hexPart[i]
+		switch {
+		case c >= '0' && c <= '9':
+			seen |= 1 << (c - '0')
+		case c >= 'a' && c <= 'f':
+			seen |= 1 << (10 + c - 'a')
+		default:
+			return false
+		}
+	}
+	distinct := 0
+	for ; seen != 0; seen &= seen - 1 {
+		distinct++
+	}
+	return distinct >= 6
+}
+
 // rebindUnmatchedEvidenceNode deterministically rebuilds an unmatched or stale
 // evidence_id only when non-conflicting coordinates/snippet uniquely resolve
 // to a non-truncated supplied reference. Conflicting or ambiguous inputs fail.
 func rebindUnmatchedEvidenceNode(node *FindingChainNode, refs []RepositorySourceReference) bool {
-	if node == nil || node.EvidenceID == "" {
+	if node == nil || !isPlausibleSourceEvidenceID(node.EvidenceID) || node.EvidenceOffset != 0 {
 		return false
 	}
 	if node.EvidenceLine > 0 && node.Line > 0 && node.EvidenceLine != node.Line {

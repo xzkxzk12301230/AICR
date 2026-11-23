@@ -180,7 +180,8 @@ func TestScan1122FinalDrainTurnAndEarlyNoFreshStop(t *testing.T) {
 				Feedback: []string{fmt.Sprintf("distinct_feedback_round_%d", lookups)},
 			}
 		}
-		adapter := &chainAuditFixture{respond: func(id string, _ BusinessChainPacket) string {
+		var adapter *chainAuditFixture
+		adapter = &chainAuditFixture{respond: func(id string, _ BusinessChainPacket) string {
 			return chainProgressReply(id, "unknown", EvidenceRequest{Kind: "source", FilePath: fmt.Sprintf("guess%d.java", adapter.calls), Line: 1})
 		}}
 		res := RunBusinessChainAudits(context.Background(), adapter, input)[0]
@@ -277,10 +278,16 @@ func TestScan1122ResolveEvidenceNodeRebuildsUnmatchedID(t *testing.T) {
 		Code:     "public function syncOrder($order) {\n    $order->touched = true;\n    $order->save();",
 	}
 	refs := []RepositorySourceReference{ref1, ref2}
+	staleID := sourceEvidenceID(RepositorySourceReference{
+		FilePath: ref1.FilePath,
+		Line:     18,
+		EndLine:  25,
+		Code:     "// earlier window\n" + ref1.Code,
+	})
 
 	t.Run("rebuilds unmatched ID from file_path suffix and evidence_line", func(t *testing.T) {
 		node := FindingChainNode{
-			EvidenceID:   "src_stale_wrong_id",
+			EvidenceID:   staleID,
 			FilePath:     "Controllers/OrderController.php",
 			EvidenceLine: 22,
 			Evidence:     "$order->total = $req->total;",
@@ -295,7 +302,7 @@ func TestScan1122ResolveEvidenceNodeRebuildsUnmatchedID(t *testing.T) {
 
 	t.Run("rebuilds unmatched ID from file_path and Line with empty Evidence", func(t *testing.T) {
 		node := FindingChainNode{
-			EvidenceID: "src_stale_wrong_id",
+			EvidenceID: staleID,
 			FilePath:   ref1.FilePath,
 			Line:       21,
 		}
@@ -309,7 +316,7 @@ func TestScan1122ResolveEvidenceNodeRebuildsUnmatchedID(t *testing.T) {
 
 	t.Run("rebuilds without file_path when unique snippet len >= 12 matches target line", func(t *testing.T) {
 		node := FindingChainNode{
-			EvidenceID:   "src_stale_wrong_id",
+			EvidenceID:   staleID,
 			EvidenceLine: 21,
 			Evidence:     "$order = Order::findOrFail($req->id);",
 		}
@@ -321,33 +328,114 @@ func TestScan1122ResolveEvidenceNodeRebuildsUnmatchedID(t *testing.T) {
 		}
 	})
 
-	t.Run("rejects ambiguous, short, conflicting, and truncated rebuild attempts", func(t *testing.T) {
-		ambig := FindingChainNode{EvidenceID: "src_wrong", EvidenceLine: 23, Evidence: "$order->save();"}
+	t.Run("rejects fabricated, non-hex, nonzero-offset, ambiguous, short, conflicting, and truncated rebuild attempts", func(t *testing.T) {
+		for _, badID := range []string{"invented", "src_stale_wrong_id", "src_" + strings.Repeat("deadbeef", 8), "src_" + strings.Repeat("0", 64)} {
+			badNode := FindingChainNode{
+				EvidenceID:   badID,
+				FilePath:     ref1.FilePath,
+				EvidenceLine: 22,
+				Evidence:     "$order->total = $req->total;",
+			}
+			if resolveEvidenceNode(&badNode, refs) {
+				t.Fatalf("accepted fabricated or synthetic ID %q even with matching coordinates", badID)
+			}
+		}
+
+		nonzeroOffset := FindingChainNode{EvidenceID: staleID, EvidenceOffset: 2, FilePath: ref1.FilePath, Line: 22}
+		if resolveEvidenceNode(&nonzeroOffset, refs) {
+			t.Fatal("rebuilt unmatched node with non-zero legacy EvidenceOffset")
+		}
+
+		ambig := FindingChainNode{EvidenceID: staleID, EvidenceLine: 23, Evidence: "$order->save();"}
 		if resolveEvidenceNode(&ambig, refs) {
 			t.Fatal("rebuilt ambiguous snippet present across two files on line 23")
 		}
 
 		shortRef := RepositorySourceReference{FilePath: "short.go", Line: 1, EndLine: 1, Code: "$x = 1;"}
-		shortNode := FindingChainNode{EvidenceID: "src_wrong", Line: 1, Evidence: "$x = 1;"}
+		shortNode := FindingChainNode{EvidenceID: staleID, Line: 1, Evidence: "$x = 1;"}
 		if resolveEvidenceNode(&shortNode, []RepositorySourceReference{shortRef}) {
 			t.Fatal("rebuilt <12-char snippet without file_path")
 		}
 
-		conflictLine := FindingChainNode{EvidenceID: "src_wrong", FilePath: ref1.FilePath, EvidenceLine: 21, Line: 22}
+		conflictLine := FindingChainNode{EvidenceID: staleID, FilePath: ref1.FilePath, EvidenceLine: 21, Line: 22}
 		if resolveEvidenceNode(&conflictLine, refs) {
 			t.Fatal("rebuilt node with conflicting EvidenceLine and Line")
 		}
 
-		conflictQuote := FindingChainNode{EvidenceID: "src_wrong", FilePath: ref1.FilePath, Line: 21, Evidence: "otherStatement();"}
+		conflictQuote := FindingChainNode{EvidenceID: staleID, FilePath: ref1.FilePath, Line: 21, Evidence: "otherStatement();"}
 		if resolveEvidenceNode(&conflictQuote, refs) {
 			t.Fatal("rebuilt node with conflicting source snippet")
 		}
 
 		trunc := ref1
 		trunc.Truncated = true
-		truncNode := FindingChainNode{EvidenceID: "src_wrong", FilePath: ref1.FilePath, Line: 21}
+		truncNode := FindingChainNode{EvidenceID: staleID, FilePath: ref1.FilePath, Line: 21}
 		if resolveEvidenceNode(&truncNode, []RepositorySourceReference{trunc}) {
 			t.Fatal("rebuilt node from truncated reference")
+		}
+	})
+}
+
+func TestScan1122PromptBudgetConditionalDirectivesAndCompactReview(t *testing.T) {
+	entryRef := RepositorySourceReference{FilePath: "entry.java", Line: 1, EndLine: 2, Code: "return service.read(key);\n}"}
+	policy := RepositorySourceReference{FilePath: "policy.java", Line: 1, EndLine: 2, Code: "requireOwner(actor, object);\n// " + strings.Repeat("x", 32000)}
+	packet := BusinessChainPacket{References: []RepositorySourceReference{entryRef, policy}}
+	review := &BusinessChainLookupReview{
+		Round:          4,
+		Requests:       []EvidenceRequest{{Kind: "source", FilePath: "policy.java"}},
+		Complete:       true,
+		RequestedAgain: businessChainSourceManifest([]RepositorySourceReference{policy}),
+		CurrentSource:  businessChainSourceManifest(packet.References),
+	}
+	job := BusinessChainJob{ID: "test-chain", Entry: FunctionSecuritySummary{ID: "entry", FilePath: "entry.java", Line: 1, EntryKind: "http_or_registered_entry"}}
+
+	t.Run("call-5 reconciliation prompt stays within 20000 budget without compacting and keeps already_provided_source", func(t *testing.T) {
+		msgs := businessChainMessagesWithLookupReview(job, packet, nil, nil, nil, 20000, review, true)
+		if tokens := EstimateMessageTokens(msgs); tokens > 20000 {
+			t.Fatalf("expected non-compact prompt <= 20000 tokens, got %d", tokens)
+		}
+		if !strings.Contains(msgs[0].Content, "Independently audit this business chain") {
+			t.Fatalf("prompt unexpectedly compacted within 20000 budget: system=%q", msgs[0].Content)
+		}
+		if !strings.Contains(msgs[1].Content, `"already_provided_source"`) {
+			t.Fatalf("missing already_provided_source in non-compact payload")
+		}
+	})
+
+	t.Run("compact mode still preserves RequestedAgain already_provided_source", func(t *testing.T) {
+		msgs := businessChainMessagesWithLookupReview(job, packet, nil, nil, nil, 19000, review, true)
+		if strings.Contains(msgs[0].Content, "Independently audit this business chain") {
+			t.Fatalf("expected forced compact mode at budget 19000")
+		}
+		var payload struct {
+			Review BusinessChainLookupReview `json:"source_lookup_review"`
+		}
+		if err := json.Unmarshal([]byte(msgs[1].Content), &payload); err != nil {
+			t.Fatalf("invalid compact JSON payload: %v", err)
+		}
+		if len(payload.Review.RequestedAgain) != 1 || payload.Review.RequestedAgain[0].FilePath != "policy.java" {
+			t.Fatalf("compact mode stripped RequestedAgain: %+v", payload.Review)
+		}
+	})
+
+	t.Run("conditional absent controller action and CLI entrypoint directives trigger only when applicable", func(t *testing.T) {
+		baseMsgs := businessChainMessagesWithLookupReview(job, BusinessChainPacket{References: []RepositorySourceReference{entryRef}}, nil, nil, nil, 200000, nil, false)
+		if strings.Contains(baseMsgs[0].Content, "CONTROLLER ACTION ABSENT") || strings.Contains(baseMsgs[0].Content, "CLI/INIT ENTRYPOINT") {
+			t.Fatalf("base HTTP entry should not carry conditional directives: %s", baseMsgs[0].Content)
+		}
+
+		absentMsgs := businessChainMessagesWithLookupReview(job, BusinessChainPacket{References: []RepositorySourceReference{entryRef}}, []string{`{"controller_action_absent_in_class":true}`}, nil, nil, 200000, nil, false)
+		if !strings.Contains(absentMsgs[0].Content, "CONTROLLER ACTION ABSENT") || !strings.Contains(absentMsgs[1].Content, "CONTROLLER ACTION ABSENT") {
+			t.Fatalf("controller_action_absent_in_class directive missing when feedback present")
+		}
+
+		for _, kind := range []string{"cli_command", "initialization"} {
+			cliJob := job
+			cliJob.Entry.EntryKind = kind
+			cliMsgs := businessChainMessagesWithLookupReview(cliJob, BusinessChainPacket{References: []RepositorySourceReference{entryRef}}, nil, nil, nil, 200000, nil, false)
+			if !strings.Contains(cliMsgs[0].Content, "CLI/INIT ENTRYPOINT") || !strings.Contains(cliMsgs[1].Content, "CLI/INIT ENTRYPOINT") {
+				t.Fatalf("CLI/INIT ENTRYPOINT directive missing for EntryKind=%q", kind)
+			}
 		}
 	})
 }

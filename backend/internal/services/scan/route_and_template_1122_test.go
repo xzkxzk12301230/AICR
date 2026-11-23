@@ -35,8 +35,8 @@ func TestRouteScriptPageCapFeedbackOutputsRouteDirectoryWithoutSearchDeclaration
 	plainNotes := strings.Repeat("// plain notes\n", 10)
 
 	root, files, index := semanticFixture(t, map[string]string{
-		"routes/web.php":      webPHP,
-		"routes/api.js":       apiJS,
+		"routes/web.php":       webPHP,
+		"routes/api.js":        apiJS,
 		"notes/readme.php.txt": plainNotes,
 	})
 	r := newRepositoryEvidenceResolver(root, files, index)
@@ -139,11 +139,11 @@ class BrokenBaseChildController extends BrokenController {
 `
 
 	root, files, index := semanticFixture(t, map[string]string{
-		"app/Http/Controllers/Controller.php":               baseCtrl,
-		"app/Http/Controllers/VaultController.php":          vaultCtrl,
-		"app/Http/Controllers/MagicController.php":          magicCtrl,
-		"app/Http/Controllers/OrphanController.php":         unindexedParentCtrl,
-		"app/Http/Controllers/BrokenController.php":         brokenCtrl,
+		"app/Http/Controllers/Controller.php":                 baseCtrl,
+		"app/Http/Controllers/VaultController.php":            vaultCtrl,
+		"app/Http/Controllers/MagicController.php":            magicCtrl,
+		"app/Http/Controllers/OrphanController.php":           unindexedParentCtrl,
+		"app/Http/Controllers/BrokenController.php":           brokenCtrl,
 		"app/Http/Controllers/VendorBackedBaseController.php": vendorBackedBase,
 		"app/Http/Controllers/VendorChildController.php":      vendorChildCtrl,
 		"app/Http/Controllers/BrokenBaseChildController.php":  brokenBaseChildCtrl,
@@ -457,7 +457,7 @@ func TestTemplateExampleEnvTriageAndRejectionIntegrityExemption(t *testing.T) {
 	trivySailMisconfig := models.Finding{
 		FilePath: "monica-main/.env.example.sail", LineNumber: 2, Scanner: "trivy",
 		Title: "Config", VerificationStatus: "not_required", Status: "open",
-		EvidenceJSON: `{"tool":"trivy","finding_type":"misconfiguration","rule_id":"ENV-001"}`,
+		EvidenceJSON:    `{"tool":"trivy","finding_type":"misconfiguration","rule_id":"ENV-001"}`,
 		FindingMetadata: "{}",
 	}
 	gitleaksExample := models.Finding{
@@ -475,13 +475,13 @@ func TestTemplateExampleEnvTriageAndRejectionIntegrityExemption(t *testing.T) {
 	trivyEmptyTypeExample := models.Finding{
 		FilePath: ".env.example", LineNumber: 3, Scanner: "trivy",
 		Title: "Dedicated scanner unknown type", VerificationStatus: "needs_review", Status: "open",
-		EvidenceJSON: `{"tool":"trivy","rule_id":"secret-or-unknown"}`,
+		EvidenceJSON:    `{"tool":"trivy","rule_id":"secret-or-unknown"}`,
 		FindingMetadata: "{}",
 	}
 	semgrepSecretExample := models.Finding{
 		FilePath: ".env.example", LineNumber: 3, Scanner: "semgrep",
 		Title: "Secret in example", VerificationStatus: "needs_review", Status: "open",
-		EvidenceJSON: `{"tool":"semgrep","finding_type":"secret","rule_id":"env-secret"}`,
+		EvidenceJSON:    `{"tool":"semgrep","finding_type":"secret","rule_id":"env-secret"}`,
 		FindingMetadata: "{}",
 	}
 	confirmedExample := models.Finding{

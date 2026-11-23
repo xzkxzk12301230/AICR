@@ -53,10 +53,10 @@ func TestNoNewEvidenceLabelDistinguishesNoActionableRequestCoverageNoiseAndLooku
 	const wantNoActionable = "本轮未提出新的可执行本地检索目标（仍待明确缺失源码或外部事实）"
 
 	for _, tc := range []struct {
-		name      string
-		last      ai.EvidenceRecoveryStep
-		want      string
-		forbid    string
+		name   string
+		last   ai.EvidenceRecoveryStep
+		want   string
+		forbid string
 	}{
 		{
 			name:   "new no_actionable_request terminal step",

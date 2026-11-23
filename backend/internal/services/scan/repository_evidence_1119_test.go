@@ -154,9 +154,9 @@ func TestRepositoryArchitectureFactsAndCrossFilePolicyGate(t *testing.T) {
 	const phpAuth = "<?php\nnamespace App\\Providers;\nclass AuthServiceProvider {\n  public function boot() {\n    Gate::define('vault-viewer', fn($u, $v) => true);\n  }\n}\n"
 	const phpCtrl = "<?php\nnamespace App\\Http\\Controllers;\nclass DocController {\n  public function store() { return 'ok'; }\n}\n"
 	root, files, index := semanticFixture(t, map[string]string{
-		"pom.xml":                              pom,
-		"src/app/filter/LogCostFilter.java":    javaFilter,
-		"app/Providers/AuthServiceProvider.php": phpAuth,
+		"pom.xml":                                pom,
+		"src/app/filter/LogCostFilter.java":      javaFilter,
+		"app/Providers/AuthServiceProvider.php":  phpAuth,
 		"app/Http/Controllers/DocController.php": phpCtrl,
 	})
 	r := newRepositoryEvidenceResolver(root, files, index)
@@ -222,13 +222,13 @@ class MetricController {
 	const vueParent = `<template><j-upload :biz-path="p" /></template>`
 
 	root, files, index := semanticFixture(t, map[string]string{
-		"src/com/demo/utils/FileUtils.java":    fileUtils,
-		"src/com/demo/utils/QueryUtils.java":   queryUtils,
-		"src/com/demo/service/DemoService.java": callerJava,
-		"app/Services/UpdatePostMetric.php":    phpService,
+		"src/com/demo/utils/FileUtils.java":         fileUtils,
+		"src/com/demo/utils/QueryUtils.java":        queryUtils,
+		"src/com/demo/service/DemoService.java":     callerJava,
+		"app/Services/UpdatePostMetric.php":         phpService,
 		"app/Http/Controllers/MetricController.php": phpCtrl,
-		"web/src/components/JUpload.vue":       vueComp,
-		"web/src/views/BillModal.vue":          vueParent,
+		"web/src/components/JUpload.vue":            vueComp,
+		"web/src/views/BillModal.vue":               vueParent,
 	})
 	r := newRepositoryEvidenceResolver(root, files, index)
 
