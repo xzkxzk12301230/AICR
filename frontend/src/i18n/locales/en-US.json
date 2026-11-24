@@ -586,7 +586,11 @@
     "submit": "Register & Sign In",
     "success": "Registration successful",
     "hasAccount": "Already have an account?",
-    "backToLogin": "Sign in"
+    "backToLogin": "Sign in",
+    "department": "Department",
+    "departmentPlaceholder": "Select your department",
+    "departmentRequired": "Please select your department",
+    "noDepartments": "No departments are available yet. Ask an administrator to create one before registering."
   },
   "dashboard": {
     "welcome": "Welcome back, {{name}}",

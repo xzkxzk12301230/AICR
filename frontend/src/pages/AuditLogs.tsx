@@ -15,7 +15,7 @@ export default function AuditLogs() {
       <PageHeader
         icon={<FileTextOutlined />}
         title={t('settings.audit', '审计日志')}
-        description={t('auditLogs.desc', '全局操作审计记录，只读')}
+        description={t('auditLogs.desc', '操作审计记录，只读；绑定部门的审计员只显示本部门成员的操作')}
       />
       <AuditLogTab />
     </div>

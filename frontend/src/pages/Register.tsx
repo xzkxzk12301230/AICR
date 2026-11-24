@@ -1,6 +1,7 @@
-import { Card, Form, Input, Button, message } from 'antd'
+import { useEffect, useState } from 'react'
+import { Card, Form, Input, Button, Select, message } from 'antd'
 import { Link, useNavigate } from 'react-router-dom'
-import { MailOutlined, UserOutlined, LockOutlined, IdcardOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { MailOutlined, UserOutlined, LockOutlined, IdcardOutlined, SafetyCertificateOutlined, ApartmentOutlined } from '@ant-design/icons'
 import { authAPI } from '@/lib/api'
 import { useTranslation } from 'react-i18next'
 import { usePublicSettings } from '@/hooks/usePublicSettings'
@@ -9,6 +10,26 @@ export default function Register() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const publicSettings = usePublicSettings()
+  const [departments, setDepartments] = useState<{ id: string; name: string }[]>([])
+  const [departmentsLoading, setDepartmentsLoading] = useState(true)
+
+  useEffect(() => {
+    let cancelled = false
+    authAPI
+      .registrationDepartments()
+      .then((result: any) => {
+        if (!cancelled) setDepartments(Array.isArray(result?.items) ? result.items : [])
+      })
+      .catch(() => {
+        if (!cancelled) setDepartments([])
+      })
+      .finally(() => {
+        if (!cancelled) setDepartmentsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const submit = async (values: any) => {
     const result: any = await authAPI.register(values)
@@ -44,6 +65,21 @@ export default function Register() {
               </Form.Item>
               <Form.Item name="full_name" label={t('register.fullName', '姓名')}>
                 <Input prefix={<IdcardOutlined className="text-slate-400" />} placeholder={t('register.fullNamePlaceholder', '请输入姓名')} />
+              </Form.Item>
+              <Form.Item
+                name="department_id"
+                label={t('register.department', '所属部门')}
+                rules={[{ required: true, message: t('register.departmentRequired', '请选择所属部门') }]}
+                extra={!departmentsLoading && departments.length === 0 ? t('register.noDepartments', '暂无可选部门，请联系管理员创建部门后再注册') : undefined}
+              >
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  loading={departmentsLoading}
+                  suffixIcon={<ApartmentOutlined className="text-slate-400" />}
+                  placeholder={t('register.departmentPlaceholder', '请选择所属部门')}
+                  options={departments.map((dept) => ({ value: dept.id, label: dept.name }))}
+                />
               </Form.Item>
               <Form.Item name="password" label={t('register.password', '密码')} rules={[{ required: true, min: 8 }]}>
                 <Input.Password prefix={<LockOutlined className="text-slate-400" />} placeholder={t('register.passwordPlaceholder', '请输入密码（至少 8 位）')} />

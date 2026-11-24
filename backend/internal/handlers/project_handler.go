@@ -81,9 +81,10 @@ func (h *Handler) ListProjects(c *gin.Context) {
 	search := c.Query("search")
 	includeDeleted := c.Query("include_deleted") == "true"
 
-	// 审计员：全局只读项目名列表（精简 DTO，不含仓库地址、凭据、描述、扫描配置）
+	// 审计员：只读项目名列表（精简 DTO，不含仓库地址、凭据、描述、扫描配置）；
+	// 绑定部门的审计员只看本部门项目，未绑定部门的审计员看全部
 	if roleListsProjectNamesOnly(role) {
-		h.listProjectNames(c, page, pageSize, search)
+		h.listProjectNames(c, page, pageSize, search, h.auditorDepartmentID(role, userID))
 		return
 	}
 
@@ -132,9 +133,10 @@ type projectNameItem struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
-// listProjectNames answers GET /projects with the global, non-deleted project
-// name list (projectNameItem). Search matches the project name only.
-func (h *Handler) listProjectNames(c *gin.Context, page, pageSize int, search string) {
+// listProjectNames answers GET /projects with the non-deleted project name
+// list (projectNameItem), limited to department deptID when it is set.
+// Search matches the project name only.
+func (h *Handler) listProjectNames(c *gin.Context, page, pageSize int, search, deptID string) {
 	if page < 1 {
 		page = 1
 	}
@@ -147,6 +149,9 @@ func (h *Handler) listProjectNames(c *gin.Context, page, pageSize int, search st
 	query := h.DB.Table("projects").
 		Joins("LEFT JOIN departments ON departments.id = projects.department_id AND departments.deleted_at IS NULL").
 		Where("projects.deleted_at IS NULL")
+	if deptID != "" {
+		query = query.Where("projects.department_id = ?", deptID)
+	}
 	if search != "" {
 		query = query.Where("projects.name ILIKE ?", "%"+search+"%")
 	}

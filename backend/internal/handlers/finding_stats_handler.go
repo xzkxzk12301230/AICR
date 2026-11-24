@@ -16,7 +16,7 @@ const normalizedFindingStatusSQL = "LOWER(COALESCE(NULLIF(TRIM(findings.status),
 // FindingStatsResponse is counts only: no finding ids, titles, paths,
 // snippets or project names, so it is safe for the auditor role.
 type FindingStatsResponse struct {
-	Scope string `json:"scope"` // global | scoped
+	Scope string `json:"scope"` // global | department | scoped
 	// Formal (reportable) findings, the same population as the dashboard.
 	Total      int64            `json:"total"`
 	BySeverity map[string]int64 `json:"by_severity"`
@@ -36,18 +36,17 @@ type FindingStatsResponse struct {
 }
 
 // GetFindingStats returns aggregate finding counts. super_admin,
-// security_officer and auditor get global counts; other roles get counts over
-// the projects they can see (access_scope.go).
+// security_officer and department-less auditors get global counts; a
+// department-bound auditor gets its department's projects; other roles get
+// counts over the projects they can see (access_scope.go statsScope).
 func (h *Handler) GetFindingStats(c *gin.Context) {
 	role := middleware.GetUserRole(c)
 	userID := middleware.GetUserID(c)
 	projectID := strings.TrimSpace(c.Query("project_id"))
 
+	scope, _, applyScope := h.statsScope(role, userID)
 	base := func() *gorm.DB {
-		query := h.DB.Model(&models.Finding{})
-		if !roleFindingStatsGlobal(role) {
-			query = h.scopeByProjectColumn(query, role, userID, "findings.project_id")
-		}
+		query := applyScope(h.DB.Model(&models.Finding{}), "findings.project_id")
 		if projectID != "" {
 			query = query.Where("findings.project_id = ?", projectID)
 		}
@@ -55,10 +54,7 @@ func (h *Handler) GetFindingStats(c *gin.Context) {
 	}
 
 	resp := FindingStatsResponse{BySeverity: map[string]int64{}, ByStatus: map[string]int64{}}
-	resp.Scope = "scoped"
-	if roleFindingStatsGlobal(role) {
-		resp.Scope = "global"
-	}
+	resp.Scope = scope
 	for _, key := range []string{"critical", "high", "medium", "low", "info"} {
 		resp.BySeverity[key] = 0
 	}

@@ -17,11 +17,15 @@ package handlers
 //                      any project;
 //                      may not create/modify projects, start scans, manage
 //                      people or change system configuration.
-//   - auditor          operation/audit logs (global, read only), finding
-//                      counts (global) and the global project name list
-//                      (id, name, department name, created time only, via
-//                      projectNameItem); no project detail, scan, finding or
-//                      report content and no writes.
+//   - auditor          operation/audit logs (read only), finding counts and
+//                      the project name list (id, name, department name,
+//                      created time only, via projectNameItem); no project
+//                      detail, scan, finding or report content and no
+//                      writes. An auditor bound to a department (every
+//                      auditor a dept_admin creates) sees only that
+//                      department: logs of its users, counts and names of
+//                      its projects. An auditor without a department (only
+//                      super_admin can create one) sees everything.
 // Unknown or empty roles fall back to the member scope for reads and are
 // never granted the global or audit capabilities.
 
@@ -103,7 +107,8 @@ func roleCanReadAuditLogs(role string) bool {
 }
 
 // roleFindingStatsGlobal reports whether finding statistics are global for
-// role; other roles get statistics over their visible projects.
+// role; other roles get statistics over their visible projects. A
+// department-bound auditor is narrowed further by statsScope.
 func roleFindingStatsGlobal(role string) bool {
 	return role == models.RoleSuperAdmin || role == models.RoleSecurityOfficer || role == models.RoleAuditor
 }
@@ -140,9 +145,10 @@ func roleCreatableBy(actorRole, targetRole string) bool {
 
 // roleChangeableBy reports whether actorRole may change an account whose
 // current role is currentRole to targetRole. super_admin may change any role.
-// dept_admin may only set member on a member account (a no-op kept for
-// form round-trips): it may not promote a member to auditor or any other
-// role, and it may not change an auditor (not even back to member).
+// dept_admin may only set member on a member account (UpdateMemberRole
+// answers 409 role_unchanged for that, since nothing changes): it may not
+// promote a member to auditor or any other role, and it may not change an
+// auditor (not even back to member).
 func roleChangeableBy(actorRole, currentRole, targetRole string) bool {
 	if !roleGrantableBy(actorRole, targetRole) {
 		return false
@@ -343,4 +349,46 @@ func restrictedAuditFields(role string, keys []string) []string {
 		}
 	}
 	return denied
+}
+
+// auditorDepartmentID returns the department an auditor is bound to, or ""
+// when role is not auditor or the auditor has no department (global).
+func (h *Handler) auditorDepartmentID(role, userID string) string {
+	if role != models.RoleAuditor {
+		return ""
+	}
+	return h.userDepartmentID(userID)
+}
+
+// scopeByDepartmentProjects restricts query so column (a project id column)
+// is a project of department deptID.
+func scopeByDepartmentProjects(query, db *gorm.DB, deptID, column string) *gorm.DB {
+	sub := db.Session(&gorm.Session{NewDB: true}).Table("projects AS dp").Select("dp.id").Where("dp.department_id = ?", deptID)
+	return query.Where(column+" IN (?)", sub)
+}
+
+// Statistics scopes reported in the "scope" field of statistics responses.
+const (
+	statsScopeGlobal     = "global"
+	statsScopeDepartment = "department"
+	statsScopeVisible    = "scoped"
+)
+
+// statsScope decides how counts are scoped for the request user: global for
+// super_admin, security_officer and department-less auditors; the auditor's
+// department projects for a department-bound auditor; the visible projects
+// (access_scope) for everyone else. apply restricts a query on a project id
+// column; deptID is set only for the department scope.
+func (h *Handler) statsScope(role, userID string) (scope, deptID string, apply func(query *gorm.DB, column string) *gorm.DB) {
+	if deptID = h.auditorDepartmentID(role, userID); deptID != "" {
+		return statsScopeDepartment, deptID, func(query *gorm.DB, column string) *gorm.DB {
+			return scopeByDepartmentProjects(query, h.DB, deptID, column)
+		}
+	}
+	if roleFindingStatsGlobal(role) {
+		return statsScopeGlobal, "", func(query *gorm.DB, _ string) *gorm.DB { return query }
+	}
+	return statsScopeVisible, "", func(query *gorm.DB, column string) *gorm.DB {
+		return h.scopeByProjectColumn(query, role, userID, column)
+	}
 }

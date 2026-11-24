@@ -851,16 +851,12 @@ func (h *Handler) GetDashboardStats(c *gin.Context) {
 		TotalUsers    int64 `json:"total_users"`
 	}
 
-	// Counts only. super_admin/security_officer/auditor see global counts;
-	// other roles count over their visible projects (access_scope.go).
+	// Counts only. super_admin/security_officer and department-less auditors
+	// see global counts; a department-bound auditor its department; other
+	// roles count over their visible projects (access_scope.go statsScope).
 	role := middleware.GetUserRole(c)
 	userID := middleware.GetUserID(c)
-	scoped := func(query *gorm.DB, column string) *gorm.DB {
-		if roleFindingStatsGlobal(role) {
-			return query
-		}
-		return h.scopeByProjectColumn(query, role, userID, column)
-	}
+	_, statsDeptID, scoped := h.statsScope(role, userID)
 	projects := func() *gorm.DB { return scoped(h.DB.Model(&models.Project{}), "projects.id") }
 	scans := func() *gorm.DB { return scoped(h.DB.Model(&models.ScanTask{}), "scan_tasks.project_id") }
 	findings := func() *gorm.DB {
@@ -875,7 +871,11 @@ func (h *Handler) GetDashboardStats(c *gin.Context) {
 	findings().Where("findings.severity = ?", "medium").Count(&stats.MediumCount)
 	findings().Where("findings.severity = ?", "low").Count(&stats.LowCount)
 	scans().Where("scan_tasks.status = ?", "running").Count(&stats.RunningScans)
-	h.DB.Model(&models.User{}).Count(&stats.TotalUsers)
+	users := h.DB.Model(&models.User{})
+	if statsDeptID != "" {
+		users = users.Where("department_id = ?", statsDeptID)
+	}
+	users.Count(&stats.TotalUsers)
 
 	// 最近7天扫描趋势
 	type DailyStat struct {
@@ -914,6 +914,13 @@ func (h *Handler) ListAuditLogs(c *gin.Context) {
 	keyword := strings.TrimSpace(c.Query("keyword"))
 
 	query := h.DB.Model(&models.AuditLog{}).Preload("User")
+	// A department-bound auditor reads only the log entries of its
+	// department's users (deleted users included); a department-less
+	// auditor and super_admin read the whole log.
+	if deptID := h.auditorDepartmentID(middleware.GetUserRole(c), middleware.GetUserID(c)); deptID != "" {
+		deptUsers := h.DB.Session(&gorm.Session{NewDB: true}).Table("users").Select("id").Where("department_id = ?", deptID)
+		query = query.Where("user_id IN (?)", deptUsers)
+	}
 
 	if action != "" {
 		query = query.Where("action = ?", action)

@@ -44,10 +44,12 @@ func securityRequest(r http.Handler, method, path, body string) *httptest.Respon
 
 func TestRegistrationPersistsInactiveMemberWithoutTokens(t *testing.T) {
 	db, mock := securityDB(t)
+	mock.ExpectQuery(`SELECT count\(\*\) FROM "departments"`).WithArgs("dept-1").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`SELECT .*users`).WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectExec(`INSERT INTO "users"`).WillReturnResult(sqlmock.NewResult(1, 1))
 	persisted := false
+	department := ""
 	db.Callback().Create().After("gorm:create").Register("capture-registration", func(tx *gorm.DB) {
 		u, ok := tx.Statement.Dest.(*models.User)
 		if !ok {
@@ -55,6 +57,9 @@ func TestRegistrationPersistsInactiveMemberWithoutTokens(t *testing.T) {
 		}
 		if u.IsActive || u.Role != models.RoleMember {
 			t.Error("registration escalated/activated user")
+		}
+		if u.DepartmentID != nil {
+			department = *u.DepartmentID
 		}
 		sql := tx.Statement.SQL.String()
 		start, end := strings.Index(sql, "("), strings.Index(sql, ")")
@@ -66,9 +71,63 @@ func TestRegistrationPersistsInactiveMemberWithoutTokens(t *testing.T) {
 	})
 	r := gin.New()
 	r.POST("/register", (&Handler{DB: db}).Register)
-	w := securityRequest(r, "POST", "/register", `{"email":"new@test.local","username":"newuser","full_name":"New User","password":"Password123!","role":"super_admin","is_active":true}`)
+	w := securityRequest(r, "POST", "/register", `{"email":"new@test.local","username":"newuser","full_name":"New User","password":"Password123!","role":"super_admin","is_active":true,"department_id":"dept-1"}`)
+	if department != "dept-1" {
+		t.Errorf("registration department = %q, want dept-1", department)
+	}
 	if w.Code != 201 || !persisted || !strings.Contains(w.Body.String(), "pending_approval") || strings.Contains(w.Body.String(), "access_token") || strings.Contains(w.Body.String(), "refresh_token") {
 		t.Fatalf("registration contract: %d %s persisted=%v", w.Code, w.Body.String(), persisted)
+	}
+}
+
+// Self-registration requires an existing department; nothing is persisted
+// without one.
+func TestRegistrationRequiresDepartment(t *testing.T) {
+	base := `"email":"new@test.local","username":"newuser","full_name":"New User","password":"Password123!"`
+	t.Run("missing", func(t *testing.T) {
+		db, _ := securityDB(t)
+		r := gin.New()
+		r.POST("/register", (&Handler{DB: db}).Register)
+		for _, body := range []string{"{" + base + "}", "{" + base + `,"department_id":"  "}`} {
+			if w := securityRequest(r, "POST", "/register", body); w.Code != http.StatusBadRequest {
+				t.Errorf("register without department %s: want 400, got %d %s", body, w.Code, w.Body.String())
+			}
+		}
+	})
+	t.Run("unknown", func(t *testing.T) {
+		db, mock := securityDB(t)
+		mock.ExpectQuery(`SELECT count\(\*\) FROM "departments"`).WithArgs("nope").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		r := gin.New()
+		r.POST("/register", (&Handler{DB: db}).Register)
+		w := securityRequest(r, "POST", "/register", "{"+base+`,"department_id":"nope"}`)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid_department") {
+			t.Errorf("register with unknown department: %d %s", w.Code, w.Body.String())
+		}
+	})
+}
+
+// The registration form's department list is public (id and name only) and
+// closed when local accounts are disabled.
+func TestRegistrationDepartmentsList(t *testing.T) {
+	old := config.Config
+	defer func() { config.Config = old }()
+
+	config.Config = &config.AppConfig{AuthLocalEnabled: true}
+	db, mock := securityDB(t)
+	mock.ExpectQuery(`SELECT id, name FROM "departments"`).WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow("d1", "研发部"))
+	r := gin.New()
+	r.GET("/departments", (&Handler{DB: db}).ListRegistrationDepartments)
+	w := securityRequest(r, "GET", "/departments", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"id":"d1"`) || !strings.Contains(w.Body.String(), "研发部") {
+		t.Fatalf("departments list: %d %s", w.Code, w.Body.String())
+	}
+
+	config.Config = &config.AppConfig{AuthLocalEnabled: false}
+	db2, _ := securityDB(t)
+	r2 := gin.New()
+	r2.GET("/departments", (&Handler{DB: db2}).ListRegistrationDepartments)
+	if w := securityRequest(r2, "GET", "/departments", ""); w.Code != http.StatusForbidden {
+		t.Errorf("departments list with local auth disabled: want 403, got %d", w.Code)
 	}
 }
 

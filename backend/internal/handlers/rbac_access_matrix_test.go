@@ -296,6 +296,9 @@ func newRBACFixture(t *testing.T) *rbacFixture {
 	addUser("security", models.RoleSecurityOfficer, &deptB)
 	addUser("auditor", models.RoleAuditor, &deptB)
 	addUser("auditorA", models.RoleAuditor, &deptA)
+	// auditorGlobal has no department: only super_admin creates such an
+	// auditor, and it reads the whole log, all counts and all project names.
+	addUser("auditorGlobal", models.RoleAuditor, nil)
 
 	project := func(name, owner string, dept *models.Department) models.Project {
 		p := models.Project{Name: name, Description: "内部描述-" + name, RepoType: "upload", RepoURL: "https://git.example.com/secret/" + name + ".git", RepoBranch: "main", OwnerID: f.users[owner].ID, Status: "active", Language: "go"}
@@ -424,10 +427,10 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 		})
 	}
 
-	// auditor: GET /projects is the global minimal name list (id, name,
-	// department name, created time) and leaks nothing else.
+	// department-less auditor: GET /projects is the global minimal name list
+	// (id, name, department name, created time) and leaks nothing else.
 	t.Run("list/auditor-project-names", func(t *testing.T) {
-		code, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?page_size=100", "")
+		code, payload := f.call("auditorGlobal", http.MethodGet, "/api/v1/projects?page_size=100", "")
 		if code != http.StatusOK {
 			t.Fatalf("auditor project names: want 200, got %d %v", code, payload)
 		}
@@ -454,16 +457,16 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 			}
 		}
 		// search matches names only, include_deleted is ignored.
-		if _, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?search=dept-a", ""); f.names(projectIDsOf(payload, "id")) != "deptA" {
+		if _, payload := f.call("auditorGlobal", http.MethodGet, "/api/v1/projects?search=dept-a", ""); f.names(projectIDsOf(payload, "id")) != "deptA" {
 			t.Errorf("auditor name search: %v", payload)
 		}
-		if _, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?search=内部描述", ""); len(projectIDsOf(payload, "id")) != 0 {
+		if _, payload := f.call("auditorGlobal", http.MethodGet, "/api/v1/projects?search=内部描述", ""); len(projectIDsOf(payload, "id")) != 0 {
 			t.Errorf("auditor search must not match descriptions: %v", payload)
 		}
 		gone := models.Project{Name: "gone", RepoType: "upload", RepoBranch: "main", OwnerID: f.users["super"].ID, Status: "active"}
 		f.mustCreate(&gone)
 		f.db.Delete(&gone)
-		if _, payload := f.call("auditor", http.MethodGet, "/api/v1/projects?include_deleted=true&page_size=100", ""); projectIDsOf(payload, "id")[gone.ID] {
+		if _, payload := f.call("auditorGlobal", http.MethodGet, "/api/v1/projects?include_deleted=true&page_size=100", ""); projectIDsOf(payload, "id")[gone.ID] {
 			t.Errorf("auditor must not see deleted projects")
 		}
 		// project-level members list is not part of the name list.
@@ -645,10 +648,11 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 	}
 
 	// Finding statistics: everyone gets counts; global for super_admin,
-	// security_officer and auditor, scoped otherwise. No finding content.
+	// security_officer and department-less auditors, the department for a
+	// department-bound auditor, scoped otherwise. No finding content.
 	var formalTotal int64
 	applyFormalFindingScope(f.db.Model(&models.Finding{}), "").Count(&formalTotal)
-	for user, wantScope := range map[string]string{"super": "global", "security": "global", "auditor": "global", "memberA": "scoped", "deptadminA": "scoped"} {
+	for user, wantScope := range map[string]string{"super": "global", "security": "global", "auditorGlobal": "global", "auditor": "department", "memberA": "scoped", "deptadminA": "scoped"} {
 		code, payload := f.call(user, http.MethodGet, "/api/v1/findings/stats", "")
 		if code != 200 {
 			t.Errorf("%s stats: %d %v", user, code, payload)
@@ -674,14 +678,14 @@ func TestRBACAccessMatrixPG(t *testing.T) {
 	}
 
 	// Audit log: super_admin and auditor only.
-	for user, want := range map[string]int{"super": 200, "auditor": 200, "deptadminA": 403, "memberA": 403, "security": 403} {
+	for user, want := range map[string]int{"super": 200, "auditor": 200, "auditorGlobal": 200, "deptadminA": 403, "memberA": 403, "security": 403} {
 		if code, _ := f.call(user, http.MethodGet, "/api/v1/audit-logs", ""); code != want {
 			t.Errorf("%s audit-logs: got %d want %d", user, code, want)
 		}
 	}
-	if code, payload := f.call("auditor", http.MethodGet, "/api/v1/audit-logs", ""); code == 200 {
+	if code, payload := f.call("auditorGlobal", http.MethodGet, "/api/v1/audit-logs", ""); code == 200 {
 		if total, _ := payload["total"].(float64); total == 0 {
-			t.Errorf("auditor must see the global operation log (expected entries from earlier writes)")
+			t.Errorf("department-less auditor must see the global operation log (expected entries from earlier writes)")
 		}
 	}
 }
@@ -778,6 +782,11 @@ func TestRBACDeptAdminManagesAuditorsPG(t *testing.T) {
 		if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+own+"/role", `{"role":"`+role+`"}`); code != 403 {
 			t.Errorf("dept_admin set own-department auditor to %s: %d", role, code)
 		}
+	}
+	// Setting the role an account already has is answered with 409 and a
+	// message telling the dept_admin nothing changes.
+	if code, payload := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+f.users["memberA"].ID+"/role", `{"role":"member"}`); code != http.StatusConflict || payload["error"] != "role_unchanged" || payload["message"] != "该用户已经是普通成员了，无需修改" {
+		t.Errorf("dept_admin member->member: want 409 role_unchanged, got %d %v", code, payload)
 	}
 	// Creating auditors is allowed; turning an existing member into one is not.
 	if code, _ := f.call("deptadminA", http.MethodPut, "/api/v1/members/"+f.users["memberA"].ID+"/role", `{"role":"auditor"}`); code != 403 {
@@ -951,5 +960,121 @@ func TestRBACAPITokenFollowsRolePG(t *testing.T) {
 		if code, payload := f.cicd(token, http.MethodPost, "/api/v1/cicd/scan", `{"project_id":"`+f.pDeptB.ID+`"}`); code != http.StatusForbidden {
 			t.Errorf("%s cicd trigger scan: want 403, got %d %v", user, code, payload)
 		}
+	}
+}
+
+// An auditor bound to a department (every auditor a dept_admin creates) sees
+// only that department: operation log entries of its users, finding counts,
+// dashboard counts and project names of its projects. A department-less
+// auditor keeps the global view.
+func TestRBACAuditorDepartmentScopePG(t *testing.T) {
+	f := newRBACFixture(t)
+	for _, actor := range []string{"memberA", "deptadminB", "super"} {
+		f.mustCreate(&models.AuditLog{UserID: f.users[actor].ID, Action: "probe_" + actor, Resource: "probe"})
+	}
+	logActions := func(user string) map[string]bool {
+		code, payload := f.call(user, http.MethodGet, "/api/v1/audit-logs?resource=probe&page_size=100", "")
+		if code != http.StatusOK {
+			t.Fatalf("%s audit-logs: %d %v", user, code, payload)
+		}
+		out := map[string]bool{}
+		items, _ := payload["items"].([]interface{})
+		for _, item := range items {
+			row, _ := item.(map[string]interface{})
+			if action, ok := row["action"].(string); ok {
+				out[action] = true
+			}
+		}
+		return out
+	}
+	want := map[string][]string{
+		"auditorA":      {"probe_memberA"},
+		"auditor":       {"probe_deptadminB"},
+		"auditorGlobal": {"probe_memberA", "probe_deptadminB", "probe_super"},
+		"super":         {"probe_memberA", "probe_deptadminB", "probe_super"},
+	}
+	for user, actions := range want {
+		got := logActions(user)
+		if len(got) != len(actions) {
+			t.Errorf("%s audit-log actions %v, want %v", user, got, actions)
+		}
+		for _, action := range actions {
+			if !got[action] {
+				t.Errorf("%s audit-log missing %s (got %v)", user, action, got)
+			}
+		}
+	}
+	// CSV export follows the same scope.
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/audit-logs?resource=probe&format=csv", nil)
+	req.Header.Set("Authorization", "Bearer "+f.tokens["auditorA"])
+	w := httptest.NewRecorder()
+	f.router.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "probe_memberA") || strings.Contains(w.Body.String(), "probe_deptadminB") || strings.Contains(w.Body.String(), "probe_super") {
+		t.Errorf("auditorA csv export not department scoped: %d %s", w.Code, w.Body.String())
+	}
+
+	// Project names: department projects only for a department-bound auditor.
+	names := map[string]string{"auditorA": "deptA,own", "auditor": "deptB,member", "auditorGlobal": "deptA,deptB,member,own"}
+	for user, wantNames := range names {
+		code, payload := f.call(user, http.MethodGet, "/api/v1/projects?page_size=100", "")
+		if code != http.StatusOK {
+			t.Errorf("%s project names: %d %v", user, code, payload)
+			continue
+		}
+		if got := f.names(projectIDsOf(payload, "id")); got != wantNames {
+			t.Errorf("%s project names %q, want %q", user, got, wantNames)
+		}
+	}
+
+	// Finding counts: the department's projects (two per department here).
+	for user, wantTotal := range map[string]float64{"auditorA": 2, "auditor": 2, "auditorGlobal": 4} {
+		code, payload := f.call(user, http.MethodGet, "/api/v1/findings/stats", "")
+		if code != http.StatusOK {
+			t.Errorf("%s stats: %d %v", user, code, payload)
+			continue
+		}
+		if payload["total"] != wantTotal {
+			t.Errorf("%s stats total %v, want %v", user, payload["total"], wantTotal)
+		}
+	}
+	// A project of another department cannot be counted through project_id.
+	if _, payload := f.call("auditorA", http.MethodGet, "/api/v1/findings/stats?project_id="+f.pDeptB.ID, ""); payload["total"] != float64(0) {
+		t.Errorf("auditorA counted another department's project: %v", payload["total"])
+	}
+
+	// Dashboard counts: department projects and department users.
+	var deptAUsers, allUsers int64
+	f.db.Model(&models.User{}).Where("department_id = ?", *f.users["auditorA"].DepartmentID).Count(&deptAUsers)
+	f.db.Model(&models.User{}).Count(&allUsers)
+	dashboard := func(user string) map[string]interface{} {
+		code, payload := f.call(user, http.MethodGet, "/api/v1/dashboard/stats", "")
+		if code != http.StatusOK {
+			t.Fatalf("%s dashboard: %d %v", user, code, payload)
+		}
+		stats, _ := payload["stats"].(map[string]interface{})
+		return stats
+	}
+	if stats := dashboard("auditorA"); stats["total_projects"] != float64(2) || stats["total_users"] != float64(deptAUsers) {
+		t.Errorf("auditorA dashboard = projects %v users %v, want 2 and %d", stats["total_projects"], stats["total_users"], deptAUsers)
+	}
+	if stats := dashboard("auditorGlobal"); stats["total_projects"] != float64(4) || stats["total_users"] != float64(allUsers) {
+		t.Errorf("auditorGlobal dashboard = projects %v users %v, want 4 and %d", stats["total_projects"], stats["total_users"], allUsers)
+	}
+
+	// The auditor a dept_admin creates is bound to the dept_admin's
+	// department and therefore department scoped.
+	body := `{"email":"au-new@example.com","username":"au-new","password":"Passw0rd!x","full_name":"N","role":"auditor"}`
+	if code, payload := f.call("deptadminA", http.MethodPost, "/api/v1/members", body); code != http.StatusCreated {
+		t.Fatalf("dept_admin create auditor: %d %v", code, payload)
+	}
+	var created models.User
+	f.db.First(&created, "username = ?", "au-new")
+	token, err := auth.GenerateToken(created.ID, created.Email, created.Role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.tokens["au-new"] = token
+	if got := logActions("au-new"); len(got) != 1 || !got["probe_memberA"] {
+		t.Errorf("dept_admin-created auditor audit-log actions %v, want only probe_memberA", got)
 	}
 }
