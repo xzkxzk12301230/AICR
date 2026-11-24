@@ -1,0 +1,39 @@
+11 月 23 日这批最需要处理的是确认阶段超时。 与 11 月 22 日相比，四个项目的源码指纹相同，1,080 个业务链入口也能逐一对齐。业务链未完成数从 86 降到 60，但自动补证未完成的候选从 37 增至 46。jshERP 确认阶段从 70 分钟增至 514 分钟，Monica 从 30 分钟增至 220 分钟。这轮应优先查确认请求为什么变慢，以及怎样保住超时前已经取得的证据。[jshERP 阶段耗时 (line 263)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/task_summary.json:263)、[Monica 阶段耗时 (line 254)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/monica-main-1123-00h47/task_summary.json:254)
+
+本次只读分析了任务摘要、检查点、候选补证轨迹和后端日志，未修改代码、配置或扫描结果，也未发起重扫。
+告警数量怎么读
+项目	业务链总数	未完成，11/22 → 11/23	本次仅缺外部材料	本次仍有本地或混合缺口	自动补证未完成，11/22 → 11/23
+Monica	540	39 → 25	14	11	7 → 20
+jshERP	419	46 → 34	13	21	29 → 26
+IDURAR	91	1 → 1	1	0	1 → 0
+JavaSecurity	30	0 → 0	0	0	0 → 0
+合计	1,080	86 → 60	28	32	37 → 46
+
+
+本次把 28 条仅缺外部材料的业务链移到了“范围提示”。因此，jshERP 首页显示的 23 是 21 条本地或混合缺口加 2 个失败专项请求；完整业务链检查点仍有 34 条未完成。IDURAR 显示 completed，也仍有 1 条业务链等待项目方说明状态变更和重复提交规则。逐入口比较，实际有 53 条从未完成变为完成，27 条从完成退回未完成，33 条连续两批未完成。验收时应抽查这 27 条新增未完成项。[jshERP 业务链统计 (line 799)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/task_summary.json:799)、[IDURAR 业务链统计 (line 645)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/idurar-erp-crm-master-1123-00h47/task_summary.json:645)
+1. 先查 26 次确认超时，把排队和发出后的等待分开
+本批有 8,723 次逻辑模型调用，29 次最终失败。其中 26 次在请求发出约 900 秒后超时，分布在 Monica 主确认 7 次、jshERP 主确认 13 次、jshERP 确认阶段的补证子请求 6 次。故障集中在 09:52 至 16:02。有 7 次排队时间为零，仍然等满 15 分钟；另有一次先排队约 42 分钟，发出后又等了 15 分钟。连成功请求也变慢了：jshERP 成功确认请求的上游耗时 P95 从 98 秒升至 443 秒，Monica 从 99 秒升至 395 秒。[首批超时记录 (line 77713)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/backend_logs_full.txt:77713)、[排队 42 分钟的请求 (line 79636)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/backend_logs_full.txt:79636)
+
+具体处理建议：
+1. 网关和模型服务负责人按上述时段关联请求 ID，分别取入队、实际发出、上游首包、最后一包和连接结束时间。这样才能区分调度拥塞、上游迟迟没有响应、流式传输中途停顿。
+2. 扫描器负责人用固定的一小组确认输入做对照。两批之间提示词、恢复策略、并发快照和验证首轮输出额度都变了。尤其值得核对的是，任务快照记并发 12，实际请求中出现过 effective_limit=20。先查清共享调度器实际采用的上限，再分别测试确认并发和输出额度。直接延长 900 秒会让已经很长的尾部等待更难诊断。[任务快照 (line 38)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/task_summary.json:38)、[实际有效并发 (line 5505)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/backend_logs_full.txt:5505)
+3. 恢复粒度放到失败步骤。 jshERP 有 4 个候选在补证模型超时前已经取得 9 个新源码引用。建议用原候选、原证据包只重新执行判读。验收时检查这 9 个引用能否沿用，以及重复恢复是否会重复登记结果。[已取得 4 个新引用的实例 (line 1018307)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/findings.json:1018307)
+2. 单独追查连续三批失败的 jshERP 输入
+其余 3 次最终失败都是快速连接重置。两个专项输入的指纹与 11 月 20、22 日完全相同，已经连续三批失败。本次分别发生在 02:08:11、02:20:14，同阶段其余 198/200 个输入完成。第三个是 ComputerInfo.java:50 的 Analyzer；同候选的 Confirmer 本次在 16:49:16 返回了完整响应。[专项输入一 (line 18318)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/backend_logs_full.txt:18318)、[专项输入二 (line 20407)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/backend_logs_full.txt:20407)、[该候选确认阶段记录 (line 88733)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/backend_logs_full.txt:88733)
+
+具体处理建议： 把两个输入指纹和三个失败时点交给网关负责人，核对负载均衡、上游连接关闭和安全规则命中日志。日志中的 gateway_content_reset 由“明文 HTTP 连续两次在 3 秒内重置”触发，现有材料不足以支持配置请求体白名单。验收范围可以限定为两个专项输入和该候选的 Analyzer，保留其余成功结果。[提示触发条件 (line 507)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/backend/internal/services/ai/token_budget.go:507)
+3. 纠正“本地其实有证据，却转给项目方”的情况
+Monica 有一个可以直接验收的反例。`NewAddressBookSubscription.php:41` 的检查要求外部提供 address_book_subscriptions 表的唯一约束；同一份导出里，模型映射和建表迁移使用的真实表名是 addressbook_subscriptions，`address` 后没有下划线。另一个通知渠道检查仅用通用列名 content 查约束，导出中实际已有 user_notification_channels.content 的建表源码。[请求中的表名 (line 1724801)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/monica-main-1123-00h47/agent_checkpoints.json:1724801)、[实际建表迁移 (line 2682911)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/monica-main-1123-00h47/agent_checkpoints.json:2682911)、[通知渠道建表源码 (line 326685)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/monica-main-1123-00h47/agent_checkpoints.json:326685)
+
+具体处理建议： 数据库约束查询优先采用模型显式表名，以“表＋列”查建表和后续迁移。报告分别写清“仓库迁移已证明什么”和“生产库是否另加约束”。这两个案例适合作为跨仓库通用的验收样例。jshERP 的 13 条外部业务链中，还有 9 条涉及 MyBatis-Plus 租户处理，可以按锁定版本、插件注册配置和具体数据库操作共享材料，减少重复索取。
+4. 按剩余缺口处理 46 个候选，避免全局加预算
+候选停止原因	数量	建议
+确认或补证执行失败	16	恢复失败步骤并沿用现有证据。这里按候选计数，与前面的 26 次超时调用有重叠。
+已明确缺业务规则	8	将权限矩阵、数据可见范围、服务端是否必须执行删除限制等问题交给项目方，记录答复适用的角色和版本。
+未提出新目标、重复已知未命中、目标已尝试完、只取到已有源码或调用有歧义	16	明确还缺哪个声明、调用方或参数绑定。Monica Index.vue:282 末轮提出 40 个请求，新增引用为零，适合用来验收重复检索是否及时停止。[补证轨迹 (line 1221962)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/monica-main-1123-00h47/findings.json:1221962)
+验证字段、引用或反证仍不完整	6	逐项修正验证依据。例如 jshERP RetailOutModal.vue:369 唯一剩余项是 invalid_evidence_id，可核对现有证据包的合法编号。`StringUtil.java:459` 缺真实 SQL 执行与参数绑定证据，应保留待复核。[无效引用 (line 1258048)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/findings.json:1258048)、[缺失的验证字段 (line 1278409)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/findings.json:1278409)
+
+
+业务链也支持这个判断。32 条本地或混合缺口中，24 条检索无新增，6 条归入补证计划，仅 2 条直接停在轮次或调用额度。这两条 Monica 任务的末轮都还拿到了源码，适合在预算内预留一次使用新证据的判读机会。本批检索一致性报警已从 1 降为 0，但上批对应的 translate.js:4539 没有出现在本批同位置候选里，原请求仍需单独回放才能证明该问题关闭。[Monica 调用额度检查点 (line 1764942)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/monica-main-1123-00h47/agent_checkpoints.json:1764942)、[jshERP 检索自检 (line 2107)](F:/Deepaudit/deepaudit-source-v3.0.4.10 - 副本 (3\)/renew-cc/scan-tasks-since-1123-0040/jshERP-master-1123-00h47/task_summary.json:2107)
+
+这轮的验收可以限定在现有日志内。 先解释 26 次长超时并验证失败步骤能独立恢复，再定位连续三批重置的输入，用两个表名案例验证外部证据分类，最后复核 27 条退回未完成的入口。其余确实依赖部署资料或业务答复的事项保留待复核。这样可以验证扫描器行为是否改善，无需继续换仓库追求告警清零。

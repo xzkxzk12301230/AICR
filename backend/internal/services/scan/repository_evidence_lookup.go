@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -112,27 +113,52 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			targets, gaps := r.discoverEvidenceTargets(ctx, q)
 			if q.Kind == "search_schema" && len(targets) == 0 {
 				// Table DDL outside the selected set (SQL dump, migrations):
-				// supply the exact statement, or report that the table's
+				// supply the exact statement (including ORM table aliases and
+				// prose-sanitized symbols), or report that the table's
 				// definition needs external/deployment evidence.
-				table := strings.TrimSpace(q.Symbol)
-				if migration, ok := strings.CutPrefix(table, "create_"); ok {
-					table = strings.TrimSuffix(migration, "_table") // create_orders_table
+				rawSym := strings.TrimSpace(q.Symbol)
+				if migration, ok := strings.CutPrefix(rawSym, "create_"); ok {
+					rawSym = strings.TrimSuffix(migration, "_table") // create_orders_table
 				}
-				if _, isTable := ddlTableSymbol(table); isTable {
+				var schemaTables []string
+				if t, isTable := ddlTableSymbol(rawSym); isTable {
+					schemaTables = []string{t}
+				} else {
+					schemaTables = sanitizeDatabaseConstraintTables(rawSym)
+				}
+				if len(schemaTables) > 0 {
 					var kept []string
 					for _, gap := range gaps {
-						if gap != "inventory_not_found" {
+						if gap != "inventory_not_found" && gap != "invalid_discovery_symbol" {
 							kept = append(kept, gap)
 						}
 					}
 					gaps = kept
-					refs := r.ddlFallbackEvidence(ctx, f, table)
-					for _, ref := range refs {
-						referenceContext = append(referenceContext, indexedLookupReference{ref, i})
-						targets = append(targets, ai.EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Symbol: ref.Symbol, Line: ref.Line, EndLine: ref.EndLine})
-					}
-					if len(refs) == 0 {
-						gaps = appendUniqueString(gaps, externalDDLMissing(table))
+					for _, table := range schemaTables {
+						refs := r.ddlFallbackEvidence(ctx, f, table)
+						if len(refs) == 0 {
+							for _, alias := range r.resolveORMTableAliases(ctx, table, normalizeRelativePath(q.FilePath)) {
+								if strings.EqualFold(alias.table, table) {
+									continue
+								}
+								aliasRefs := r.ddlFallbackEvidence(ctx, f, alias.table)
+								if len(aliasRefs) == 0 {
+									continue
+								}
+								for _, ref := range aliasRefs {
+									ref.Applicability = "resolved via ORM table alias (" + table + " -> " + alias.table + " in " + alias.filePath + "); " + ref.Applicability
+									refs = append(refs, ref)
+								}
+								break
+							}
+						}
+						for _, ref := range refs {
+							referenceContext = append(referenceContext, indexedLookupReference{ref, i})
+							targets = append(targets, ai.EvidenceRequest{Kind: "source", FilePath: ref.FilePath, Symbol: ref.Symbol, Line: ref.Line, EndLine: ref.EndLine})
+						}
+						if len(refs) == 0 {
+							gaps = appendUniqueString(gaps, externalDDLMissing(table))
+						}
 					}
 				}
 			}
@@ -272,6 +298,20 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 		result.Feedback = appendUniqueString(result.Feedback, r.pageCapFeedbackWithIndex(norm))
 		if outline := r.pageCapOutlineFeedback(norm); outline != "" {
 			result.Feedback = appendUniqueString(result.Feedback, outline)
+		}
+		// When the original request or anchor names a specific indexed method in
+		// this large Controller/Service, deliver that targeted method slice
+		// directly instead of stalling on whole-file paging.
+		origSymbol := ""
+		if active >= 0 {
+			origSymbol = traces[active].request.Symbol
+		}
+		if sliceRef, ok := r.pageCapTargetedMethodSlice(norm, origSymbol, f); ok {
+			if !referencesCoverRange(result.References, norm, sliceRef.Line, sliceRef.EndLine) &&
+				!referencesCoverRange(result.RequestedReferences, norm, sliceRef.Line, sliceRef.EndLine) {
+				addRaw(sliceRef)
+				result.Feedback = appendUniqueString(result.Feedback, fmt.Sprintf("大文件 %s 已回退为精确方法切片：%s（第 %d-%d 行），避免继续整文件逐页翻页。", norm, sliceRef.Symbol, sliceRef.Line, sliceRef.EndLine))
+			}
 		}
 	}
 	addEvidence := func(ref ai.RepositorySourceReference) {
@@ -700,14 +740,21 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			}
 			if _, ok := r.allowed[path]; !ok {
 				result.Complete = false
-				addMissing("outside_scan_selection:" + path)
 				uploadState := r.uploadedPathState(path)
+				vendorPath := isVendorDependencyPath(path)
 				switch uploadState {
 				case "absent":
-					result.Feedback = appendUniqueString(result.Feedback, "上传的源码中不存在该文件（已检查上传目录，并非被扫描范围排除）："+path+"。请改用已提供源码中的真实声明或下面列出的真实文件；若所需模块确实不在仓库中，请据此说明，不要继续请求或猜测该路径。文件缺失本身不证明安全或漏洞。")
+					if r.sourceTreeAbsent(path) || vendorPath {
+						addMissing("outside_scan_selection:" + path)
+					} else {
+						addMissing("inventory_not_found:" + path)
+					}
+					result.Feedback = appendUniqueString(result.Feedback, "上传的源码中不存在该文件（已检查上传目录，并非被扫描范围排除）："+path+"。该文件/类不在当前仓库中，请停止猜测或重复请求该不存在的路径，改用已提供源码中的真实声明或下面列出的真实文件。文件缺失本身不证明安全或漏洞。")
 				case "excluded":
+					addMissing("outside_scan_selection:" + path)
 					result.Feedback = appendUniqueString(result.Feedback, "该文件存在于上传源码中，但不在本次扫描范围内（被扫描筛选排除）："+path+"。其内容无法提供，依赖它的事实请保留为未知并说明。")
 				default:
+					addMissing("outside_scan_selection:" + path)
 					result.Feedback = appendUniqueString(result.Feedback, "所请求路径未在扫描清单中找到（可能不存在或被排除，不能据此判断安全）："+path+"。请使用真实声明或模块配置补证，不要继续猜测文件名。")
 				}
 				if uploadState == "excluded" || r.sourceTreeAbsent(path) {
@@ -1257,11 +1304,67 @@ func recoveryTraceFromMetadata(raw string) *ai.EvidenceRecoveryTrace {
 // must not be counted as an unresolved local lookup.
 func unresolvedLookupCode(kind, symbol, path string) string {
 	if kind == "database_constraint" {
-		if _, isTable := ddlTableSymbol(symbol); isTable {
-			return externalDDLMissing(strings.Trim(strings.TrimSpace(symbol), "`\""))
+		if table, isTable := ddlTableSymbol(symbol); isTable {
+			return externalDDLMissing(table)
+		}
+		if tables := sanitizeDatabaseConstraintTables(symbol); len(tables) > 0 {
+			return externalDDLMissing(tables[0])
 		}
 	}
 	return fmt.Sprintf("local_lookup_unresolved:%s:%s:%s", kind, symbol, path)
+}
+
+func isVendorDependencyPath(p string) bool {
+	norm := "/" + strings.ToLower(pathpkg.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")))
+	return strings.Contains(norm, "/vendor/") || strings.Contains(norm, "/node_modules/")
+}
+
+func (r *repositoryEvidenceResolver) pageCapTargetedMethodSlice(normFile, rawSymbol string, f ai.FindingInput) (ai.RepositorySourceReference, bool) {
+	if r == nil || r.index == nil || normFile == "" {
+		return ai.RepositorySourceReference{}, false
+	}
+	methods := r.index.methodsByFile[normFile]
+	if len(methods) == 0 {
+		return ai.RepositorySourceReference{}, false
+	}
+	var candidates []string
+	if s := strings.TrimSpace(rawSymbol); s != "" {
+		candidates = append(candidates, s)
+	}
+	if f.FunctionName != "" && callerPathMatches(normFile, f.FilePath) {
+		candidates = append(candidates, strings.TrimSpace(f.FunctionName))
+	}
+	for _, raw := range candidates {
+		sym := strings.TrimSuffix(raw, "()")
+		if open := strings.IndexByte(sym, '('); open >= 0 && strings.HasSuffix(sym, ")") {
+			sym = strings.TrimSpace(sym[:open])
+		}
+		short := sym
+		if sep := strings.LastIndexAny(sym, "#.:\\"); sep >= 0 {
+			short = strings.TrimSpace(sym[sep+1:])
+		}
+		var matched []*semanticMethod
+		for _, m := range methods {
+			if evidenceSymbolMatches(raw, m) || evidenceSymbolMatches(sym, m) || (short != "" && strings.EqualFold(m.name, short)) {
+				matched = append(matched, m)
+			}
+		}
+		if len(matched) == 1 {
+			m := matched[0]
+			if m.endLine-m.line+1 <= pageCapExactIntervalLines {
+				return ai.RepositorySourceReference{
+					Kind:          "requested_symbol",
+					Symbol:        m.id,
+					FilePath:      normFile,
+					Line:          m.line,
+					EndLine:       m.endLine,
+					Code:          semanticMethodSource(m),
+					Applicability: "targeted method slice fallback after lookup_page_cap; inspect class-level annotations, callers and guards independently",
+				}, true
+			}
+		}
+	}
+	return ai.RepositorySourceReference{}, false
 }
 
 type springMappingMethodMatch struct {

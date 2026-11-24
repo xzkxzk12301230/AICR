@@ -77,7 +77,7 @@ func TestMissingIndexPathDoesNotRedirectToUnrelatedBasename(t *testing.T) {
 	})
 	r := newRepositoryEvidenceResolver(root, files, idx)
 	out := r.resolve(context.Background(), ai.FindingInput{FilePath: "backend/src/controller.js"}, []ai.EvidenceRequest{{Kind: "source", FilePath: "backend/src/routes/index.js", Symbol: "routes"}})
-	if out.Complete || !strings.Contains(strings.Join(out.Missing, " "), "outside_scan_selection:backend/src/routes/index.js") {
+	if out.Complete || !strings.Contains(strings.Join(out.Missing, " "), "inventory_not_found:backend/src/routes/index.js") {
 		t.Fatalf("guessed route path redirected: %+v", out)
 	}
 	for _, ref := range out.References {

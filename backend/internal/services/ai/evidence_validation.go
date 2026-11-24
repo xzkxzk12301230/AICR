@@ -100,8 +100,15 @@ func recoveryRequestKind(kind string) bool {
 	return false
 }
 
+const standardFrameworkPrimitiveGuardrail = "STANDARD FRAMEWORK API GUARDRAIL: Never mark well-known deterministic standard framework/library API semantics (such as Laravel Eloquent find/findOrFail/update, Migrator, Vue $emit/v-html, or React Hooks lifecycle) as cross_repository: or runtime_configuration:."
+
+const backgroundScheduleRaceInstruction = "BACKGROUND SCHEDULE/QUEUE CONCURRENCY CONTRACT: For CWE-362/CWE-662 scheduled or queued background concurrency races with verified schedule/job entry source (e.g. Schedule::job, Cron, @Scheduled, or queued Job handlers without HTTP request input), external_controllability may be \"not_applicable\" alongside source-backed variable_connectivity=\"proven\", dangerous_call=\"proven\", and entry + object/state_check + effect/commit chain_nodes."
+
 func verificationPromptForFinding(prompt string, finding FindingInput) string {
 	prompt += "\n" + verificationDecisionOutputContract + "\n" + evidenceIDInstruction + structuredLookupInstruction + "\nHOST EVIDENCE CONTRACT: " + findingEvidenceContract(finding) + ". This determines which proof roles and facets apply, regardless of scanner provenance or prose labels.\n" + categoryConfirmationInstruction(finding)
+	if !strings.Contains(prompt, "Laravel Eloquent find/findOrFail/update") {
+		prompt += "\n" + standardFrameworkPrimitiveGuardrail
+	}
 	if !strings.Contains(prompt, frameworkDefenseContract) {
 		prompt += "\n" + frameworkDefenseInstruction([]FindingInput{finding})
 	}
@@ -110,6 +117,9 @@ func verificationPromptForFinding(prompt string, finding FindingInput) string {
 	}
 	if findingUsesCORSReview(finding) {
 		prompt += "\n" + corsVerificationInstruction
+	}
+	if findingIsConcurrencyRace(finding) {
+		prompt += "\n" + backgroundScheduleRaceInstruction
 	}
 	if findingUsesIntrinsicEvidence(finding) && !strings.Contains(prompt, intrinsicVerificationInstruction()) {
 		prompt += "\n" + intrinsicVerificationInstruction()
@@ -142,6 +152,9 @@ func verificationRepairErrors(f FindingInput, d findingVerificationDecision) []s
 	var errors []string
 	if !findingUsesIntrinsicEvidence(f) {
 		for _, field := range []struct{ name, value string }{{"external_controllability", d.ExternalControllability}, {"variable_connectivity", d.VariableConnectivity}} {
+			if field.name == "external_controllability" && field.value == "not_applicable" && findingAllowsBackgroundScheduleExternalNA(f, d) {
+				continue
+			}
 			if field.value != "proven" {
 				errors = append(errors, field.name+": confirmation requires proven with source evidence; use needs_review if unknown")
 			}
@@ -178,4 +191,112 @@ func verificationRepairErrors(f FindingInput, d findingVerificationDecision) []s
 		}
 	}
 	return errors
+}
+
+func findingIsConcurrencyRace(f FindingInput) bool {
+	for _, token := range strings.FieldsFunc(strings.ToUpper(strings.TrimSpace(f.CWE)), func(r rune) bool {
+		return r == ',' || r == ';' || r == '/' || r == ' ' || r == '\t'
+	}) {
+		if token == "CWE-362" || token == "CWE-662" {
+			return true
+		}
+	}
+	return false
+}
+
+// findingAllowsBackgroundScheduleExternalNA permits external_controllability="not_applicable"
+// strictly for CWE-362/CWE-662 concurrency races that supply a verified, executable
+// background schedule or queue job entry node in host-owned repository evidence.
+func findingAllowsBackgroundScheduleExternalNA(f FindingInput, d findingVerificationDecision) bool {
+	if !findingIsConcurrencyRace(f) || f.RepositoryEvidence == nil || len(f.RepositoryEvidence.References) == 0 {
+		return false
+	}
+	nodes := d.ChainNodes
+	if len(nodes) == 0 {
+		nodes = f.ChainNodes
+	}
+	for _, node := range nodes {
+		role := normalizeChainRole(node.Role)
+		if role != "entry" && role != "source" {
+			continue
+		}
+		if node.EvidenceID != "" && !resolveEvidenceNode(&node, f.RepositoryEvidence.References) {
+			continue
+		}
+		_, mask, ok := confirmationNodeSource(f, node)
+		if !ok {
+			continue
+		}
+		if scheduleEntrySourceMatches(node.FilePath, mask, f.RepositoryEvidence.References, node.Line) {
+			return true
+		}
+	}
+	return false
+}
+
+func scheduleEntrySourceMatches(filePath, nodeMask string, refs []RepositorySourceReference, nodeLine int) bool {
+	if scheduleCodeHasEntryPattern(strings.ToLower(nodeMask)) {
+		return true
+	}
+	normPath := "/" + strings.ToLower(strings.ReplaceAll(strings.TrimSpace(filePath), "\\", "/"))
+	isScheduleFile := strings.Contains(normPath, "/console/kernel.php") ||
+		strings.Contains(normPath, "/routes/console.php") ||
+		strings.Contains(normPath, "/console/commands/") ||
+		strings.Contains(normPath, "/jobs/") ||
+		strings.Contains(normPath, "/cron/")
+	for _, ref := range refs {
+		if ref.Truncated || ref.Line < 1 || !storageSameSourcePath(filePath, ref.FilePath) {
+			continue
+		}
+		endLine := max(ref.Line, ref.EndLine)
+		if nodeLine < ref.Line || nodeLine > endLine {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(ref.Kind), "background_job") {
+			return true
+		}
+		refMask := strings.ToLower(executableScheduleSourceMask(ref.FilePath, ref.Code))
+		if scheduleCodeHasEntryPattern(refMask) {
+			return true
+		}
+		if isScheduleFile && textContainsAnyAgent(refMask, "function handle", "function schedule", "public void run") {
+			return true
+		}
+	}
+	return false
+}
+
+func scheduleCodeHasEntryPattern(lowerMask string) bool {
+	return textContainsAnyAgent(lowerMask,
+		"schedule::job", "schedule::command", "schedule::call", "schedule::exec",
+		"->job(", "->cron(", "->every", "->daily(", "->hourly(", "->weekly(", "->monthly(",
+		"@scheduled", "scheduledexecutorservice", "scheduleatfixedrate", "schedulewithfixeddelay",
+		"@kafkalistener", "@rabbitlistener", "@jmslistener", "@sqslistener", "@rocketmqmessagelistener",
+		"@shared_task", "cron.schedule", "crontab", "implements shouldqueue", "use dispatchable",
+		"schedule(schedule",
+	)
+}
+
+func executableScheduleSourceMask(filePath, code string) string {
+	masked := string(storageExecutionMask(code))
+	lower := strings.ToLower(filePath)
+	allowHashComment := !strings.HasSuffix(lower, ".xml") &&
+		!strings.HasSuffix(lower, ".java") &&
+		!strings.HasSuffix(lower, ".js") &&
+		!strings.HasSuffix(lower, ".jsx") &&
+		!strings.HasSuffix(lower, ".ts") &&
+		!strings.HasSuffix(lower, ".tsx") &&
+		!strings.HasSuffix(lower, ".vue") &&
+		!strings.HasSuffix(lower, ".jsp")
+	if !allowHashComment {
+		return masked
+	}
+	lines := strings.Split(strings.ReplaceAll(masked, "\r\n", "\n"), "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#[") && !strings.HasPrefix(trimmed, "#{") {
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
 }

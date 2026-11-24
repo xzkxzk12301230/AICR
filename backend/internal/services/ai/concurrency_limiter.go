@@ -111,6 +111,7 @@ type sharedLLMLimiter struct {
 	lastGrantedTask string
 	successStreak   int
 	pressureUntil   time.Time
+	lastBackoffAt   time.Time
 	completionEpoch uint64
 
 	rateMu       sync.Mutex
@@ -179,6 +180,7 @@ type concurrencyLimitedAdapter struct {
 	limiter        *sharedLLMLimiter
 	requestTimeout time.Duration
 	queueTimeout   time.Duration
+	localSem       chan struct{}
 }
 
 func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdapter {
@@ -225,37 +227,54 @@ func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdap
 	}
 	value, _ := sharedLLMLimiters.LoadOrStore(identity, created)
 	limiter := value.(*sharedLLMLimiter)
-	if limiter != created {
+	if limiter != created && !runtime.PreserveSharedLimits {
 		now := time.Now()
-		// Update shared credential limits dynamically from the caller's latest
-		// runtime configuration so raised concurrency/rate settings take effect
-		// immediately while preserving any active 429 adaptive backoff.
-		limiter.rateMu.Lock()
-		limiter.rateInterval = rateInterval
-		if rateInterval <= 0 {
-			limiter.nextRequest = time.Time{}
+		limiter.mu.Lock()
+		busy := limiter.activeTotal > 0 || len(limiter.waiting) > 0
+		previousGlobal := limiter.globalLimit
+		underBackoff := limiter.effectiveLimit < previousGlobal || now.Before(limiter.pressureUntil)
+		if busy {
+			// While requests are actively running or queued on this shared
+			// credential limiter, never raise its global/effective ceiling
+			// (e.g. a generic LLM_CONCURRENCY=20 caller arriving during an
+			// Agent scan capped at 12). Tightening to a lower ceiling is
+			// still honored.
+			if globalLimit < limiter.globalLimit {
+				limiter.globalLimit = globalLimit
+				limiter.effectiveLimit = max(1, min(limiter.effectiveLimit, globalLimit))
+				limiter.perTaskLimit = max(1, min(limiter.perTaskLimit, perTaskLimit))
+				limiter.perTaskBurst = max(limiter.perTaskLimit, min(limiter.perTaskBurst, max(perTaskBurst, perTaskLimit)))
+			}
 		} else {
-			maxNext := now.Add(rateInterval)
-			if limiter.nextRequest.After(maxNext) {
-				limiter.nextRequest = maxNext
+			// Update shared credential limits dynamically from the caller's latest
+			// runtime configuration so raised concurrency/rate settings take effect
+			// immediately while preserving any active 429 adaptive backoff.
+			limiter.globalLimit = globalLimit
+			if underBackoff {
+				limiter.effectiveLimit = max(1, min(limiter.effectiveLimit, globalLimit))
+			} else {
+				limiter.effectiveLimit = globalLimit
+			}
+			limiter.perTaskLimit = perTaskLimit
+			limiter.perTaskBurst = max(perTaskBurst, perTaskLimit)
+			limiter.fairShareMin = fairShareMin
+		}
+		limiter.dispatchLocked()
+		limiter.mu.Unlock()
+
+		limiter.rateMu.Lock()
+		if !busy || (rateInterval > 0 && (limiter.rateInterval <= 0 || rateInterval > limiter.rateInterval)) {
+			limiter.rateInterval = rateInterval
+			if rateInterval <= 0 {
+				limiter.nextRequest = time.Time{}
+			} else {
+				maxNext := now.Add(rateInterval)
+				if limiter.nextRequest.After(maxNext) {
+					limiter.nextRequest = maxNext
+				}
 			}
 		}
 		limiter.rateMu.Unlock()
-
-		limiter.mu.Lock()
-		previousGlobal := limiter.globalLimit
-		underBackoff := limiter.effectiveLimit < previousGlobal || now.Before(limiter.pressureUntil)
-		limiter.globalLimit = globalLimit
-		if underBackoff {
-			limiter.effectiveLimit = max(1, min(limiter.effectiveLimit, globalLimit))
-		} else {
-			limiter.effectiveLimit = globalLimit
-		}
-		limiter.perTaskLimit = perTaskLimit
-		limiter.perTaskBurst = max(perTaskBurst, perTaskLimit)
-		limiter.fairShareMin = fairShareMin
-		limiter.dispatchLocked()
-		limiter.mu.Unlock()
 	}
 	requestTimeout := time.Duration(runtime.Timeout) * time.Second
 	if requestTimeout <= 0 {
@@ -265,16 +284,43 @@ func withRuntimeConcurrencyLimit(base LLMAdapter, runtime RuntimeConfig) LLMAdap
 	// may wait longer than one request while other scans use their fair share,
 	// but it must never sit in the scheduler forever.
 	queueTimeout := max(5*time.Minute, 2*requestTimeout)
-	if queueTimeout > 15*time.Minute {
-		queueTimeout = 15 * time.Minute
+	maxQueueTimeout := max(15*time.Minute, time.Duration(MaxLLMRequestTimeoutSeconds)*time.Second)
+	if queueTimeout > maxQueueTimeout {
+		queueTimeout = maxQueueTimeout
+	}
+	var localSem chan struct{}
+	if runtime.AdapterMaxConcurrent > 0 {
+		localSem = make(chan struct{}, runtime.AdapterMaxConcurrent)
 	}
 	return &concurrencyLimitedAdapter{
-		base: base, limiter: limiter, requestTimeout: requestTimeout, queueTimeout: queueTimeout,
+		base: base, limiter: limiter, requestTimeout: requestTimeout, queueTimeout: queueTimeout, localSem: localSem,
 	}
+}
+
+func (a *concurrencyLimitedAdapter) acquireLocal(ctx context.Context) error {
+	if a.localSem == nil {
+		return nil
+	}
+	select {
+	case a.localSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (a *concurrencyLimitedAdapter) releaseLocal() {
+	if a.localSem == nil {
+		return
+	}
+	<-a.localSem
 }
 
 func (a *concurrencyLimitedAdapter) acquire(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := a.acquireLocal(ctx); err != nil {
 		return err
 	}
 	request := &llmSlotRequest{taskID: llmTaskID(ctx), ready: make(chan struct{})}
@@ -316,11 +362,13 @@ func (a *concurrencyLimitedAdapter) acquire(ctx context.Context) error {
 			defer cancel()
 			if err := a.limiter.waitRate(rateCtx); err != nil {
 				a.limiter.release(request.taskID)
+				a.releaseLocal()
 				return err
 			}
 			return nil
 		case <-ctx.Done():
 			remove()
+			a.releaseLocal()
 			return ctx.Err()
 		case <-timeout:
 			a.limiter.mu.Lock()
@@ -333,6 +381,7 @@ func (a *concurrencyLimitedAdapter) acquire(ctx context.Context) error {
 				continue
 			}
 			remove()
+			a.releaseLocal()
 			return &llmQueueTimeoutError{wait: a.queueTimeout}
 		}
 	}
@@ -477,26 +526,40 @@ func completedWithoutProviderFault(err error) bool {
 	return errors.Is(err, errEmptyCompletionTruncated)
 }
 
-func limiterPressureError(err error) bool {
-	var queueErr *llmQueueTimeoutError
-	if errors.As(err, &queueErr) {
+type limiterPressureKind int
+
+const (
+	limiterPressureNone limiterPressureKind = iota
+	limiterPressureTimeout
+	limiterPressureSevere
+)
+
+const (
+	healthyLongStreamProgressMinChars  = 256
+	healthyLongStreamProgressMinTokens = 64
+)
+
+type llmRequestOutcome struct {
+	err            error
+	elapsed        time.Duration
+	startedAt      time.Time
+	requestTimeout time.Duration
+	streamedChars  int
+	streamedTokens int
+	parentCanceled bool
+}
+
+func isConnectOrHeaderTimeoutError(err error) bool {
+	if err == nil {
 		return false
-	}
-	if err == nil || errors.Is(err, context.Canceled) {
-		return false
-	}
-	var providerErr *completionProviderError
-	if errors.As(err, &providerErr) {
-		return providerErr.kind == "gateway" || providerErr.kind == "rate_limit" || providerErr.kind == "timeout"
-	}
-	if IsRetryableGatewayError(err) {
-		return true
 	}
 	message := strings.ToLower(err.Error())
 	for _, marker := range []string{
-		"429", "too many requests", "rate limit", "timeout", "deadline exceeded",
-		"502", "503", "504", "overloaded", "admission_rejected", "admission rejected",
-		"no endpoint satisfies capacity limits",
+		"awaiting headers",
+		"timeout awaiting response headers",
+		"tls handshake timeout",
+		"dial tcp",
+		"connect: connection timed out",
 	} {
 		if strings.Contains(message, marker) {
 			return true
@@ -505,11 +568,113 @@ func limiterPressureError(err error) bool {
 	return false
 }
 
+// isHealthyLongStreamRequestTimeout identifies a request that connected
+// cleanly and streamed substantial output/reasoning continuously without
+// hitting SSE idle stalls before expiring at its own single-request timeout.
+// That reflects a long generation budget rather than gateway saturation, so it
+// must not halve shared provider concurrency.
+func isHealthyLongStreamRequestTimeout(outcome llmRequestOutcome) bool {
+	if outcome.err == nil || outcome.parentCanceled {
+		return false
+	}
+	if errors.Is(outcome.err, errLLMStreamIdle) || isConnectOrHeaderTimeoutError(outcome.err) {
+		return false
+	}
+	if !isProviderRequestTimeout(outcome.err) {
+		return false
+	}
+	if outcome.streamedChars < healthyLongStreamProgressMinChars && outcome.streamedTokens < healthyLongStreamProgressMinTokens {
+		return false
+	}
+	if outcome.requestTimeout > 0 && outcome.elapsed > 0 && outcome.elapsed < outcome.requestTimeout/2 {
+		return false
+	}
+	return true
+}
+
+func classifyLimiterPressure(outcome llmRequestOutcome) limiterPressureKind {
+	err := outcome.err
+	var queueErr *llmQueueTimeoutError
+	if errors.As(err, &queueErr) {
+		return limiterPressureNone
+	}
+	if err == nil || errors.Is(err, context.Canceled) {
+		return limiterPressureNone
+	}
+	if errors.Is(err, errLLMStreamIdle) {
+		return limiterPressureTimeout
+	}
+	var providerErr *completionProviderError
+	if errors.As(err, &providerErr) {
+		switch providerErr.kind {
+		case "gateway", "rate_limit":
+			return limiterPressureSevere
+		case "timeout":
+			return limiterPressureTimeout
+		default:
+			return limiterPressureNone
+		}
+	}
+	if IsRetryableGatewayError(err) {
+		return limiterPressureSevere
+	}
+	message := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"429", "too many requests", "rate limit",
+		"502", "503", "504", "overloaded", "admission_rejected", "admission rejected",
+		"no endpoint satisfies capacity limits",
+	} {
+		if strings.Contains(message, marker) {
+			return limiterPressureSevere
+		}
+	}
+	if isProviderRequestTimeout(err) || strings.Contains(message, "timeout") || strings.Contains(message, "deadline exceeded") {
+		if isHealthyLongStreamRequestTimeout(outcome) {
+			return limiterPressureNone
+		}
+		return limiterPressureTimeout
+	}
+	return limiterPressureNone
+}
+
+func limiterPressureError(err error) bool {
+	return classifyLimiterPressure(llmRequestOutcome{err: err}) != limiterPressureNone
+}
+
+func (l *sharedLLMLimiter) timeoutBackoffFloorLocked() int {
+	if l.globalLimit <= 1 {
+		return 1
+	}
+	base := l.perTaskLimit
+	if base <= 0 || base > l.globalLimit {
+		base = l.globalLimit
+	}
+	return min(l.globalLimit, max(2, base/3))
+}
+
+func observedCompletionTokenCounts(observation *completionObservation) (int, int) {
+	if observation == nil {
+		return 0, 0
+	}
+	outputTokens, reasoningTokens := 0, 0
+	if observation.reportedOutputTokens != nil && *observation.reportedOutputTokens > 0 {
+		outputTokens = *observation.reportedOutputTokens
+	}
+	if observation.reportedReasoningTokens != nil && *observation.reportedReasoningTokens > 0 {
+		reasoningTokens = *observation.reportedReasoningTokens
+	}
+	return outputTokens, reasoningTokens
+}
+
 // releaseWithOutcome applies provider-level additive increase/multiplicative
 // decrease. The configured global limit remains the ceiling; transient
 // throttling/timeout pressure temporarily lowers live concurrency and six
 // healthy completions recover one slot at a time.
 func (l *sharedLLMLimiter) releaseWithOutcome(taskID string, requestErr error, elapsed time.Duration) {
+	l.releaseWithOutcomeDetail(taskID, llmRequestOutcome{err: requestErr, elapsed: elapsed})
+}
+
+func (l *sharedLLMLimiter) releaseWithOutcomeDetail(taskID string, outcome llmRequestOutcome) {
 	if l == nil {
 		return
 	}
@@ -523,23 +688,37 @@ func (l *sharedLLMLimiter) releaseWithOutcome(taskID string, requestErr error, e
 		l.activeByTask[taskID] = active - 1
 	}
 	now := time.Now()
-	// A slow SUCCESS is not provider saturation. Reasoning models routinely
-	// exceed two minutes; halving on success collapsed concurrency to one and
-	// caused hundreds of requests to expire without ever reaching the gateway.
-	pressure := limiterPressureError(requestErr)
+	// A slow SUCCESS or a healthy long streaming generation that hit its own
+	// single-request timeout is not provider saturation. Reasoning models
+	// routinely stream for many minutes; halving on those collapsed concurrency
+	// to one and caused unrelated requests to starve.
+	pressure := classifyLimiterPressure(outcome)
 	previousLimit := l.effectiveLimit
-	if elapsed > 0 {
+	if outcome.elapsed > 0 {
 		l.completionEpoch++
 	}
-	if pressure {
-		// perTaskLimit is a fairness ceiling, not a provider-capacity floor. Using
-		// it as the floor kept the live limit at five in the exact situation where
-		// the provider rejected all five concurrent requests. AIMD must be able to
-		// drain to one request and then recover gradually.
-		l.effectiveLimit = max(1, l.effectiveLimit/2)
+	debounced := false
+	if pressure != limiterPressureNone {
 		l.successStreak = 0
-		l.pressureUntil = now.Add(10 * time.Second)
-	} else if healthy := requestErr == nil || completedWithoutProviderFault(requestErr); healthy && elapsed > 0 && now.After(l.pressureUntil) && l.effectiveLimit < l.globalLimit {
+		if nextPressureUntil := now.Add(10 * time.Second); nextPressureUntil.After(l.pressureUntil) {
+			l.pressureUntil = nextPressureUntil
+		}
+		// Per-wave debounce: concurrent in-flight requests that started at or
+		// before the last backoff belong to the same already-penalized wave
+		// and must not trigger cascading back-to-back halving (20->10->5->2->1).
+		if !outcome.startedAt.IsZero() && !l.lastBackoffAt.IsZero() && !outcome.startedAt.After(l.lastBackoffAt) {
+			debounced = true
+		} else {
+			floor := 1
+			if pressure == limiterPressureTimeout {
+				floor = min(l.effectiveLimit, l.timeoutBackoffFloorLocked())
+			}
+			l.effectiveLimit = max(floor, l.effectiveLimit/2)
+			if l.effectiveLimit < previousLimit {
+				l.lastBackoffAt = now
+			}
+		}
+	} else if healthy := outcome.err == nil || completedWithoutProviderFault(outcome.err); healthy && outcome.elapsed > 0 && now.After(l.pressureUntil) && l.effectiveLimit < l.globalLimit {
 		l.successStreak++
 		if l.successStreak >= 6 {
 			l.effectiveLimit++
@@ -549,7 +728,8 @@ func (l *sharedLLMLimiter) releaseWithOutcome(taskID string, requestErr error, e
 		l.successStreak = 0
 	}
 	if previousLimit != l.effectiveLimit {
-		log.Printf("[LLM scheduler] task=%s effective_limit_before=%d effective_limit_after=%d provider_pressure=%t provider_latency_ms=%d error=%q", taskID, previousLimit, l.effectiveLimit, pressure, elapsed.Milliseconds(), compactLLMLogError(requestErr))
+		log.Printf("[LLM scheduler] task=%s effective_limit_before=%d effective_limit_after=%d provider_pressure=%t pressure_kind=%d debounced=%t streamed_chars=%d provider_latency_ms=%d error=%q",
+			taskID, previousLimit, l.effectiveLimit, pressure != limiterPressureNone, pressure, debounced, outcome.streamedChars, outcome.elapsed.Milliseconds(), compactLLMLogError(outcome.err))
 	}
 	l.dispatchLocked()
 	l.mu.Unlock()
@@ -557,6 +737,7 @@ func (l *sharedLLMLimiter) releaseWithOutcome(taskID string, requestErr error, e
 
 func (a *concurrencyLimitedAdapter) release(ctx context.Context) {
 	a.limiter.release(llmTaskID(ctx))
+	a.releaseLocal()
 }
 
 func (a *concurrencyLimitedAdapter) Name() string { return a.base.Name() }
@@ -579,6 +760,7 @@ func (a *concurrencyLimitedAdapter) Chat(ctx context.Context, messages []Message
 			taskID, stage, unitID, attempt, metadata.InputCount, metadata.BatchLimit, totalTokens, metadata.SourceTokens, max(0, totalTokens-metadata.SourceTokens), metadata.PromptPrefixTokens, firstNonEmpty(metadata.PromptPrefixHash, "-"), time.Since(queueStarted).Milliseconds(), snapshot.Active, snapshot.Queued, snapshot.Limit, compactLLMLogError(err))
 		return "", err
 	}
+	defer a.releaseLocal()
 	queueWait := time.Since(queueStarted)
 	requestCtx := ctx
 	requestCancel := func() {}
@@ -586,6 +768,12 @@ func (a *concurrencyLimitedAdapter) Chat(ctx context.Context, messages []Message
 		requestCtx, requestCancel = context.WithTimeout(ctx, a.requestTimeout)
 	}
 	defer requestCancel()
+	observation, _ := requestCtx.Value(completionObservationContextKey{}).(*completionObservation)
+	if observation == nil {
+		requestCtx, observation = observeCompletion(requestCtx)
+	}
+	reasoningBefore := observation.reasoningChars
+	outputTokensBefore, reasoningTokensBefore := observedCompletionTokenCounts(observation)
 	snapshot := a.limiter.taskSnapshot(taskID)
 	totalTokens := EstimateMessageTokens(messages)
 	log.Printf("[LLM request] event=started task=%s stage=%s unit=%s attempt=%d batch_inputs=%d batch_limit=%d estimated_input_tokens=%d source_tokens=%d prompt_overhead_tokens=%d prompt_prefix_tokens=%d prompt_prefix_hash=%s queue_wait_ms=%d active=%d queued=%d effective_limit=%d timeout_ms=%d",
@@ -596,7 +784,18 @@ func (a *concurrencyLimitedAdapter) Chat(ctx context.Context, messages []Message
 	if err == nil && strings.TrimSpace(response) == "" {
 		err = errors.New("LLM provider returned an empty response")
 	}
-	a.limiter.releaseWithOutcome(taskID, err, elapsed)
+	attemptReasoningChars := max(0, observation.reasoningChars-reasoningBefore)
+	outputTokensAfter, reasoningTokensAfter := observedCompletionTokenCounts(observation)
+	attemptStreamedTokens := max(0, max(outputTokensAfter-outputTokensBefore, reasoningTokensAfter-reasoningTokensBefore))
+	a.limiter.releaseWithOutcomeDetail(taskID, llmRequestOutcome{
+		err:            err,
+		elapsed:        elapsed,
+		startedAt:      started,
+		requestTimeout: a.requestTimeout,
+		streamedChars:  len(response) + attemptReasoningChars,
+		streamedTokens: attemptStreamedTokens,
+		parentCanceled: ctx.Err() != nil,
+	})
 	snapshot = a.limiter.taskSnapshot(taskID)
 	status := "completed"
 	if err != nil {
@@ -614,16 +813,41 @@ func (a *concurrencyLimitedAdapter) ChatStream(ctx context.Context, messages []M
 		log.Printf("[LLM request] event=queue_failed task=%s stage=stream queue_wait_ms=%d error=%q", taskID, time.Since(queueStarted).Milliseconds(), compactLLMLogError(err))
 		return err
 	}
+	defer a.releaseLocal()
 	requestCtx := ctx
 	requestCancel := func() {}
 	if a.requestTimeout > 0 {
 		requestCtx, requestCancel = context.WithTimeout(ctx, a.requestTimeout)
 	}
 	defer requestCancel()
+	observation, _ := requestCtx.Value(completionObservationContextKey{}).(*completionObservation)
+	if observation == nil {
+		requestCtx, observation = observeCompletion(requestCtx)
+	}
+	reasoningBefore := observation.reasoningChars
+	outputTokensBefore, reasoningTokensBefore := observedCompletionTokenCounts(observation)
+	streamedChars := 0
+	wrappedOnChunk := func(chunk string) {
+		streamedChars += len(chunk)
+		if onChunk != nil {
+			onChunk(chunk)
+		}
+	}
 	started := time.Now()
-	err := a.base.ChatStream(requestCtx, messages, onChunk)
+	err := a.base.ChatStream(requestCtx, messages, wrappedOnChunk)
 	elapsed := time.Since(started)
-	a.limiter.releaseWithOutcome(taskID, err, elapsed)
+	attemptReasoningChars := max(0, observation.reasoningChars-reasoningBefore)
+	outputTokensAfter, reasoningTokensAfter := observedCompletionTokenCounts(observation)
+	attemptStreamedTokens := max(0, max(outputTokensAfter-outputTokensBefore, reasoningTokensAfter-reasoningTokensBefore))
+	a.limiter.releaseWithOutcomeDetail(taskID, llmRequestOutcome{
+		err:            err,
+		elapsed:        elapsed,
+		startedAt:      started,
+		requestTimeout: a.requestTimeout,
+		streamedChars:  streamedChars + attemptReasoningChars,
+		streamedTokens: attemptStreamedTokens,
+		parentCanceled: ctx.Err() != nil,
+	})
 	log.Printf("[LLM request] event=stream_finished task=%s provider_latency_ms=%d queue_wait_ms=%d error=%q", taskID, elapsed.Milliseconds(), time.Since(queueStarted).Milliseconds()-elapsed.Milliseconds(), compactLLMLogError(err))
 	return err
 }

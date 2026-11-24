@@ -187,9 +187,8 @@ func requestCompletionTokens(ctx context.Context, configured int) int {
 // 2026-10-14, when a 64K resample produced ~51K tokens in 900 s (17.6 ms per
 // token) and timed out. The largest output budget is what the request timeout
 // can deliver at that loaded rate, in 16K steps, never below the former fixed
-// 32K and never above 64K: 900 s gives 48K, which still holds every answered
-// resample of that day (at most 40K). Learned starts stay at or below 32K so
-// ordinary requests never carry it.
+// 32K and never above 64K: 900 s gives 48K and 1200 s gives 64K. Learned starts
+// stay at or below 32K so ordinary requests never carry it.
 const (
 	completionStandardCeiling  = 32768
 	completionMaxCeiling       = 65536
@@ -405,15 +404,32 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 				response, err, truncated = prior, nil, true
 			}
 		}
-		if err != nil && output > completionStandardCeiling && ctx.Err() == nil && isProviderRequestTimeout(err) && adapter != nil && adapter.Name() == SECLLMProvider {
-			// The route could not deliver this budget within the request
-			// timeout: the reply was still being generated. Treat it as a
-			// runaway at the ceiling so the unit's fallbacks still apply, and
-			// keep this route at 32K while it is this slow.
-			markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
-			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=ceiling_timeout output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
-			response, err, truncated = "", nil, true
-			ceiling = output
+		if err != nil && ctx.Err() == nil && isProviderRequestTimeout(err) && adapter != nil && adapter.Name() == SECLLMProvider {
+			streamingThinkingTimeout := output >= completionStandardCeiling &&
+				observation.reasoningChars > 0 &&
+				strings.TrimSpace(response) == "" &&
+				!errors.Is(err, errLLMStreamIdle) &&
+				!isConnectOrHeaderTimeoutError(err) &&
+				!thinkingFirstTried &&
+				thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
+			if output > completionStandardCeiling || streamingThinkingTimeout {
+				// The route could not deliver this budget within the request
+				// timeout: the reply was still being generated. Treat it as a
+				// runaway/truncation so the unit's fallbacks (including
+				// thinkingFirst enable_thinking:false at 32K+) still apply, and
+				// keep this route at 32K when budgets above 32K time out.
+				if output > completionStandardCeiling {
+					markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
+					ceiling = output
+				}
+				if streamingThinkingTimeout {
+					reasoningSpent = true
+					log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=streaming_thinking_timeout output_tokens=%d reasoning_chars=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, observation.reasoningChars)
+				} else {
+					log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=ceiling_timeout output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
+				}
+				response, err, truncated = "", nil, true
+			}
 		}
 		if attempt == 0 && output > initialOutput && completionLimitRejected(err) {
 			// A changed route may now reject an earlier accepted output budget.

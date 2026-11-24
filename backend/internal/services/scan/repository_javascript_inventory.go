@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -229,6 +230,23 @@ func (r *repositoryEvidenceResolver) javascriptCallerEvidence(ctx context.Contex
 		paths = append(paths, p)
 	}
 	sort.Strings(paths)
+	vueConsumerTotal := 0
+	vueConsumerCapped := false
+	if isVueMixinPath(file) {
+		var nonVue, vuePaths []string
+		for _, p := range paths {
+			if isVueConsumerPath(p) {
+				vuePaths = append(vuePaths, p)
+			} else {
+				nonVue = append(nonVue, p)
+			}
+		}
+		if len(vuePaths) > vueMixinMaxVueConsumers {
+			vueConsumerTotal = len(vuePaths)
+			vueConsumerCapped = true
+			paths = append(nonVue, vuePaths[:vueMixinMaxVueConsumers]...)
+		}
+	}
 	var refs []ai.RepositorySourceReference
 	var prior []ai.RepositorySourceReference
 	delivered := javascriptDeliveredReferences(f)
@@ -240,7 +258,11 @@ func (r *repositoryEvidenceResolver) javascriptCallerEvidence(ctx context.Contex
 		if source.reason != "" {
 			continue
 		}
-		ref := ai.RepositorySourceReference{Kind: "javascript_caller_source", FilePath: p, Line: 1, EndLine: len(strings.Split(source.code, "\n")), Code: source.code, Applicability: "actual literal importer/caller context; inspect arguments, exports and invocation; import alone does not prove runtime reachability or safety"}
+		applicability := "actual literal importer/caller context; inspect arguments, exports and invocation; import alone does not prove runtime reachability or safety"
+		if vueConsumerCapped && isVueConsumerPath(p) {
+			applicability = fmt.Sprintf("representative Vue Mixin consumer sample (%d of %d .vue consumers); evaluate mixin boundary without requesting all isomorphic .vue files; ", vueMixinMaxVueConsumers, vueConsumerTotal) + applicability
+		}
+		ref := ai.RepositorySourceReference{Kind: "javascript_caller_source", FilePath: p, Line: 1, EndLine: len(strings.Split(source.code, "\n")), Code: source.code, Applicability: applicability}
 		if r.javascriptReferenceDelivered(ref, delivered) {
 			if len(prior) < 4 {
 				prior = append(prior, ref)

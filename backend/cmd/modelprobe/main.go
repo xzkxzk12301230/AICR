@@ -28,8 +28,8 @@ func run() int {
 	timeout := flag.Int("timeout", 300, "per request timeout seconds")
 	ceiling := flag.Int64("max-reserved-tokens", 2000000, "refuse estimated input plus maximum output reservations above this ceiling")
 	flag.Parse()
-	if *planPath == "" || *outDir == "" || *timeout < 1 || *timeout > 900 {
-		fmt.Fprintln(os.Stderr, "-plan, -out and timeout 1..900 required")
+	if *planPath == "" || *outDir == "" || *timeout < 1 || *timeout > ai.MaxLLMRequestTimeoutSeconds {
+		fmt.Fprintf(os.Stderr, "-plan, -out and timeout 1..%d required\n", ai.MaxLLMRequestTimeoutSeconds)
 		return 2
 	}
 	raw, err := os.ReadFile(*planPath)

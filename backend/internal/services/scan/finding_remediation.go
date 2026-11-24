@@ -337,10 +337,7 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 	if len(llmJobIndexes) == 0 {
 		return findings, nil
 	}
-	runtime := ai.EffectiveRuntimeConfig(db, task.UserID)
-	if runtime.AnalyzerModel != "" {
-		runtime.Model = runtime.AnalyzerModel
-	}
+	runtime := remediationRuntimeConfig(db, task.UserID)
 	var llm ai.LLMAdapter
 	var tracked *ai.FatalLLMTrackingAdapter
 	if ai.RuntimeConfigAvailable(runtime) {
@@ -350,11 +347,7 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 	progress, finish := startPreparationProgress(db, task, "remediation", "正在为高危已确认漏洞生成可复制修复代码", len(llmJobIndexes))
 	defer finish()
 	var processed atomic.Int64
-	workers := max(runtime.PerTaskBurst, runtime.PerTaskConcurrent)
-	if workers < 1 {
-		workers = runtime.Concurrent
-	}
-	workers = min(len(llmJobIndexes), max(1, min(workers, 8)))
+	workers := remediationWorkerLimit(runtime, len(llmJobIndexes))
 	jobs := make(chan int)
 	var wait sync.WaitGroup
 	for range workers {
@@ -394,11 +387,47 @@ func generateScanFindingRepairs(db *gorm.DB, task *models.ScanTask, findings []m
 	return findings, nil
 }
 
+// remediationRuntimeConfig derives post-scan remediation settings from the
+// Agent runtime configuration so remediation never reads the uncapped generic
+// LLM_CONCURRENCY limit or overwrites an active scan's shared provider limiter.
+func remediationRuntimeConfig(db *gorm.DB, userID string) ai.RuntimeConfig {
+	runtime := ai.AgentRuntimeConfig(ai.EffectiveRuntimeConfig(db, userID))
+	if runtime.AnalyzerModel != "" {
+		runtime.Model = runtime.AnalyzerModel
+	}
+	runtime.PreserveSharedLimits = true
+	runtime.AdapterMaxConcurrent = remediationConcurrencyCap(runtime)
+	return runtime
+}
+
+func remediationConcurrencyCap(runtime ai.RuntimeConfig) int {
+	agentCap := runtime.Concurrent
+	if agentCap <= 0 {
+		agentCap = 1
+	}
+	return min(4, agentCap)
+}
+
+func remediationWorkerLimit(runtime ai.RuntimeConfig, jobCount int) int {
+	if jobCount <= 0 {
+		return 0
+	}
+	capLimit := remediationConcurrencyCap(runtime)
+	workers := max(runtime.PerTaskBurst, runtime.PerTaskConcurrent)
+	if workers < 1 {
+		workers = runtime.Concurrent
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	return min(jobCount, max(1, min(workers, capLimit)))
+}
+
 // One finding's remediation may need an escalated retry, and a single reply
 // near 32K tokens can take longer than the former fixed 5 minutes once the
-// request timeout allows 900 s (2026-10-14: two remediations were cut 93 s
-// and 100 s into their last call). Give each finding one full request timeout
-// plus the former allowance.
+// request timeout allows up to 1200 s (2026-10-14: two remediations were cut
+// 93 s and 100 s into their last call). Give each finding one full request
+// timeout plus the former allowance.
 func remediationFindingTimeout(requestTimeoutSeconds int) time.Duration {
 	return 5*time.Minute + time.Duration(max(0, requestTimeoutSeconds))*time.Second
 }

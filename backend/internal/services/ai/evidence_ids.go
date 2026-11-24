@@ -31,8 +31,15 @@ func resolveEvidenceNode(node *FindingChainNode, refs []RepositorySourceReferenc
 			continue
 		}
 		lines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+		refEndLine := ref.Line + len(lines) - 1
+		if ref.EndLine > 0 {
+			refEndLine = min(refEndLine, ref.EndLine)
+		}
 		offset := node.EvidenceOffset
 		if node.EvidenceLine != 0 {
+			if node.EvidenceLine > 0 && offset == 0 && (node.EvidenceLine < ref.Line || node.EvidenceLine > refEndLine) {
+				return rebindSameFileSiblingPage(node, ref.FilePath, refs)
+			}
 			if node.EvidenceLine < ref.Line || offset != 0 && offset != node.EvidenceLine-ref.Line {
 				return false
 			}
@@ -50,6 +57,69 @@ func resolveEvidenceNode(node *FindingChainNode, refs []RepositorySourceReferenc
 		return true
 	}
 	return rebindUnmatchedEvidenceNode(node, refs)
+}
+
+// rebindSameFileSiblingPage handles the case where a node carries a valid
+// non-truncated evidence_id for targetFile alongside an explicit original
+// evidence_line (and zero legacy offset) belonging to a unique non-truncated
+// sibling page of the same file.
+func rebindSameFileSiblingPage(node *FindingChainNode, targetFile string, refs []RepositorySourceReference) bool {
+	if node == nil || node.EvidenceLine <= 0 || node.EvidenceOffset != 0 || targetFile == "" {
+		return false
+	}
+	if node.FilePath != "" && node.FilePath != targetFile {
+		return false
+	}
+	if node.Line != 0 && node.Line != node.EvidenceLine {
+		return false
+	}
+	type siblingMatch struct {
+		ref    RepositorySourceReference
+		offset int
+		quote  string
+	}
+	var matches []siblingMatch
+	seenIDs := map[string]bool{}
+	for _, sib := range refs {
+		if sib.Truncated || sib.Line < 1 || sib.FilePath != targetFile {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(sib.Code, "\r\n", "\n"), "\n")
+		sibEnd := sib.Line + len(lines) - 1
+		if sib.EndLine > 0 {
+			sibEnd = min(sibEnd, sib.EndLine)
+		}
+		if node.EvidenceLine < sib.Line || node.EvidenceLine > sibEnd {
+			continue
+		}
+		offset := node.EvidenceLine - sib.Line
+		if offset < 0 || offset >= len(lines) {
+			continue
+		}
+		quote := lines[offset]
+		if strings.TrimSpace(quote) == "" {
+			continue
+		}
+		if node.Evidence != "" && strings.TrimSpace(node.Evidence) != strings.TrimSpace(quote) {
+			continue
+		}
+		id := sourceEvidenceID(sib)
+		if seenIDs[id] {
+			continue
+		}
+		seenIDs[id] = true
+		matches = append(matches, siblingMatch{ref: sib, offset: offset, quote: quote})
+	}
+	if len(matches) != 1 {
+		return false
+	}
+	chosen := matches[0]
+	node.EvidenceID = sourceEvidenceID(chosen.ref)
+	node.FilePath = chosen.ref.FilePath
+	node.Line = node.EvidenceLine
+	node.Evidence = chosen.quote
+	node.EvidenceOffset = chosen.offset
+	return true
 }
 
 // isPlausibleSourceEvidenceID checks that id resembles a host-issued src_<hex>

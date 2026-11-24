@@ -445,6 +445,23 @@ func businessChainTargetSetKey(targets []string) string {
 	return string(hash.Sum(nil))
 }
 
+const vueMixinMaxVueConsumers = 3
+
+func isVueMixinPath(p string) bool {
+	norm := "/" + strings.ToLower(normalizeRelativePath(p))
+	switch path.Ext(norm) {
+	case ".js", ".ts", ".mjs", ".cjs":
+	default:
+		return false
+	}
+	base := path.Base(norm)
+	return strings.Contains(norm, "/mixins/") || strings.Contains(norm, "/mixin/") || strings.Contains(base, "mixin")
+}
+
+func isVueConsumerPath(p string) bool {
+	return strings.HasSuffix(strings.ToLower(normalizeRelativePath(p)), ".vue")
+}
+
 func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 	job := ai.BusinessChainJob{SourceFingerprint: x.fingerprint, Entry: x.summaries[entry]}
 	queue := []string{entry}
@@ -465,6 +482,8 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 			queue = append(queue, registration)
 		}
 	}
+	entryIsVueMixin := isVueMixinPath(job.Entry.FilePath)
+	vueConsumerFiles := map[string]bool{}
 	navLimit := businessChainNavigationLimit()
 	for len(queue) > 0 {
 		id := queue[0]
@@ -477,9 +496,22 @@ func (x *businessChainIndex) job(entry string) ai.BusinessChainJob {
 		if isRouteContext[id] {
 			continue
 		}
+		callerIsMixin := entryIsVueMixin || isVueMixinPath(x.summaries[id].FilePath)
 		for _, call := range x.summaries[id].Calls {
 			for _, target := range call.Targets {
-				if !scheduled[target] && len(scheduled) < navLimit+1 {
+				if scheduled[target] {
+					continue
+				}
+				if callerIsMixin {
+					targetFile := x.summaries[target].FilePath
+					if isVueConsumerPath(targetFile) && !vueConsumerFiles[targetFile] {
+						if len(vueConsumerFiles) >= vueMixinMaxVueConsumers {
+							continue
+						}
+						vueConsumerFiles[targetFile] = true
+					}
+				}
+				if len(scheduled) < navLimit+1 {
 					scheduled[target] = true
 					queue = append(queue, target)
 				}
@@ -573,6 +605,24 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 				packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
 			}
 		}
+		if isVueMixinPath(job.Entry.FilePath) {
+			normEntry := normalizeRelativePath(job.Entry.FilePath)
+			vueImporters := 0
+			for importer, edges := range x.resolver.jsEvidenceGraph(ctx) {
+				if !isVueConsumerPath(importer) {
+					continue
+				}
+				for _, edge := range edges {
+					if edge.target == normEntry {
+						vueImporters++
+						break
+					}
+				}
+			}
+			if vueImporters > vueMixinMaxVueConsumers {
+				packet.RepositoryFacts = append(packet.RepositoryFacts, fmt.Sprintf("主机采样事实：共享 Vue Mixin（%s）被 %d 个 .vue 组件导入，同构 .vue 消费组件已按代表性样本上限（最多 %d 个）收敛；未展开的同构消费组件不作为待补源码窗口，请基于 Mixin 与代表性消费组件完成边界评估，勿逐一检索所有 .vue 页面。", normEntry, vueImporters, vueMixinMaxVueConsumers))
+			}
+		}
 	}
 	if job.SourceFingerprint != x.fingerprint {
 		packet.Gaps = append(packet.Gaps, "summary_snapshot_mismatch")
@@ -588,6 +638,8 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 		seen[key] = true
 		references = append(references, ref)
 	}
+	entryIsVueMixin := isVueMixinPath(job.Entry.FilePath)
+	vuePackedFiles := map[string]bool{}
 	for _, id := range job.FunctionIDs {
 		if ctx.Err() != nil {
 			packet.Gaps = append(packet.Gaps, "source_interrupted")
@@ -597,6 +649,12 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 		if !ok {
 			packet.Gaps = append(packet.Gaps, "summary_missing:"+id)
 			continue
+		}
+		if entryIsVueMixin && isVueConsumerPath(s.FilePath) && !vuePackedFiles[s.FilePath] {
+			if len(vuePackedFiles) >= vueMixinMaxVueConsumers {
+				continue
+			}
+			vuePackedFiles[s.FilePath] = true
 		}
 		// Summaries are compact hints; full facts remain in the external store.
 		view := s

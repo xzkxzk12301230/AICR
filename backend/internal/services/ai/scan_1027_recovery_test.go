@@ -54,14 +54,25 @@ func TestScan1027CrossPageCitationRepairKeepsValidationStrict(t *testing.T) {
 	first := RepositorySourceReference{FilePath: "BaseService.php", Line: 1, EndLine: 60, Code: strings.Repeat("header\n", 59) + "header"}
 	page := RepositorySourceReference{FilePath: first.FilePath, Line: 121, EndLine: 180, Code: strings.Repeat("statement();\n", 59) + "statement();"}
 	refs := []RepositorySourceReference{first, page}
+	rebound := FindingChainNode{EvidenceID: sourceEvidenceID(first), EvidenceLine: 161}
+	if !resolveEvidenceNode(&rebound, refs) || rebound.EvidenceID != sourceEvidenceID(page) || rebound.FilePath != first.FilePath || rebound.Line != 161 || rebound.EvidenceOffset != 40 || rebound.Evidence != "statement();" {
+		t.Fatalf("same-file sibling page was not uniquely rebound: %+v", rebound)
+	}
+	// Conflicting or ambiguous cross-page citations must still fail and emit hints.
+	overlap := RepositorySourceReference{FilePath: first.FilePath, Line: 150, EndLine: 170, Code: strings.Repeat("statement();\n", 20) + "statement();"}
 	bad := FindingChainNode{EvidenceID: sourceEvidenceID(first), EvidenceLine: 161}
 	before := bad
-	if resolveEvidenceNode(&bad, refs) {
-		t.Fatal("wrong page accepted")
+	if resolveEvidenceNode(&bad, []RepositorySourceReference{first, page, overlap}) {
+		t.Fatal("ambiguous overlapping sibling pages accepted")
 	}
 	hint := evidenceNodeCoordinateHint(bad, refs)
 	if !strings.Contains(hint, sourceEvidenceID(page)) || !strings.Contains(hint, `"evidence_line":161`) || bad != before {
 		t.Fatal("missing exact alternate page or mutated evidence", hint)
+	}
+	otherFile := RepositorySourceReference{FilePath: "OtherService.php", Line: 1, EndLine: 60, Code: first.Code}
+	crossFile := FindingChainNode{EvidenceID: sourceEvidenceID(otherFile), EvidenceLine: 161}
+	if resolveEvidenceNode(&crossFile, []RepositorySourceReference{otherFile, page}) {
+		t.Fatal("cross-file page accepted")
 	}
 	bad.EvidenceLine = 181
 	hint = evidenceNodeCoordinateHint(bad, refs)

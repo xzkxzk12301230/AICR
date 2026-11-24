@@ -261,6 +261,8 @@ func normalizeVerificationFacet(value string, defense bool) string {
 		return "proven"
 	case "disproven", "rejected", "no", "false", "已否定", "不成立":
 		return "disproven"
+	case "not_applicable", "n/a", "na", "不适用":
+		return "not_applicable"
 	default:
 		return "unknown"
 	}

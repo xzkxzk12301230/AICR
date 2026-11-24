@@ -78,18 +78,30 @@ func classifyAuditFailure(gaps []string) *AuditFailure {
 		}
 	}
 	if len(gaps) > 0 {
-		// Legacy checkpoints may contain only raw external facts. A single
-		// such fact among local misses does not establish an external-only stop.
+		// Legacy checkpoints may contain only raw external facts, possibly
+		// alongside earlier-round navigation misses (reference_not_found /
+		// inventory_not_found). Require at least one genuine external fact and
+		// no blocking local misses before classifying as external_evidence.
+		hasExternal := false
 		allExternal := true
-		for _, gap := range gaps {
+		externalCode := ""
+		for i, gap := range gaps {
 			code := businessChainGapCode(gap)
-			if !strings.HasPrefix(code, "runtime_") && !strings.HasPrefix(code, "external_") && !isVendorOutsideSelectionGap(gap) {
-				allExternal = false
-				break
+			if strings.HasPrefix(code, "runtime_") || strings.HasPrefix(code, "external_") || isVendorOutsideSelectionGap(gap) {
+				hasExternal = true
+				if externalCode == "" {
+					externalCode = strings.Trim(codes[i], "_")
+				}
+				continue
 			}
+			if isHistoricalNavigationMissGap(gap) {
+				continue
+			}
+			allExternal = false
+			break
 		}
-		if allExternal {
-			return &AuditFailure{Code: strings.Trim(codes[0], "_"), Kind: "external_evidence", NextAction: "needs_review", Retryable: false}
+		if allExternal && hasExternal {
+			return &AuditFailure{Code: externalCode, Kind: "external_evidence", NextAction: "needs_review", Retryable: false}
 		}
 		return &AuditFailure{Code: strings.Trim(codes[0], "_"), Kind: "source_gap", NextAction: "inspect_missing_source", Retryable: false}
 	}

@@ -269,7 +269,15 @@ func (r *repositoryEvidenceResolver) symbolDeclaration(name, requested string) (
 // name outside its declaring file, and feedback stating what was searched.
 func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context, name, requested string) ([]ai.RepositorySourceReference, string, string) {
 	declaring, declared := r.symbolDeclaration(name, normalizeRelativePath(requested))
-	sites := r.symbolReferenceSites(ctx, name, declaring, symbolReferenceMaxSites+1)
+	mixinDeclaring := isVueMixinPath(declaring)
+	siteLimit := symbolReferenceMaxSites + 1
+	if mixinDeclaring {
+		// Scan beyond symbolReferenceMaxSites so a shared Vue Mixin with dozens
+		// of isomorphic .vue consumers still produces a bounded representative
+		// sample instead of failing with reference_search_ambiguous.
+		siteLimit = 256
+	}
+	sites := r.symbolReferenceSites(ctx, name, declaring, siteLimit)
 	// A service often calls another method in its own file. Excluding the
 	// entire declaration file hid those callers; only declaration tokens are
 	// excluded here. These are syntactic call sites, not proven dispatch edges.
@@ -278,6 +286,28 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 			if call.name == name && len(sites) <= symbolReferenceMaxSites {
 				sites = append(sites, symbolReferenceSite{path: declaring, line: call.line})
 			}
+		}
+	}
+	mixinVueNote := ""
+	if mixinDeclaring && len(sites) > 0 {
+		var kept []symbolReferenceSite
+		vueFiles := map[string]bool{}
+		vueTotal := map[string]bool{}
+		for _, site := range sites {
+			if isVueConsumerPath(site.path) {
+				vueTotal[site.path] = true
+				if !vueFiles[site.path] {
+					if len(vueFiles) >= vueMixinMaxVueConsumers {
+						continue
+					}
+					vueFiles[site.path] = true
+				}
+			}
+			kept = append(kept, site)
+		}
+		if len(vueTotal) > vueMixinMaxVueConsumers {
+			sites = kept
+			mixinVueNote = fmt.Sprintf("（共享 Vue Mixin 共有 %d+ 个 .vue 消费组件，已收敛为代表性样本 %d 个，无需逐一检索其余同构 .vue 文件）", len(vueTotal), vueMixinMaxVueConsumers)
 		}
 	}
 	searched := name
@@ -298,7 +328,7 @@ func (r *repositoryEvidenceResolver) symbolReferenceEvidence(ctx context.Context
 		return nil, fmt.Sprintf("已按标识符逐字检索全部扫描源码：除声明文件 %s 外，没有任何文件引用 %s。动态调用、字符串拼接或框架反射引用无法排除；这不等于安全结论。", declaring, name), "reference_not_found"
 	}
 	refs, locations := r.referenceWindows(name, sites)
-	feedback := fmt.Sprintf("已按标识符逐字检索 %s 的引用并补充同文件调用点（共 %d 处）：%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"))
+	feedback := fmt.Sprintf("已按标识符逐字检索 %s 的引用并补充同文件调用点（共 %d 处）：%s%s。引用不等于运行时可达或安全，请核对实际调用与实参。", searched, len(sites), strings.Join(locations, "、"), mixinVueNote)
 	return refs, feedback, ""
 }
 

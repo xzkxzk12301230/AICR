@@ -247,6 +247,13 @@ func ddlTableNameMatch(declared, requested string) (exact, ok bool) {
 			}
 		}
 	}
+	// Underscore-normalized match (e.g. addressbook_subscriptions vs
+	// address_book_subscriptions): exact matches above still take precedence.
+	dNoUnder := strings.ReplaceAll(d, "_", "")
+	tNoUnder := strings.ReplaceAll(t, "_", "")
+	if len(dNoUnder) >= 4 && dNoUnder == tNoUnder {
+		return false, true
+	}
 	return false, false
 }
 
@@ -451,6 +458,7 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidenceWithDepth(ctx context.Co
 	if i := strings.IndexByte(needle, '_'); i > 0 && i <= 11 {
 		stripped = needle[i+1:] // eb_store_order may be declared as store_order
 	}
+	noUnder := strings.ReplaceAll(needle, "_", "")
 	const maxExactPool = ddlFallbackMaxRefs * 8
 	const maxPrefixedPool = ddlFallbackMaxRefs * 4
 	var exact, prefixed []ddlFallbackCandidate
@@ -463,7 +471,8 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidenceWithDepth(ctx context.Co
 			continue
 		}
 		lower := strings.ToLower(code)
-		if !strings.Contains(lower, needle) && !strings.Contains(lower, stripped) {
+		if !strings.Contains(lower, needle) && !strings.Contains(lower, stripped) &&
+			(len(noUnder) < 4 || !strings.Contains(strings.ReplaceAll(lower, "_", ""), noUnder)) {
 			continue
 		}
 		masked, inLit := maskDDLCommentsAndLiterals(code)
@@ -581,13 +590,45 @@ func (r *repositoryEvidenceResolver) ddlFallbackEvidenceWithDepth(ctx context.Co
 // no repository SQL/migration file: it requires deployment/database evidence.
 func externalDDLMissing(table string) string { return externalDDLEvidenceCode + table }
 
+var ddlKnownSQLSchemaPrefixes = map[string]bool{
+	"public":             true,
+	"dbo":                true,
+	"main":               true,
+	"information_schema": true,
+	"pg_catalog":         true,
+	"mysql":              true,
+	"sys":                true,
+}
+
+var ddlKnownFileExtSuffixes = map[string]bool{
+	"php": true, "java": true, "sql": true, "js": true, "ts": true,
+	"jsx": true, "tsx": true, "vue": true, "xml": true, "json": true,
+	"yml": true, "yaml": true, "go": true, "py": true, "rb": true,
+	"cs": true, "kt": true,
+}
+
+func ddlIsSQLSchemaPrefix(s string) bool {
+	return ddlKnownSQLSchemaPrefixes[strings.ToLower(strings.TrimSpace(s))]
+}
+
 // ddlTableSymbol reports whether a database_constraint/search_schema symbol is
-// a table name (snake/lower case identifier, optionally schema-qualified).
+// a table name (snake/lower case identifier, optionally schema-qualified or
+// table.column qualified). For table.column, returns the table name (left side)
+// unless the left identifier is a known SQL schema prefix.
 func ddlTableSymbol(symbol string) (string, bool) {
-	symbol = strings.Trim(strings.TrimSpace(symbol), "`\"")
+	symbol = strings.Trim(strings.TrimSpace(symbol), "`\"'[]")
 	if !evidenceTableName.MatchString(symbol) || strings.ToLower(symbol) != symbol {
 		return "", false
 	}
 	parts := strings.Split(symbol, ".")
-	return parts[len(parts)-1], true
+	if len(parts) == 2 {
+		if ddlIsSQLSchemaPrefix(parts[0]) {
+			return parts[1], true
+		}
+		if ddlKnownFileExtSuffixes[parts[1]] {
+			return "", false
+		}
+		return parts[0], true
+	}
+	return parts[0], true
 }

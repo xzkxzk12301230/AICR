@@ -38,7 +38,7 @@ func TestTemplateRequestNeverReincludesExcludedOrAmbiguousTemplate(t *testing.T)
 		t.Fatal("ambiguous template arbitrarily picked")
 	}
 	out := r.resolve(context.Background(), f, []ai.EvidenceRequest{q})
-	if out.Complete || !strings.Contains(strings.Join(out.Missing, " "), "outside_scan_selection") {
+	if out.Complete || !strings.Contains(strings.Join(out.Missing, " "), "inventory_not_found:backend/src/pdf/invoice.pug") {
 		t.Fatal("ambiguous missing path treated as resolved", out)
 	}
 	filtered := filterSelectedFiles(root, files, `{"exclude_patterns":["**/pdf/**"]}`)

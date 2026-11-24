@@ -61,7 +61,7 @@ func TestMissingPathLookupStaysUnresolvedButGivesNavigation(t *testing.T) {
 	r := idurarLikeFixture(t)
 	anchor := ai.FindingInput{FilePath: "erp/backend/src/controllers/appControllers/invoiceController/update.js", LineNumber: 1}
 	result := r.resolve(context.Background(), anchor, []ai.EvidenceRequest{{Kind: "global_auth_config", FilePath: "erp/backend/src/middleware/auth.js", Symbol: "authenticate"}})
-	if result.Complete || !containsTestString(result.Missing, "outside_scan_selection:erp/backend/src/middleware/auth.js") {
+	if result.Complete || !containsTestString(result.Missing, "inventory_not_found:erp/backend/src/middleware/auth.js") {
 		t.Fatalf("an invented path was treated as resolved: %+v", result)
 	}
 	for _, ref := range result.References {

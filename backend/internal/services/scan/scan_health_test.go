@@ -55,8 +55,11 @@ func TestScanHealthReportsWhatPostmortemsFoundByHand(t *testing.T) {
 				{Round: 2, Requests: []ai.EvidenceRequest{{Kind: "source", FilePath: "backend/src/pdf/Quote.pug", Symbol: "image"}}}}}}),
 		healthFinding("backend/src/emailTemplate/emailVerfication.js", 20, "CWE-79", "open", "needs_review", nil,
 			map[string]interface{}{"rejection_integrity": map[string]interface{}{"markers": []string{"emailVerfication.js:14 [hidden_unicode]"}}}),
-		healthFinding("access-control/src/main/resources/application.yml", 10, "CWE-489", "open", "needs_review", nil, nil))
-	previous.Findings = append(previous.Findings, healthFinding("access-control/src/main/resources/application.yml", 10, "CWE-16", "confirmed", "confirmed", nil, nil))
+		healthFinding("access-control/src/main/resources/application.yml", 10, "CWE-489", "open", "needs_review", nil, nil),
+		healthFinding("backend/src/controllers/order.js", 42, "CWE-89", "open", "needs_review", nil, nil))
+	previous.Findings = append(previous.Findings,
+		healthFinding("access-control/src/main/resources/application.yml", 10, "CWE-16", "confirmed", "confirmed", nil, nil),
+		healthFinding("backend/src/controllers/order.js", 42, "CWE-639", "confirmed", "confirmed", nil, nil))
 	current.Checkpoints = []models.AgentCheckpoint{
 		healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{"result": ai.BusinessChainResult{JobID: "a", Status: "completed", Calls: 3}}),
 		healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{"result": ai.BusinessChainResult{JobID: "b", Status: "incomplete", Calls: 14, Gaps: []string{"chain_output_truncated"},
@@ -84,8 +87,14 @@ func TestScanHealthReportsWhatPostmortemsFoundByHand(t *testing.T) {
 	if drift := strings.Join(kinds["verdict_drift"].Examples, ";"); !strings.Contains(drift, "object_authorization") || !strings.Contains(drift, "驳回 20→8") {
 		t.Errorf("the IDOR drift was not described: %s", drift)
 	}
-	if report.ChangeCount != 12 || report.RepeatedLookups.Count != 1 || report.Chains.Incomplete != 1 || report.Chains.Calls != 17 {
+	if report.ChangeCount != 12 || report.RepeatedLookups.Count != 1 || report.Chains.Incomplete != 1 || report.Chains.LocalIncomplete != 1 || report.Chains.Calls != 17 {
 		t.Errorf("counts: changes=%d repeated=%d chains=%+v", report.ChangeCount, report.RepeatedLookups.Count, report.Chains)
+	}
+	if !strings.Contains(kinds["chain_incomplete"].Title, "业务链本地未完成 1/2 条") {
+		t.Errorf("chain_incomplete alert title must report local incomplete count: %+v", kinds["chain_incomplete"])
+	}
+	if len(report.CWEChanges) != 2 || len(kinds["cwe_label_change"].Examples) != 1 || !strings.Contains(kinds["cwe_label_change"].Examples[0], "order.js:42") {
+		t.Errorf("same-family CWE swap must stay in JSON details while only cross-family swap alerts: all=%v alert=%+v", report.CWEChanges, kinds["cwe_label_change"])
 	}
 	for _, want := range []string{"# 扫描自检报告", "## 需要关注（8）", "| object_authorization ⚠ |", "## 结论变化的位置（12）", "| Business Chain Audit | 330.0 | 196.0 |"} {
 		if !strings.Contains(report.Markdown, want) {
@@ -200,5 +209,166 @@ func TestScanHealthComparesWithAClearedPreviousScan(t *testing.T) {
 		if report.PreviousTaskID != "prev" || report.PreviousHidden != hidden || strings.Contains(report.Markdown, "已被“清理分析数据”隐藏") != hidden {
 			t.Fatalf("hidden=%v: report previous=%q hidden=%v", hidden, report.PreviousTaskID, report.PreviousHidden)
 		}
+	}
+}
+
+func TestScanHealthExternalOnlyChainsDoNotRaiseMediumIncompleteAlert(t *testing.T) {
+	t.Run("zero local incomplete with external-only chains raises info only", func(t *testing.T) {
+		current := ScanHealthInput{
+			Task: models.ScanTask{Base: models.Base{ID: "idurar-ext-only"}},
+			Checkpoints: []models.AgentCheckpoint{
+				healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{
+					"result": ai.BusinessChainResult{JobID: "done-1", Status: "completed", Calls: 2},
+				}),
+				healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{
+					"result": ai.BusinessChainResult{
+						JobID:                 "ext-1",
+						Status:                "incomplete",
+						Calls:                 4,
+						ExternalUnknownChecks: 1,
+						Gaps:                  []string{"chain_external_evidence_required"},
+						Checks: []ai.BusinessChainCheck{
+							{Dimension: "object_ownership", Status: "no_issue_observed"},
+							{Dimension: "tenant_isolation", Status: "unknown"},
+						},
+					},
+				}),
+				healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{
+					"result": ai.BusinessChainResult{
+						JobID:                 "ext-2",
+						Status:                "incomplete",
+						Calls:                 3,
+						ExternalUnknownChecks: 2,
+						Gaps:                  []string{"chain_external_evidence_required", "reference_not_found:legacy"},
+						Checks: []ai.BusinessChainCheck{
+							{Dimension: "tenant_isolation", Status: "unknown"},
+							{Dimension: "idempotency", Status: "unknown"},
+						},
+					},
+				}),
+			},
+		}
+		report := BuildScanHealthReport(current, nil)
+		if report.Chains.Total != 3 || report.Chains.Incomplete != 2 || report.Chains.LocalIncomplete != 0 || report.Chains.ExternalOnlyIncomplete != 2 {
+			t.Fatalf("unexpected chain counts: %+v", report.Chains)
+		}
+		hasExternalInfo := false
+		for _, alert := range report.Alerts {
+			if alert.Kind == "chain_incomplete" {
+				t.Fatalf("external-only chains must not raise chain_incomplete alert: %+v", alert)
+			}
+			if alert.Level == "medium" || alert.Level == "high" {
+				t.Fatalf("expected no medium/high alert when LocalIncomplete == 0, got %+v", alert)
+			}
+			if alert.Kind == "chain_external_evidence" && alert.Level == "info" {
+				hasExternalInfo = true
+			}
+		}
+		if !hasExternalInfo {
+			t.Fatalf("expected info-level chain_external_evidence alert, got %+v", report.Alerts)
+		}
+	})
+
+	t.Run("mixed local and external-only chains report local count clearly", func(t *testing.T) {
+		current := ScanHealthInput{
+			Task: models.ScanTask{Base: models.Base{ID: "mixed-chains"}},
+			Checkpoints: []models.AgentCheckpoint{
+				healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{
+					"result": ai.BusinessChainResult{JobID: "done-1", Status: "completed", Calls: 2},
+				}),
+				healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{
+					"result": ai.BusinessChainResult{
+						JobID:                 "ext-1",
+						Status:                "incomplete",
+						Calls:                 3,
+						ExternalUnknownChecks: 1,
+						Gaps:                  []string{"chain_external_evidence_required"},
+						Checks:                []ai.BusinessChainCheck{{Dimension: "tenant_isolation", Status: "unknown"}},
+					},
+				}),
+				healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{
+					"result": ai.BusinessChainResult{
+						JobID:  "local-1",
+						Status: "incomplete",
+						Calls:  6,
+						Gaps:   []string{"chain_output_truncated"},
+						Checks: []ai.BusinessChainCheck{{Dimension: "object_ownership", Status: "unknown"}},
+					},
+				}),
+			},
+		}
+		report := BuildScanHealthReport(current, nil)
+		if report.Chains.Total != 3 || report.Chains.Incomplete != 2 || report.Chains.LocalIncomplete != 1 || report.Chains.ExternalOnlyIncomplete != 1 {
+			t.Fatalf("unexpected mixed chain counts: %+v", report.Chains)
+		}
+		var incompleteAlert *ScanHealthAlert
+		for i := range report.Alerts {
+			if report.Alerts[i].Kind == "chain_incomplete" {
+				incompleteAlert = &report.Alerts[i]
+			}
+		}
+		if incompleteAlert == nil || incompleteAlert.Level != "medium" {
+			t.Fatalf("expected medium chain_incomplete alert for LocalIncomplete=1, got %+v", report.Alerts)
+		}
+		if !strings.Contains(incompleteAlert.Title, "业务链本地未完成 1/3 条") || !strings.Contains(incompleteAlert.Title, "另有 1 条仅缺外部/部署证据") {
+			t.Fatalf("unexpected chain_incomplete title: %q", incompleteAlert.Title)
+		}
+		if !strings.Contains(incompleteAlert.Detail, "chain_output_truncated 1") || strings.Contains(incompleteAlert.Detail, "chain_external_evidence_required") {
+			t.Fatalf("expected chain_incomplete detail to list only local gaps, got %q", incompleteAlert.Detail)
+		}
+	})
+}
+
+func TestScanHealthCWEChangeFiltersSameContractFamilySwaps(t *testing.T) {
+	previous := ScanHealthInput{
+		Task: models.ScanTask{Base: models.Base{ID: "prev-cwe"}},
+		Findings: []models.Finding{
+			healthFinding("src/a.js", 10, "CWE-639", "confirmed", "confirmed", nil, nil),
+			healthFinding("src/b.js", 20, "CWE-362", "confirmed", "confirmed", nil, nil),
+			healthFinding("src/c.js", 30, "CWE-284", "confirmed", "confirmed", nil, nil),
+			healthFinding("src/d.js", 40, "CWE-16", "confirmed", "confirmed", nil, nil),
+		},
+	}
+	sameFamilyCurrent := ScanHealthInput{
+		Task: models.ScanTask{Base: models.Base{ID: "cur-same-cwe"}},
+		Findings: []models.Finding{
+			healthFinding("src/a.js", 10, "CWE-862", "confirmed", "confirmed", nil, nil),
+			healthFinding("src/b.js", 20, "CWE-662", "confirmed", "confirmed", nil, nil),
+			healthFinding("src/c.js", 30, "CWE-200", "confirmed", "confirmed", nil, nil),
+			healthFinding("src/d.js", 40, "CWE-489", "confirmed", "confirmed", nil, nil),
+		},
+	}
+	report := BuildScanHealthReport(sameFamilyCurrent, &previous)
+	if len(report.CWEChanges) != 4 {
+		t.Fatalf("same-family CWE swaps must stay in JSON details (CWEChanges), got %d: %v", len(report.CWEChanges), report.CWEChanges)
+	}
+	for _, alert := range report.Alerts {
+		if alert.Kind == "cwe_label_change" {
+			t.Fatalf("same-family CWE swaps must not emit cwe_label_change alert: %+v", alert)
+		}
+	}
+
+	// Adding a cross-family swap (authorization CWE-639 -> sql CWE-89) must emit the alert with only that swap.
+	previous.Findings = append(previous.Findings, healthFinding("src/e.js", 50, "CWE-639", "confirmed", "confirmed", nil, nil))
+	crossFamilyCurrent := sameFamilyCurrent
+	crossFamilyCurrent.Task.ID = "cur-cross-cwe"
+	crossFamilyCurrent.Findings = append(append([]models.Finding(nil), sameFamilyCurrent.Findings...),
+		healthFinding("src/e.js", 50, "CWE-89", "confirmed", "confirmed", nil, nil))
+
+	crossReport := BuildScanHealthReport(crossFamilyCurrent, &previous)
+	if len(crossReport.CWEChanges) != 5 {
+		t.Fatalf("expected all 5 CWE swaps in JSON details, got %d: %v", len(crossReport.CWEChanges), crossReport.CWEChanges)
+	}
+	var cweAlert *ScanHealthAlert
+	for i := range crossReport.Alerts {
+		if crossReport.Alerts[i].Kind == "cwe_label_change" {
+			cweAlert = &crossReport.Alerts[i]
+		}
+	}
+	if cweAlert == nil || cweAlert.Level != "info" {
+		t.Fatalf("expected info cwe_label_change alert for cross-family swap, got %+v", crossReport.Alerts)
+	}
+	if len(cweAlert.Examples) != 1 || !strings.Contains(cweAlert.Examples[0], "src/e.js:50") {
+		t.Fatalf("expected only cross-family swap in alert examples, got %v", cweAlert.Examples)
 	}
 }

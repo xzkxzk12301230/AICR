@@ -62,6 +62,12 @@ func retryableScanDatabaseError(err error) bool {
 	)
 }
 
+// finalFindingsInsertBatchSize keeps each multi-row INSERT small enough that
+// rows carrying large function_code and finding_metadata JSONB payloads do not
+// trigger multi-second PostgreSQL TOAST/WAL spikes while staying atomic inside
+// one transaction.
+const finalFindingsInsertBatchSize = 20
+
 func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Finding) ([]models.Finding, error) {
 	if len(findings) == 0 {
 		return nil, nil
@@ -149,7 +155,7 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 			// One failed insert rolls the whole candidate set back. The previous
 			// per-row continue path silently produced partial reports whenever
 			// PostgreSQL restarted or entered recovery during finalization.
-			return tx.CreateInBatches(&prepared, 100).Error
+			return tx.CreateInBatches(&prepared, finalFindingsInsertBatchSize).Error
 		})
 	})
 	if err != nil {
@@ -251,6 +257,7 @@ func loadScanLearningSignals(db *gorm.DB, task *models.ScanTask) (
 	err := retryScanDatabaseOperation(ctx, task.ID, "load_review_knowledge", func() error {
 		knowledge = nil
 		return scanReviewKnowledgeQuery(db.WithContext(ctx), task).
+			Select("id", "signature", "verdict", "title", "file_path", "line_number", "content").
 			Where("project_id = ? AND active = ? AND verdict IN ?", task.ProjectID, true, []string{"false_positive", "confirmed", "ignored"}).
 			Order("updated_at DESC, id ASC").
 			Find(&knowledge).Error
@@ -283,6 +290,7 @@ func loadScanLearningSignals(db *gorm.DB, task *models.ScanTask) (
 	err = retryScanDatabaseOperation(ctx, task.ID, "load_benchmark_learning_cases", func() error {
 		cases = nil
 		return scanReferenceSnapshotQuery(db.WithContext(ctx), task).
+			Select("id", "file_path", "line_number", "severity", "category", "title", "description", "expected").
 			Where("project_id = ? AND is_active = ?", task.ProjectID, true).
 			Order("created_at ASC, id ASC").
 			Find(&cases).Error

@@ -394,6 +394,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	var failedThisRun []string
 	feedbackUsed, reconcileUsed, planRepairUsed := false, false, false
 	autoDDLChecked := false
+	calleePrefetchUsed := false
 	lastDeferrable := false
 	round, roundRepairs := 0, 0
 	working := businessChainDecision{JobID: job.ID}
@@ -697,7 +698,8 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			}
 			if len(autoDDLRequests) == 0 {
 				result.NextAction = "supply_external_evidence"
-				result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+				result.Gaps = stripHistoricalNavigationMissGaps(result.Gaps)
+				result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"chain_external_evidence_required"})
 				return result
 			}
 			autoDDLChecked = true
@@ -760,7 +762,27 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			lookup, discoveredRequests = resolveDiscoveredEvidence(ctx, anchor, lookup, input.ResolveFindingEvidence)
 			requests = prioritizeExactRecoveryRequests(append(requests, discoveredRequests...))
 			lookup, requests = drainEvidencePages(ctx, anchor, lookup, requests, input.ResolveFindingEvidence)
+			if cappedFiles := lookupPageCappedFiles(lookup.Missing); len(cappedFiles) > 0 && ctx.Err() == nil {
+				if sliceReqs := pageCapMethodSliceRequests(cappedFiles, requests, decision.Checks, lookup.Feedback, job.Entry, packet.References, lookup.References, failedThisRun); len(sliceReqs) > 0 {
+					sliceLookup := input.ResolveFindingEvidence(ctx, anchor, sliceReqs)
+					lookup.References = append(lookup.References, sliceLookup.References...)
+					lookup.RequestedReferences = append(lookup.RequestedReferences, sliceLookup.RequestedReferences...)
+					lookup.Feedback = mergeUniqueFindingStrings(lookup.Feedback, sliceLookup.Feedback)
+					lookup.RequestStatuses = append(lookup.RequestStatuses, sliceLookup.RequestStatuses...)
+					lookup.Batches = append(lookup.Batches, sliceLookup.Batches...)
+					requests = prioritizeExactRecoveryRequests(append(requests, sliceReqs...))
+				}
+			}
 			includeSkippedLookupMisses(&lookup, repeatedFailed)
+		}
+		if isNonHTTPRouteChainEntry(job.Entry) {
+			if zeroCallers := businessChainDeclaredNoBoundCallers(lookup.RequestStatuses); len(zeroCallers) > 0 {
+				fact := fmt.Sprintf("主机调用方核验事实（declared_no_bound_callers）：非 HTTP 路由入口 %s 的目标 %s 在已选仓库全量调用检索中为 0 调用方。动态反射/框架外部触发无法仅凭静态检索排除，请勿标为安全或 not_applicable，也勿重复相同 callers 检索；若无其他本地源码缺口，请保留 unknown 并引用当前入口源码，设置 gap_scope=\"external_or_deployment\"、missing_fact=\"runtime_configuration:unmounted_entrypoint\" 以作为外部入口提示收敛。", job.Entry.ID, strings.Join(zeroCallers, "、"))
+				if !containsChainString(packet.RepositoryFacts, fact) {
+					packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
+				}
+				lookup.Feedback = mergeUniqueFindingStrings(lookup.Feedback, []string{fact})
+			}
 		}
 		// The resolver normally filters Seen. Enforce progress here too, so a
 		// repeated source payload cannot keep the audit alive by itself.
@@ -834,15 +856,16 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result.RecoverySteps[len(result.RecoverySteps)-1].SentReferences = len(packed.References)
 		result.RecoverySteps[len(result.RecoverySteps)-1].InputGaps = append([]string(nil), packed.Gaps...)
 		if len(autoDDLRequests) > 0 && !addedFreshSource {
+			result.Gaps = stripHistoricalNavigationMissGaps(result.Gaps)
 			if lookupOnlyNeedsExternalEvidence(lookup) {
-				result.Gaps = append(result.Gaps, lookup.Missing...)
+				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 			}
 			result.NextAction = "supply_external_evidence"
-			result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+			result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"chain_external_evidence_required"})
 			return result
 		}
 		if !addedFreshSource && (consecutiveNoFreshLookups >= 2 || (!feedbackRepair && !reconcile)) {
-			if businessChainSourceNotInScanOnly(requests, lookup, packet, job.Entry.FilePath) {
+			if !lookupOnlyNeedsExternalEvidence(lookup) && businessChainSourceNotInScanOnly(requests, lookup, packet, job.Entry.FilePath) {
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 				result.Gaps = append(result.Gaps, "chain_source_not_in_scan")
 				result.RecoverySteps[len(result.RecoverySteps)-1].Outcome = EvidenceStopSourceNotInScan
@@ -859,22 +882,91 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				completeBusinessChainWithDeferredRequests(&result, "requested_source_already_supplied")
 				return result
 			}
-			result.Gaps = append(result.Gaps, lookup.Missing...)
 			// Every miss names a fact the host verified is not in the selected
 			// repository (e.g. table DDL that only exists in the deployed
-			// database). That is an external-evidence stop, not a local
-			// retrieval stall.
+			// database or third-party vendor/node_modules dependency). That is
+			// an external-evidence stop, not a local retrieval stall.
 			if lookupOnlyNeedsExternalEvidence(lookup) {
 				if !hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) {
+					result.Gaps = stripHistoricalNavigationMissGaps(result.Gaps)
+					result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 					result.NextAction = "supply_external_evidence"
-					result.Gaps = append(result.Gaps, "chain_external_evidence_required")
+					result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"chain_external_evidence_required"})
 					return result
 				}
+				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 				for _, gap := range packet.Gaps {
 					if !chainSourceWindowCovered(gap, packet.References) {
 						result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{gap})
 					}
 				}
+			} else if entryCite, ok := businessChainUnmountedZeroCallerConvergence(job, packet, lookup, repeatedFailed, result.RecoverySteps); ok {
+				applyUnmountedEntrypointExternalChecks(result.Checks, packet.References, entryCite)
+				result.RemainingRequests = nil
+				result.Gaps = stripHistoricalNavigationMissGaps(result.Gaps)
+				result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"runtime_configuration:unmounted_entrypoint", "chain_external_evidence_required"})
+				result.NextAction = "supply_external_evidence"
+				result.RecoverySteps[len(result.RecoverySteps)-1].Outcome = "unmounted_dead_code"
+				return result
+			} else {
+				// Before stopping on no_new_chain_source for transaction_boundary
+				// or idempotency, auto-fetch one bounded batch of indexed
+				// same-repo Service helper callees not yet present in the packet.
+				if !calleePrefetchUsed && input.ResolveFindingEvidence != nil && ctx.Err() == nil && result.Calls < limits.MaxCalls && round < limits.MaxRounds-1 && hasTransactionOrIdempotencyUnknown(decision.Checks) {
+					if prefetchReqs := unfetchedServiceCalleeRequests(job, packet, failedThisRun); len(prefetchReqs) > 0 {
+						calleePrefetchUsed = true
+						prefetchLookup := resolveBusinessChainEvidence(ctx, anchor, prefetchReqs, result.LookupReviews[lookupReuseStart:], input.ResolveFindingEvidence)
+						var prefetchFresh []RepositorySourceReference
+						pfSeen := map[string]bool{}
+						for _, ref := range prefetchLookup.References {
+							key := EvidenceReferenceFingerprint(ref)
+							if !containsChainString(anchor.EvidenceRecovery.Seen, key) && !pfSeen[key] && !businessChainSourceIntervalSupplied(ref, packet.References) {
+								prefetchFresh = append(prefetchFresh, ref)
+								pfSeen[key] = true
+							}
+						}
+						if len(prefetchFresh) > 0 {
+							prefetchLookup.References = prefetchFresh
+							failedLookups = recordFailedLookups(failedLookups, prefetchLookup.RequestStatuses)
+							failedThisRun = recordFailedLookups(failedThisRun, prefetchLookup.RequestStatuses)
+							pfRetained := append(append([]RepositorySourceReference(nil), prefetchLookup.RequestedReferences...), packet.References...)
+							pfPacked := packRecoveryEvidence(prefetchLookup.References, pfRetained, prefetchLookup.Complete, prefetchLookup.Missing, max(256, budget.MaxInput/2), dependentBusinessChainNodes(job, working, decision, result)...)
+							pfStep := EvidenceRecoveryStep{LookupBatches: prefetchLookup.Batches, RequestStatuses: prefetchLookup.RequestStatuses, Round: round + 1, Requests: prefetchReqs, Missing: prefetchLookup.Missing, Feedback: prefetchLookup.Feedback, AddedReferences: len(prefetchLookup.References), SentReferences: len(pfPacked.References), InputGaps: append([]string(nil), pfPacked.Gaps...), Outcome: "callee_prefetch"}
+							result.RecoverySteps = append(result.RecoverySteps, pfStep)
+							pfReview := BusinessChainLookupReview{LookupBatches: prefetchLookup.Batches, RequestStatuses: prefetchLookup.RequestStatuses, Round: round + 1, Requests: prefetchReqs, Complete: prefetchLookup.Complete, Missing: append([]string(nil), prefetchLookup.Missing...), Provided: businessChainSourceManifest(prefetchLookup.References), CurrentSource: businessChainSourceManifest(pfPacked.References)}
+							result.LookupReviews = append(result.LookupReviews, pfReview)
+							lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
+							feedback = mergeUniqueFindingStrings(feedback, prefetchLookup.Feedback)
+							continuations = prefetchLookup.Continuations
+							working = nextBusinessChecksForSource(working, packet, pfPacked.References)
+							if len(pendingBusinessDimensions(working)) == 0 {
+								working = businessChainDecision{JobID: job.ID}
+							}
+							decisionReady, roundRepairs = false, 0
+							consecutiveNoFreshLookups = 0
+							lastRoundAddedFreshSource = true
+							packet.References = pfPacked.References
+							var pfRemaining []string
+							for _, gap := range sourceGaps {
+								if !chainSourceWindowCovered(gap, pfPacked.References) && !containsChainString(pfRemaining, gap) {
+									pfRemaining = append(pfRemaining, gap)
+								}
+							}
+							packet.Gaps = append(pfRemaining, pfPacked.Gaps...)
+							if !pfPacked.Complete && len(packet.Gaps) == 0 {
+								packet.Gaps = []string{"chain_source_partial"}
+							}
+							round++
+							if err := save(); err != nil {
+								result.Gaps = append(result.Gaps, "checkpoint_write_failed")
+								return result
+							}
+							round--
+							continue
+						}
+					}
+				}
+				result.Gaps = append(result.Gaps, lookup.Missing...)
 			}
 			if onlyRepeatedFailures {
 				result.Gaps = append(result.Gaps, failedLookupGap)
@@ -1284,10 +1376,32 @@ const ExternalEvidenceRequiredPrefix = "external_evidence_required:"
 func isVendorOutsideSelectionGap(gap string) bool {
 	p, ok := strings.CutPrefix(gap, "outside_scan_selection:")
 	if !ok {
+		p, ok = strings.CutPrefix(gap, "source_not_in_scan:")
+	}
+	if !ok {
 		return false
 	}
 	norm := "/" + strings.ToLower(path.Clean(strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")))
 	return strings.Contains(norm, "/vendor/") || strings.Contains(norm, "/node_modules/")
+}
+
+func isHistoricalNavigationMissGap(gap string) bool {
+	code := businessChainGapCode(gap)
+	return code == "reference_not_found" || code == "inventory_not_found"
+}
+
+func stripHistoricalNavigationMissGaps(gaps []string) []string {
+	if len(gaps) == 0 {
+		return nil
+	}
+	kept := make([]string, 0, len(gaps))
+	for _, gap := range gaps {
+		if isHistoricalNavigationMissGap(gap) {
+			continue
+		}
+		kept = append(kept, gap)
+	}
+	return kept
 }
 
 func businessChainMissingAllExternal(missing []string) bool {
@@ -1365,7 +1479,7 @@ func hasBlockingExternalPacketGaps(gaps []string, refs ...RepositorySourceRefere
 			strings.HasPrefix(gap, "lookup_page_cap:") ||
 			strings.HasPrefix(gap, ExternalEvidenceRequiredPrefix) ||
 			gap == "chain_navigation_window" ||
-			gap == "inventory_not_found" ||
+			isHistoricalNavigationMissGap(gap) ||
 			isVendorOutsideSelectionGap(gap) {
 			continue
 		}
@@ -1667,7 +1781,23 @@ var (
 	ddlLeadingIdentPattern = regexp.MustCompile("^[`\"']?([A-Za-z_][A-Za-z0-9_.]*)[`\"']?")
 	ddlLeadingSepPattern   = regexp.MustCompile(`^(?:\s*(?:,|、|和|及|与)\s*|\s+(?i:and)\s+)`)
 	ddlStrictTableName     = regexp.MustCompile(`^[a-z][a-z0-9_]{1,63}$`)
-	ddlTableStopwords      = map[string]bool{
+	ddlSQLSchemaPrefixes   = map[string]bool{
+		"public":             true,
+		"dbo":                true,
+		"main":               true,
+		"information_schema": true,
+		"pg_catalog":         true,
+		"mysql":              true,
+		"sys":                true,
+	}
+	ddlFileExtSuffixes = map[string]bool{
+		"php": true, "java": true, "sql": true, "js": true, "ts": true,
+		"jsx": true, "tsx": true, "vue": true, "xml": true, "json": true,
+		"yml": true, "yaml": true, "go": true, "py": true, "rb": true,
+		"cs": true, "kt": true,
+	}
+	ddlIdentifierSegment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	ddlTableStopwords    = map[string]bool{
 		"table": true, "tables": true, "unique": true, "index": true, "indexes": true,
 		"indices": true, "constraint": true, "constraints": true, "primary": true,
 		"foreign": true, "key": true, "keys": true, "column": true, "columns": true,
@@ -1720,13 +1850,40 @@ func normalizeDDLTableName(raw string) (string, bool) {
 	if s == "" {
 		return "", false
 	}
-	if dot := strings.LastIndexByte(s, '.'); dot >= 0 {
-		schema := s[:dot]
-		table := s[dot+1:]
-		if schema == "" || table == "" || strings.Contains(schema, ".") {
+	if strings.Contains(s, ".") {
+		rawParts := strings.Split(s, ".")
+		parts := make([]string, 0, len(rawParts))
+		for _, part := range rawParts {
+			p := strings.Trim(strings.TrimSpace(part), "`\"'[]")
+			if p == "" || !ddlIdentifierSegment.MatchString(p) {
+				return "", false
+			}
+			parts = append(parts, p)
+		}
+		switch len(parts) {
+		case 2:
+			left, right := parts[0], parts[1]
+			if ddlSQLSchemaPrefixes[strings.ToLower(left)] {
+				// schema.table (e.g. public.invoices, dbo.orders)
+				s = right
+			} else if ddlFileExtSuffixes[strings.ToLower(right)] {
+				// File name like user.php or schema.sql, not table.column.
+				return "", false
+			} else {
+				// table.column (e.g. user_notification_channels.content):
+				// extract ONLY the table name and never emit the column name.
+				s = left
+			}
+		case 3:
+			if ddlSQLSchemaPrefixes[strings.ToLower(parts[0])] {
+				// schema.table.column (e.g. public.user_notification_channels.content)
+				s = parts[1]
+			} else {
+				return "", false
+			}
+		default:
 			return "", false
 		}
-		s = table
 	}
 	if strings.ToLower(s) != s {
 		if strings.ToUpper(s) == s && strings.Contains(s, "_") {
@@ -1827,4 +1984,450 @@ func autoDatabaseConstraintRequests(checks []BusinessChainCheck, steps []Evidenc
 		}
 	}
 	return requests
+}
+
+func isNonHTTPRouteChainEntry(entry FunctionSecuritySummary) bool {
+	if entry.Entry || entry.EntryKind == "http_or_registered_entry" {
+		return false
+	}
+	switch entry.EntryKind {
+	case "declaration_contract", "internal_or_unresolved_entry", "":
+		return true
+	}
+	return false
+}
+
+func businessChainDeclaredNoBoundCallers(statuses []EvidenceRequestStatus) []string {
+	var symbols []string
+	for _, st := range statuses {
+		if !strings.EqualFold(strings.TrimSpace(st.Request.Kind), "callers") {
+			continue
+		}
+		if st.Status != "not_found" || st.DiagnosticCode != "declared_no_bound_callers" {
+			continue
+		}
+		label := strings.TrimSpace(st.Request.Symbol)
+		if label == "" {
+			label = strings.TrimSpace(st.Request.FilePath)
+		}
+		if label != "" && !containsChainString(symbols, label) {
+			symbols = append(symbols, label)
+		}
+	}
+	return symbols
+}
+
+func businessChainEntryCitation(entry FunctionSecuritySummary, refs []RepositorySourceReference) (FindingChainNode, bool) {
+	if strings.TrimSpace(entry.FilePath) == "" {
+		return FindingChainNode{}, false
+	}
+	for _, ref := range refs {
+		if ref.Truncated || ref.Line < 1 || strings.TrimSpace(ref.Code) == "" || !chainPathMatches(ref.FilePath, entry.FilePath) {
+			continue
+		}
+		if entry.Line > 0 && (ref.Line > entry.Line || max(ref.Line, ref.EndLine) < entry.Line) {
+			continue
+		}
+		lines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+		targetOffset := 0
+		if entry.Line >= ref.Line && entry.Line-ref.Line < len(lines) && strings.TrimSpace(lines[entry.Line-ref.Line]) != "" {
+			targetOffset = entry.Line - ref.Line
+		} else {
+			for i, l := range lines {
+				if strings.TrimSpace(l) != "" {
+					targetOffset = i
+					break
+				}
+			}
+		}
+		if targetOffset < 0 || targetOffset >= len(lines) || strings.TrimSpace(lines[targetOffset]) == "" {
+			continue
+		}
+		lineNum := ref.Line + targetOffset
+		return FindingChainNode{
+			FilePath:     ref.FilePath,
+			Line:         lineNum,
+			EvidenceID:   sourceEvidenceID(ref),
+			EvidenceLine: lineNum,
+			Evidence:     strings.TrimSpace(lines[targetOffset]),
+			Role:         "entry_boundary",
+		}, true
+	}
+	return FindingChainNode{}, false
+}
+
+// businessChainUnmountedZeroCallerConvergence mirrors Analyzer's
+// unmounted_dead_code convergence for non-HTTP entries (declaration_contract /
+// internal Service methods) whose host callers lookup confirmed
+// declared_no_bound_callers (0 static callers across the repo) with no other
+// local source gap.
+func businessChainUnmountedZeroCallerConvergence(job BusinessChainJob, packet BusinessChainPacket, lookup EvidenceLookupResult, repeatedFailed []EvidenceRequest, steps []EvidenceRecoveryStep) (FindingChainNode, bool) {
+	if !isNonHTTPRouteChainEntry(job.Entry) || len(lookup.Continuations) > 0 {
+		return FindingChainNode{}, false
+	}
+	if hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) {
+		return FindingChainNode{}, false
+	}
+	entryCite, hasEntry := businessChainEntryCitation(job.Entry, packet.References)
+	if !hasEntry {
+		return FindingChainNode{}, false
+	}
+	hasCallersZeroInRound := false
+	for _, st := range lookup.RequestStatuses {
+		if strings.EqualFold(strings.TrimSpace(st.Request.Kind), "callers") {
+			if st.Status != "not_found" || st.DiagnosticCode != "declared_no_bound_callers" {
+				return FindingChainNode{}, false
+			}
+			hasCallersZeroInRound = true
+			continue
+		}
+		switch st.Status {
+		case "failed", "ambiguous", "partial":
+			return FindingChainNode{}, false
+		case "not_found":
+			if !businessChainMissingAllExternal(st.Missing) {
+				return FindingChainNode{}, false
+			}
+		}
+		if len(st.Missing) > 0 && !businessChainMissingAllExternal(st.Missing) {
+			return FindingChainNode{}, false
+		}
+	}
+	hasCallersRepeat := false
+	for _, req := range repeatedFailed {
+		if !strings.EqualFold(strings.TrimSpace(req.Kind), "callers") {
+			return FindingChainNode{}, false
+		}
+		hasCallersRepeat = true
+	}
+	for _, gap := range lookup.Missing {
+		if strings.TrimSpace(gap) == "" {
+			continue
+		}
+		if strings.HasPrefix(gap, ExternalEvidenceRequiredPrefix) || isVendorOutsideSelectionGap(gap) {
+			continue
+		}
+		if hasCallersRepeat && strings.HasPrefix(gap, failedLookupGap+":callers|") {
+			continue
+		}
+		if (hasCallersZeroInRound || hasCallersRepeat) && businessChainGapCode(gap) == "reference_not_found" {
+			continue
+		}
+		return FindingChainNode{}, false
+	}
+	confirmedZeroCallers := 0
+	for _, step := range steps {
+		for _, st := range step.RequestStatuses {
+			if !strings.EqualFold(strings.TrimSpace(st.Request.Kind), "callers") {
+				continue
+			}
+			if st.Status != "not_found" || st.DiagnosticCode != "declared_no_bound_callers" {
+				return FindingChainNode{}, false
+			}
+			confirmedZeroCallers++
+		}
+	}
+	if confirmedZeroCallers == 0 {
+		return FindingChainNode{}, false
+	}
+	return entryCite, true
+}
+
+func applyUnmountedEntrypointExternalChecks(checks []BusinessChainCheck, refs []RepositorySourceReference, entryCite FindingChainNode) {
+	for i := range checks {
+		c := &checks[i]
+		if c.Status != "unknown" {
+			continue
+		}
+		if validatedBusinessChainExternalUnknowns([]BusinessChainCheck{*c}, refs) == 1 {
+			continue
+		}
+		c.GapScope = "external_or_deployment"
+		c.MissingFact = "runtime_configuration:unmounted_entrypoint"
+		if strings.TrimSpace(c.Reason) == "" {
+			c.Reason = "主机全量调用检索确认该非 HTTP 入口在当前仓库内无静态绑定调用方（declared_no_bound_callers），运行时是否通过反射或外部模块触发属外部部署事实。"
+		}
+		validEvidence := len(c.Evidence) > 0
+		for _, node := range c.Evidence {
+			if !resolveEvidenceNode(&node, refs) || !chainSourceQuote(node.FilePath, node.Line, node.Evidence, refs) {
+				validEvidence = false
+				break
+			}
+		}
+		if !validEvidence {
+			c.Evidence = []FindingChainNode{entryCite}
+		}
+	}
+}
+
+var (
+	pageCapIndexMethodPattern   = regexp.MustCompile(`(?:[A-Za-z_][A-Za-z0-9_]*#)?([A-Za-z_][A-Za-z0-9_]*)\((\d+)\.\.(\d+)\)`)
+	pageCapOutlineMethodPattern = regexp.MustCompile(`line\s+\d+:[^\n]*?\b([A-Za-z_][A-Za-z0-9_]*)\s*\([^\n]*\[(\d+)\.\.(\d+)\]`)
+	pageCapQualifiedRefPattern  = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)(?:#|::|\.)([A-Za-z_][A-Za-z0-9_]{2,})`)
+	pageCapCallOrCodePattern    = regexp.MustCompile("(?:`([A-Za-z_][A-Za-z0-9_]{2,})`|\\b([A-Za-z_][A-Za-z0-9_]{2,})\\s*\\()")
+	pageCapMethodNoiseWords     = map[string]bool{
+		"if": true, "for": true, "while": true, "switch": true, "return": true,
+		"class": true, "interface": true, "function": true, "public": true,
+		"private": true, "protected": true, "static": true, "void": true,
+		"new": true, "this": true, "super": true, "null": true, "true": true,
+		"false": true, "unknown": true, "source": true, "line": true,
+	}
+)
+
+func lookupPageCappedFiles(missing []string) []string {
+	var files []string
+	for _, m := range missing {
+		if file, ok := strings.CutPrefix(m, "lookup_page_cap:"); ok && strings.TrimSpace(file) != "" {
+			if !containsChainString(files, file) {
+				files = append(files, file)
+			}
+		}
+	}
+	return files
+}
+
+func pageCapTextContainsIdent(lowerText, lowerIdent string) bool {
+	if lowerIdent == "" {
+		return false
+	}
+	isIdentByte := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '$'
+	}
+	for offset := 0; offset < len(lowerText); {
+		idx := strings.Index(lowerText[offset:], lowerIdent)
+		if idx < 0 {
+			return false
+		}
+		pos := offset + idx
+		end := pos + len(lowerIdent)
+		leftOK := pos == 0 || !isIdentByte(lowerText[pos-1])
+		rightOK := end == len(lowerText) || !isIdentByte(lowerText[end])
+		if leftOK && rightOK {
+			return true
+		}
+		offset = pos + 1
+	}
+	return false
+}
+
+func pageCapMethodSliceRequests(cappedFiles []string, requests []EvidenceRequest, checks []BusinessChainCheck, feedback []string, entry FunctionSecuritySummary, existingRefs, deliveredRefs []RepositorySourceReference, failedThisRun []string) []EvidenceRequest {
+	type span struct {
+		origName   string
+		start, end int
+	}
+	allRefs := append(append([]RepositorySourceReference(nil), existingRefs...), deliveredRefs...)
+
+	// Collect indexed method spans per capped file from host page-cap feedback.
+	indexedByFile := map[string]map[string]span{}
+	for _, capped := range cappedFiles {
+		spans := map[string]span{}
+		for _, fb := range feedback {
+			if !strings.Contains(fb, capped) {
+				continue
+			}
+			for _, m := range pageCapIndexMethodPattern.FindAllStringSubmatch(fb, -1) {
+				s, e1 := strconv.Atoi(m[2])
+				e, e2 := strconv.Atoi(m[3])
+				if e1 == nil && e2 == nil && s >= 1 && e >= s {
+					spans[strings.ToLower(m[1])] = span{origName: m[1], start: s, end: e}
+				}
+			}
+			for _, m := range pageCapOutlineMethodPattern.FindAllStringSubmatch(fb, -1) {
+				s, e1 := strconv.Atoi(m[2])
+				e, e2 := strconv.Atoi(m[3])
+				if e1 == nil && e2 == nil && s >= 1 && e >= s {
+					if _, exists := spans[strings.ToLower(m[1])]; !exists {
+						spans[strings.ToLower(m[1])] = span{origName: m[1], start: s, end: e}
+					}
+				}
+			}
+		}
+		indexedByFile[capped] = spans
+	}
+
+	var sliceReqs []EvidenceRequest
+	seenReq := map[string]bool{}
+	addMethod := func(file, method string) {
+		if len(sliceReqs) >= 3 {
+			return
+		}
+		method = strings.TrimSpace(method)
+		if open := strings.IndexByte(method, '('); open >= 0 {
+			method = strings.TrimSpace(method[:open])
+		}
+		if sep := strings.LastIndexAny(method, "#.:\\"); sep >= 0 {
+			method = strings.TrimSpace(method[sep+1:])
+		}
+		lower := strings.ToLower(method)
+		if len(method) < 3 || pageCapMethodNoiseWords[lower] {
+			return
+		}
+		baseStem := strings.TrimSuffix(path.Base(file), path.Ext(file))
+		if strings.EqualFold(method, baseStem) {
+			return
+		}
+		req := EvidenceRequest{Kind: "source", FilePath: file, Symbol: method}
+		if sp, ok := indexedByFile[file][lower]; ok {
+			if sp.origName != "" {
+				req.Symbol = sp.origName
+			}
+			if chainSourceWindowCovered(fmt.Sprintf("source_window:%s|%d|%d", file, sp.start, sp.end), allRefs) {
+				return
+			}
+			if sp.end-sp.start+1 <= 240 {
+				req.Line, req.EndLine = sp.start, sp.end
+			}
+		}
+		key := recoveryRequestIdentity(req)
+		if seenReq[key] || containsChainString(failedThisRun, key) {
+			return
+		}
+		seenReq[key] = true
+		sliceReqs = append(sliceReqs, req)
+	}
+
+	for _, capped := range cappedFiles {
+		baseStem := strings.ToLower(strings.TrimSuffix(path.Base(capped), path.Ext(capped)))
+		for _, req := range requests {
+			if req.Symbol != "" && chainPathMatches(req.FilePath, capped) {
+				addMethod(capped, req.Symbol)
+			}
+		}
+		for _, check := range checks {
+			if check.Status != "unknown" {
+				continue
+			}
+			text := check.Reason + " " + check.MissingFact
+			for _, m := range pageCapQualifiedRefPattern.FindAllStringSubmatch(text, -1) {
+				ownerLower := strings.ToLower(m[1])
+				if ownerLower == baseStem || strings.HasSuffix(baseStem, ownerLower) || strings.HasPrefix(baseStem, ownerLower) {
+					addMethod(capped, m[2])
+				}
+			}
+			for _, m := range pageCapCallOrCodePattern.FindAllStringSubmatch(text, -1) {
+				cand := m[1]
+				if cand == "" {
+					cand = m[2]
+				}
+				if _, indexed := indexedByFile[capped][strings.ToLower(cand)]; indexed {
+					addMethod(capped, cand)
+				}
+			}
+			// Match any indexed method name explicitly mentioned as an identifier in unknown check prose.
+			if spans := indexedByFile[capped]; len(spans) > 0 {
+				lowerText := strings.ToLower(text)
+				names := make([]string, 0, len(spans))
+				for name := range spans {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				for _, name := range names {
+					if len(name) >= 4 && pageCapTextContainsIdent(lowerText, name) {
+						addMethod(capped, spans[name].origName)
+					}
+				}
+			}
+		}
+		if entry.Name != "" && chainPathMatches(capped, entry.FilePath) {
+			addMethod(capped, entry.Name)
+		}
+	}
+	return sliceReqs
+}
+
+func hasTransactionOrIdempotencyUnknown(checks []BusinessChainCheck) bool {
+	for _, check := range checks {
+		if check.Status == "unknown" && (check.Dimension == "transaction_boundary" || check.Dimension == "idempotency") {
+			return true
+		}
+	}
+	return false
+}
+
+func parseBusinessChainTargetID(targetID string) (file string, line int, name string, ok bool) {
+	last := strings.LastIndexByte(targetID, ':')
+	if last <= 0 || last+1 >= len(targetID) {
+		return "", 0, "", false
+	}
+	name = strings.TrimSpace(targetID[last+1:])
+	rest := targetID[:last]
+	prev := strings.LastIndexByte(rest, ':')
+	if prev <= 0 || prev+1 >= len(rest) {
+		return "", 0, "", false
+	}
+	n, err := strconv.Atoi(rest[prev+1:])
+	if err != nil || n < 1 {
+		return "", 0, "", false
+	}
+	file = strings.TrimSpace(rest[:prev])
+	if file == "" || name == "" {
+		return "", 0, "", false
+	}
+	return file, n, name, true
+}
+
+func businessChainRefsCoverLine(refs []RepositorySourceReference, file string, line int) bool {
+	for _, ref := range refs {
+		if ref.Truncated || ref.Line < 1 || !chainPathMatches(ref.FilePath, file) {
+			continue
+		}
+		if ref.Line <= line && max(ref.Line, ref.EndLine) >= line {
+			return true
+		}
+	}
+	return false
+}
+
+func unfetchedServiceCalleeRequests(job BusinessChainJob, packet BusinessChainPacket, failedThisRun []string) []EvidenceRequest {
+	inspected := []FunctionSecuritySummary{job.Entry}
+	seenSummary := map[string]bool{job.Entry.ID: true}
+	for _, s := range packet.Summaries {
+		if seenSummary[s.ID] {
+			continue
+		}
+		if businessChainRefsCoverLine(packet.References, s.FilePath, s.Line) {
+			seenSummary[s.ID] = true
+			inspected = append(inspected, s)
+		}
+	}
+	var reqs []EvidenceRequest
+	seenReq := map[string]bool{}
+	addReq := func(req EvidenceRequest) {
+		if len(reqs) >= 3 {
+			return
+		}
+		key := recoveryRequestIdentity(req)
+		if seenReq[key] || containsChainString(failedThisRun, key) {
+			return
+		}
+		seenReq[key] = true
+		reqs = append(reqs, req)
+	}
+	for _, s := range inspected {
+		sLower := strings.ToLower(s.FilePath)
+		for _, call := range s.Calls {
+			recvLower := strings.ToLower(call.Receiver)
+			for _, targetID := range call.Targets {
+				file, line, name, ok := parseBusinessChainTargetID(targetID)
+				if !ok {
+					continue
+				}
+				fileLower := strings.ToLower(file)
+				isServiceHelper := strings.Contains(fileLower, "service") ||
+					strings.Contains(recvLower, "service") ||
+					(strings.Contains(sLower, "service") && (!chainPathMatches(file, s.FilePath) || line != s.Line))
+				if !isServiceHelper {
+					continue
+				}
+				if businessChainRefsCoverLine(packet.References, file, line) {
+					continue
+				}
+				addReq(EvidenceRequest{Kind: "service_callee", FilePath: file, Symbol: name, Line: line})
+			}
+			if len(call.Targets) == 0 && strings.Contains(recvLower, "service") && strings.TrimSpace(call.Name) != "" {
+				addReq(EvidenceRequest{Kind: "service_callee", FilePath: s.FilePath, Symbol: call.Receiver + "." + call.Name, Line: call.Line})
+			}
+		}
+	}
+	return reqs
 }

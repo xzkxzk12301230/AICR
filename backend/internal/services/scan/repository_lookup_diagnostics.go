@@ -31,7 +31,11 @@ func (r *repositoryEvidenceResolver) lookupBatchMetrics(requests []ai.EvidenceRe
 // They never satisfy a caller request or trigger source delivery/completion.
 func (r *repositoryEvidenceResolver) describeLookupDiagnostic(s *ai.EvidenceRequestStatus) {
 	for _, gap := range s.Missing {
-		if missing, ok := strings.CutPrefix(gap, "outside_scan_selection:"); ok {
+		missing, ok := strings.CutPrefix(gap, "outside_scan_selection:")
+		if !ok {
+			missing, ok = strings.CutPrefix(gap, "inventory_not_found:")
+		}
+		if ok {
 			s.DiagnosticCode = "related_target_outside_selection"
 			if normalizeRelativePath(missing) == normalizeRelativePath(s.Request.FilePath) {
 				s.DiagnosticCode = "requested_path_not_selected"

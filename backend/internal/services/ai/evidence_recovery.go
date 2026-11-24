@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -182,7 +183,7 @@ func (b *EvidenceRecoveryBudget) reserveAbove(floor int64) bool {
 
 const evidenceRecoveryInstruction = `AICR evidence recovery contract (mandatory):
 If a material local caller, service, mapper, policy, authorization config, model scope or database constraint is missing, return needs_review and evidence_requests:[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact declared symbol if known","file_path":"repository-relative path if known","line":1}]. Do not invent paths, symbol names or external gaps. missing_evidence must name only remaining gaps. Each remaining LOCAL gap requires an actionable evidence_requests entry; a prose paragraph without a retrieval target cannot drive the host lookup. Do not request the candidate's already-supplied sink again when the missing fact is its caller, route, producer or policy.
-For a genuine non-local fact, use missing_evidence entries in the explicit form "runtime_configuration:<fact>" (for deployment-only configs, environment variables, or external DB settings) or "cross_repository:<pkg>:<symbol>" (for third-party Maven/Composer/npm dependency implementations outside this repo, e.g. MyBatis-Plus TenantSqlParser or framework internals) rather than unformatted prose, and explain the source-backed boundary in verification_reason. This is still an unconfirmed candidate, not a safe result. A missing caller inside this repository is not cross_repository; a local configuration class, service or route is not runtime_configuration. Never use an external category just to escape local verification.
+For a genuine non-local fact, use missing_evidence entries in the explicit form "runtime_configuration:<fact>" (for deployment-only configs, environment variables, or external DB settings) or "cross_repository:<pkg>:<symbol>" (for third-party Maven/Composer/npm dependency implementations outside this repo, e.g. MyBatis-Plus TenantSqlParser or framework internals) rather than unformatted prose, and explain the source-backed boundary in verification_reason. This is still an unconfirmed candidate, not a safe result. A missing caller inside this repository is not cross_repository; a local configuration class, service or route is not runtime_configuration. Never use an external category just to escape local verification. Never mark well-known deterministic standard framework/library API semantics (such as Laravel Eloquent find/findOrFail/update, Migrator, Vue $emit/v-html, or React Hooks lifecycle) as cross_repository: or runtime_configuration:.
 The host performs bounded, progress-driven retrieval; request exact remaining declarations or continued source pages, not a broad checklist of every possible defense. Authentication does not establish object authorization or price integrity. A source reference, declaration, indexed call, or merely finding a file is not proof of reachability, taint or defense. Unavailable or truncated evidence is unknown, not evidence of safety. No shell commands or test programs belong in evidence_requests.
 When a local lookup misses, use the host-reported scope and repository architecture inventory. When the host confirms a global interceptor, security framework, or config class does not exist in the scanned source, do not keep searching for it — judge directly from the actual supplied route, filter, service, and mapper code. When a callers lookup returns reference_not_found/declared_no_bound_callers and no other supplied source references the symbol, do not repeat the callers lookup: conclude rejected if the claimed reachable/taint path is disproven by the supplied code, or return needs_review with evidence_requests: [] and an explicit runtime_configuration:/cross_repository: gap if an external entrypoint or deployment fact is genuinely required. Request another local target only when a reference in the supplied source identifies it.`
 
@@ -225,7 +226,54 @@ func evidenceRecoveryNeeded(f FindingInput, d findingVerificationDecision) bool 
 			return true
 		}
 	}
-	return d.ExternalControllability != "proven" || d.VariableConnectivity != "proven" || d.DangerousCall != "proven" || d.DefenseEffectiveness == "unknown"
+	externalOK := d.ExternalControllability == "proven" ||
+		(d.ExternalControllability == "not_applicable" && findingAllowsBackgroundScheduleExternalNA(f, d))
+	return !externalOK || d.VariableConnectivity != "proven" || d.DangerousCall != "proven" || d.DefenseEffectiveness == "unknown"
+}
+
+var dbProseTokenPattern = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_.]*`)
+
+func normalizeDatabaseRequestSymbols(req EvidenceRequest) []EvidenceRequest {
+	if req.Kind != "database_constraint" && req.Kind != "search_schema" {
+		return []EvidenceRequest{req}
+	}
+	raw := strings.TrimSpace(req.Symbol)
+	if raw == "" {
+		return []EvidenceRequest{req}
+	}
+	if ddlIdentifierSegment.MatchString(raw) {
+		return []EvidenceRequest{req}
+	}
+	tables := extractDatabaseConstraintTables("database_constraint:" + raw)
+	if len(tables) == 0 {
+		cleaned := ddlParenClausePattern.ReplaceAllString(raw, " ")
+		cleaned = ddlPathPattern.ReplaceAllString(cleaned, " ")
+		seen := map[string]bool{}
+		for _, tok := range dbProseTokenPattern.FindAllString(cleaned, -1) {
+			if name, ok := normalizeDDLTableName(tok); ok && !seen[name] {
+				seen[name] = true
+				tables = append(tables, name)
+				if len(tables) >= 4 {
+					break
+				}
+			}
+		}
+	}
+	if len(tables) == 0 {
+		if strings.TrimSpace(req.FilePath) != "" {
+			cleaned := req
+			cleaned.Symbol = ""
+			return []EvidenceRequest{cleaned}
+		}
+		return nil
+	}
+	out := make([]EvidenceRequest, 0, len(tables))
+	for _, table := range tables {
+		copyReq := req
+		copyReq.Symbol = table
+		out = append(out, copyReq)
+	}
+	return out
 }
 
 func recoveryRequests(f FindingInput, d findingVerificationDecision) []EvidenceRequest {
@@ -239,10 +287,11 @@ func recoveryRequests(f FindingInput, d findingVerificationDecision) []EvidenceR
 	if d.VerificationStatus == "confirmed" && len(d.EvidenceRequests) == 0 {
 		return append(nodeRequests, EvidenceRequest{Kind: "source", FilePath: f.FilePath, Line: f.LineNumber})
 	}
-	result := append(nodeRequests, d.EvidenceRequests...)
+	result := append([]EvidenceRequest(nil), nodeRequests...)
 	explicitKinds := map[string]bool{}
 	for _, request := range d.EvidenceRequests {
 		explicitKinds[request.Kind] = true
+		result = append(result, normalizeDatabaseRequestSymbols(request)...)
 	}
 	// Do not spend both recovery rounds on unrelated migrations when the
 	// deterministic hypothesis explicitly needs the quota consumption point.
@@ -265,7 +314,7 @@ func recoveryRequests(f FindingInput, d findingVerificationDecision) []EvidenceR
 			symbol = strings.TrimLeft(strings.TrimSpace(parts[1]), ":")
 		}
 		if recoveryRequestKind(kind) {
-			result = append(result, EvidenceRequest{Kind: kind, Symbol: symbol})
+			result = append(result, normalizeDatabaseRequestSymbols(EvidenceRequest{Kind: kind, Symbol: symbol})...)
 		}
 	}
 	if len(result) == 0 && !findingDecisionHasExternalGap(f, d) && !evidenceCoversLine(f, f.FilePath, f.LineNumber) {
@@ -452,15 +501,53 @@ func hasUnattemptedRecoveryTarget(requests []EvidenceRequest, attempted map[stri
 	return false
 }
 
+func hasAnyUnattemptedRequest(requests []EvidenceRequest, attempted map[string]bool) bool {
+	for _, request := range requests {
+		if recoveryRequestKind(request.Kind) && !attempted[recoveryRequestIdentity(request)] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRemainingRecoveryBudget(f FindingInput, b *EvidenceRecoveryBudget, stage AgentType) bool {
+	if b == nil {
+		return true
+	}
+	if b.perCandidate > 0 {
+		key := evidenceRecoveryBudgetKey(f, stage)
+		b.mu.Lock()
+		used := b.used[key]
+		b.mu.Unlock()
+		return used < b.perCandidate
+	}
+	floor := int64(0)
+	if !isHighRiskFinding(f) {
+		floor = b.highRiskReserve
+	}
+	return b.remaining.Load() > floor
+}
+
+func canFollowUpCommentRepair(f FindingInput, d findingVerificationDecision, input AgentInput, stage AgentType) bool {
+	return input.ResolveFindingEvidence != nil &&
+		normalizeVerificationStatus(d.VerificationStatus) == "needs_review" &&
+		len(d.EvidenceRequests) > 0 &&
+		f.EvidenceRecovery != nil &&
+		len(f.EvidenceRecovery.PendingRequests) > 0 &&
+		hasRemainingRecoveryBudget(f, input.EvidenceRecoveryBudget, stage)
+}
+
 func remainingRecoveryGaps(groups ...[]string) []string {
 	var gaps []string
 	seen := map[string]bool{}
 	for _, group := range groups {
 		for _, gap := range group {
-			if strings.TrimSpace(gap) != "" && !seen[gap] {
-				seen[gap] = true
-				gaps = append(gaps, gap)
+			trimmed := strings.TrimSpace(gap)
+			if trimmed == "" || IsHistoricalSemanticIndexGap(trimmed) || seen[gap] {
+				continue
 			}
+			seen[gap] = true
+			gaps = append(gaps, gap)
 		}
 	}
 	return gaps
@@ -469,22 +556,26 @@ func remainingRecoveryGaps(groups ...[]string) []string {
 // All three verification entry points use this function BEFORE coverage-based
 // tightening. Candidate identity and the original source bundle remain local.
 func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input AgentInput, f FindingInput, d findingVerificationDecision, stage AgentType, sent ...FindingInput) (FindingInput, findingVerificationDecision, AgentInput, error) {
+	var initialRepairSteps []EvidenceRecoveryStep
 	if commentOnlyRejection(f, d) {
 		var err error
 		f, d, err = repairCommentOnlyRejection(ctx, llm, input, f, d, stage)
 		if err != nil {
 			return f, d, input, err
 		}
-		// The integrity repair is exactly one attempt. Do not turn its failure
-		// into another generic recovery loop on the same evidence.
-		return f, d, withImmutableFindingEvidence(input, []FindingInput{f}), nil
+		if !canFollowUpCommentRepair(f, d, input, stage) {
+			// The integrity repair is exactly one attempt. Do not turn its failure
+			// into another generic recovery loop on the same evidence.
+			return f, d, withImmutableFindingEvidence(input, []FindingInput{f}), nil
+		}
+		initialRepairSteps = append(initialRepairSteps, f.EvidenceRecovery.Steps...)
 	}
 	if input.ResolveFindingEvidence == nil || !stageEvidenceRecoveryNeeded(f, d, stage) {
 		return f, d, withImmutableFindingEvidence(input, []FindingInput{f}), nil
 	}
 	d.MissingEvidence = withoutPreviousRecoveryFailure(d.MissingEvidence)
 	f.MissingEvidence = withoutPreviousRecoveryFailure(f.MissingEvidence)
-	trace := EvidenceRecoveryTrace{Version: EvidenceRecoveryPolicy, Stage: string(stage), Mode: "missing_evidence"}
+	trace := EvidenceRecoveryTrace{Version: EvidenceRecoveryPolicy, Stage: string(stage), Mode: "missing_evidence", Steps: initialRepairSteps}
 	// Queue retries reuse this exact source-bound call, not a new lookup round.
 	// Otherwise already-retained source would trigger the novelty gate and stop
 	// recovery before the unsent request ever reached the provider.
@@ -540,19 +631,20 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		// Repair output against the same source without spending a retrieval
 		// round on already supplied files. New explicit targets take precedence.
 		fieldErrors := stageVerificationRepairErrors(f, d, stage)
+		autoMapperRequests := filterPendingAutoRequests(autoMapperQueryFollowupRequests(f, d, fieldErrors, lastSentSource), attempted, failedLookups)
 		fieldSignature := verificationRepairSourceSignature(fieldErrors, lastSentSource)
-		fieldRepair := fieldRepairs < 2 && len(fieldErrors) > 0 && !fieldRepairAttempts[fieldSignature] &&
+		fieldRepair := len(autoMapperRequests) == 0 && fieldRepairs < 2 && len(fieldErrors) > 0 && !fieldRepairAttempts[fieldSignature] &&
 			len(continuation) == 0 && canRepairVerificationFromCurrentSource(f, d)
 
 		if err := ctx.Err(); err != nil {
 			return f, d, validation, err
 		}
 		requests := recoveryRequests(f, d)
-		requests = append(continuation, requests...)
+		requests = append(append(continuation, autoMapperRequests...), requests...)
 		requests = prioritizeExactRecoveryRequests(requests)
 		continuation = nil
 		trace.PendingRequests = append([]EvidenceRequest(nil), requests...)
-		trace.RemainingGaps = append([]string(nil), d.MissingEvidence...)
+		trace.RemainingGaps = remainingRecoveryGaps(d.MissingEvidence)
 		if len(requests) == 0 && !fieldRepair && findingDecisionHasExternalGap(f, d) {
 			trace.StopReason = "external_evidence_required"
 			trace.Blocked = false
@@ -702,6 +794,10 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 				trace.Blocked = false
 				break
 			}
+			if repairKind == "no_actionable_request" && hasUnprefixedProseGap(d.MissingEvidence) {
+				d.MissingEvidence = categorizeUnprefixedProseGaps(d.MissingEvidence)
+				trace.RemainingGaps = remainingRecoveryGaps(d.MissingEvidence)
+			}
 			step.Outcome = "no_new_evidence"
 			trace.Steps = append(trace.Steps, step)
 			trace.StopReason = step.Outcome
@@ -800,6 +896,9 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 		if reconcile {
 			messages[1].Content += "\nBOUNDED RECONCILIATION: the last lookup returned no new source. Map each prior request to the retained source above and decide this candidate from that evidence. A satisfied request must not be repeated. If still missing, identify the exact unresolved fact and real local target or genuine external dependency; do not force confirmation/rejection."
 			messages[1].Content += "\nREQUEST PLAN REPAIR: if the missing fact is a route/caller/producer, select that actual target from the supplied identifiers/imports/registrations, not the same sink interval. A local gap must include evidence_requests; a genuinely deployment-only or external-package gap must use the explicit categorized missing_evidence syntax above and explain the actual boundary. This is not permission to infer safety from absent source."
+			if hasUnprefixedProseGap(d.MissingEvidence) {
+				messages[1].Content += "\nUNACTIONABLE PROSE GAPS: unprefixed free-text prose in missing_evidence cannot drive retrieval. With local source supplied above, either conclude confirmed/rejected, provide exact evidence_requests for a missing local symbol/file, or classify genuine non-local/product boundaries with runtime_configuration:<fact>, cross_repository:<pkg>:<symbol>, external_service:<fact>, or (for logic findings) business_rule:<invariant>."
+			}
 		}
 		if fieldRepair || d.VerificationStatus == "confirmed" || (stage == AgentConfirmer && len(confirmationContractErrors(f, d)) > 0) {
 			errorsJSON, _ := json.Marshal(stageVerificationRepairErrors(f, d, stage))
@@ -963,12 +1062,16 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 			d = next
 			step.Outcome = "incomplete_verification_fields"
 			step.ValidationErrors = stageVerificationRepairErrors(f, next, stage)
+			if autoMapper := filterPendingAutoRequests(autoMapperQueryFollowupRequests(f, next, step.ValidationErrors, packet.References), attempted, failedLookups); len(autoMapper) > 0 {
+				continuation = prioritizeExactRecoveryRequests(append(continuation, autoMapper...))
+				progressing = true
+			}
 			trace.StopReason = step.Outcome
 			trace.Blocked = true
 			trace.PendingRequests = prioritizeExactRecoveryRequests(append(append([]EvidenceRequest(nil), continuation...), recoveryRequests(f, next)...))
 			trace.RemainingGaps = remainingRecoveryGaps(next.MissingEvidence, packet.Gaps)
 			trace.Steps = append(trace.Steps, step)
-			if round < evidenceRecoveryRounds && (fieldRepairs < 2 && !fieldRepairAttempts[verificationRepairSourceSignature(step.ValidationErrors, lastSentSource)] && canRepairVerificationFromCurrentSource(f, next) || hasUnattemptedRecoveryTarget(append(unsuppliedChainNodeRequests(f, next), next.EvidenceRequests...), attempted) || hasUnattemptedRecoveryTarget(continuation, attempted)) {
+			if (round < evidenceRecoveryRounds || (round < recoveryRoundLimit(f, input.EvidenceRecoveryBudget) && progressing)) && (fieldRepairs < 2 && !fieldRepairAttempts[verificationRepairSourceSignature(step.ValidationErrors, lastSentSource)] && canRepairVerificationFromCurrentSource(f, next) || hasUnattemptedRecoveryTarget(append(unsuppliedChainNodeRequests(f, next), next.EvidenceRequests...), attempted) || hasUnattemptedRecoveryTarget(continuation, attempted)) {
 				continue
 			}
 			break
@@ -990,6 +1093,19 @@ func recoverVerificationEvidence(ctx context.Context, llm LLMAdapter, input Agen
 					return f, d, validation, err
 				}
 				validation = withImmutableFindingEvidence(validation, []FindingInput{f})
+				if canFollowUpCommentRepair(f, d, input, stage) &&
+					round < recoveryRoundLimit(f, input.EvidenceRecoveryBudget) &&
+					hasAnyUnattemptedRequest(recoveryRequests(f, d), attempted) {
+					if repairTrace := f.EvidenceRecovery; repairTrace != nil {
+						trace.Steps = append(trace.Steps, repairTrace.Steps...)
+					}
+					trace.PendingRequests = prioritizeExactRecoveryRequests(recoveryRequests(f, d))
+					trace.RemainingGaps = remainingRecoveryGaps(d.MissingEvidence)
+					trace.StopReason = ""
+					trace.Blocked = true
+					progressing = true
+					continue
+				}
 				if repairTrace := f.EvidenceRecovery; repairTrace != nil {
 					trace.Blocked = repairTrace.Blocked
 					trace.StopReason = repairTrace.StopReason
@@ -1244,6 +1360,14 @@ func candidateOnlyExternalOrBusinessRuleGaps(f FindingInput, d findingVerificati
 			return false
 		}
 	}
+	if hasRemainingActionableLocalRequests(f, d, result) {
+		return false
+	}
+	if confirmationCategory(f) == "authorization" && decisionHasBusinessRuleGap(d, trace) {
+		if !authorizationConfigInspectedOrNoPendingAuthRequest(f, d, result, trace) {
+			return false
+		}
+	}
 	count := 0
 	for _, raw := range d.MissingEvidence {
 		if strings.TrimSpace(raw) == "" {
@@ -1266,6 +1390,102 @@ func candidateOnlyExternalOrBusinessRuleGaps(f FindingInput, d findingVerificati
 	return count > 0
 }
 
+func recoveryRequestSatisfied(req EvidenceRequest, statuses []EvidenceRequestStatus) bool {
+	id := recoveryRequestIdentity(req)
+	for _, st := range statuses {
+		if recoveryRequestIdentity(st.Request) != id {
+			continue
+		}
+		switch st.Status {
+		case "supplied", "already_supplied", "external":
+			return true
+		}
+	}
+	return false
+}
+
+func hasRemainingActionableLocalRequests(f FindingInput, d findingVerificationDecision, result EvidenceLookupResult) bool {
+	check := func(reqs []EvidenceRequest) bool {
+		for _, req := range reqs {
+			if !recoveryRequestKind(req.Kind) {
+				continue
+			}
+			if !recoveryRequestSatisfied(req, result.RequestStatuses) {
+				return true
+			}
+		}
+		return false
+	}
+	return check(d.EvidenceRequests) || check(recoveryRequests(f, d))
+}
+
+func isAuthConfigRequestKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "global_auth_config", "policy", "laravel_route", "thinkphp_route", "tenant_plugin":
+		return true
+	}
+	return false
+}
+
+func decisionHasBusinessRuleGap(d findingVerificationDecision, trace EvidenceRecoveryTrace) bool {
+	for _, list := range [][]string{d.MissingEvidence, trace.RemainingGaps} {
+		for _, raw := range list {
+			norm := strings.TrimSpace(raw)
+			if normalized := normalizeMissingEvidence([]string{norm}); len(normalized) == 1 {
+				norm = normalized[0]
+			}
+			if businessRuleGap(norm) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func authorizationConfigInspectedOrNoPendingAuthRequest(f FindingInput, d findingVerificationDecision, result EvidenceLookupResult, trace EvidenceRecoveryTrace) bool {
+	latestAuthStatus := map[string]string{}
+	recordStatuses := func(statuses []EvidenceRequestStatus) {
+		for _, st := range statuses {
+			if isAuthConfigRequestKind(st.Request.Kind) {
+				latestAuthStatus[recoveryRequestIdentity(st.Request)] = st.Status
+			}
+		}
+	}
+	for _, step := range trace.Steps {
+		recordStatuses(step.RequestStatuses)
+	}
+	recordStatuses(result.RequestStatuses)
+	for _, st := range latestAuthStatus {
+		switch st {
+		case "supplied", "already_supplied", "external":
+		default:
+			return false
+		}
+	}
+	for _, list := range [][]EvidenceRequest{d.EvidenceRequests, trace.PendingRequests} {
+		for _, req := range list {
+			if isAuthConfigRequestKind(req.Kind) && !recoveryRequestSatisfied(req, result.RequestStatuses) {
+				return false
+			}
+		}
+	}
+	if len(latestAuthStatus) > 0 {
+		return true
+	}
+	if f.RepositoryEvidence != nil {
+		for _, ref := range f.RepositoryEvidence.References {
+			kind := strings.ToLower(strings.TrimSpace(ref.Kind))
+			file := strings.ToLower(strings.TrimSpace(ref.FilePath))
+			if textContainsAnyAgent(kind, "auth", "security", "middleware", "filter", "policy", "gate", "route", "tenant", "config") ||
+				textContainsAnyAgent(file, "securityconfig", "auth", "filter", "interceptor", "middleware", "kernel.php", "policy") {
+				return true
+			}
+		}
+	}
+	// No uninspected auth config request remains.
+	return true
+}
+
 func isAllowedExternalOrRuleResultMissing(f FindingInput, gap string) bool {
 	return strings.HasPrefix(gap, ExternalEvidenceRequiredPrefix) ||
 		isVendorOutsideSelectionGap(gap) ||
@@ -1281,7 +1501,7 @@ func isExplicitExternalOrBusinessRuleGap(f FindingInput, gap string) bool {
 		norm = normalized[0]
 	}
 	if businessRuleGap(norm) {
-		return findingUsesLogicEvidence(f) && confirmationCategory(f) != "authorization"
+		return findingUsesLogicEvidence(f)
 	}
 	if rest, ok := strings.CutPrefix(norm, "runtime_configuration:"); ok {
 		return strings.Trim(rest, "_ ") != ""
@@ -1290,6 +1510,247 @@ func isExplicitExternalOrBusinessRuleGap(f FindingInput, gap string) bool {
 		return strings.Trim(rest, "_ ") != ""
 	}
 	return false
+}
+
+var (
+	mapperXMLStmtIDPattern   = regexp.MustCompile(`(?is)<(?:select|update|insert|delete)\b[^>]*\bid\s*=\s*["']([^"']+)["']`)
+	mapperCallExprPattern    = regexp.MustCompile(`\b(?:([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	mapperMethodDeclPattern  = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+	javaFieldOrImportPattern = regexp.MustCompile(`\b([A-Z][A-Za-z0-9_]*(?:Mapper|MapperEx|Dao))\s+([a-zA-Z_][A-Za-z0-9_]*)\b`)
+)
+
+func autoMapperQueryFollowupRequests(f FindingInput, d findingVerificationDecision, validationErrors []string, packetRefs []RepositorySourceReference) []EvidenceRequest {
+	if confirmationCategory(f) != "sql" {
+		return nil
+	}
+	missingSQL := false
+	for _, errMsg := range validationErrors {
+		if strings.Contains(errMsg, "mapper_query: missing original executed SQL") {
+			missingSQL = true
+			break
+		}
+	}
+	if !missingSQL {
+		return nil
+	}
+	var allRefs []RepositorySourceReference
+	allRefs = append(allRefs, packetRefs...)
+	if f.RepositoryEvidence != nil {
+		allRefs = append(allRefs, f.RepositoryEvidence.References...)
+	}
+	receiverTypes := map[string]string{}
+	for _, ref := range allRefs {
+		if !strings.HasSuffix(strings.ToLower(ref.FilePath), ".java") {
+			continue
+		}
+		for _, m := range javaFieldOrImportPattern.FindAllStringSubmatch(ref.Code, -1) {
+			if len(m) > 2 {
+				receiverTypes[m[2]] = m[1]
+			}
+		}
+	}
+	type candidateTarget struct {
+		symbol   string
+		method   string
+		filePath string
+		mapper   bool
+	}
+	var targets []candidateTarget
+	seenTarget := map[string]bool{}
+	methodIDs := map[string]bool{}
+	addTarget := func(className, method, filePath string, mapper bool) {
+		method = strings.TrimSpace(method)
+		if method == "" {
+			return
+		}
+		lowerMethod := strings.ToLower(method)
+		switch lowerMethod {
+		case "if", "for", "while", "switch", "catch", "return", "new", "throw",
+			"getparameter", "getheader", "getquerystring", "getattribute",
+			"append", "format", "tostring", "valueof", "equals", "hashcode",
+			"size", "length", "trim", "split", "contains", "isempty", "add", "put", "get", "set",
+			"info", "debug", "warn", "error", "query", "queryforlist", "queryforobject", "execute":
+			return
+		}
+		sym := method
+		if className != "" {
+			sym = className + "#" + method
+		}
+		key := sym + "|" + filePath
+		if seenTarget[key] {
+			return
+		}
+		seenTarget[key] = true
+		methodIDs[method] = true
+		targets = append(targets, candidateTarget{symbol: sym, method: method, filePath: filePath, mapper: mapper})
+	}
+	isMapperJavaPath := func(p string) bool {
+		lower := strings.ToLower(strings.TrimSpace(p))
+		return strings.HasSuffix(lower, "mapper.java") || strings.HasSuffix(lower, "mapperex.java") || strings.HasSuffix(lower, "dao.java")
+	}
+	for _, node := range d.ChainNodes {
+		nodeFile := firstNonEmpty(node.FilePath, f.FilePath)
+		lowerFile := strings.ToLower(strings.TrimSpace(nodeFile))
+		if lowerFile != "" && !strings.HasSuffix(lowerFile, ".java") && !strings.HasSuffix(lowerFile, ".kt") {
+			continue
+		}
+		isSink := normalizeChainRole(node.Role) == "sink" || normalizeChainRole(node.Role) == "effect" || normalizeChainRole(node.Role) == "commit"
+		if !isSink && !isMapperJavaPath(nodeFile) && !strings.Contains(strings.ToLower(node.Name+node.Evidence), "mapper") && !strings.Contains(strings.ToLower(node.Name+node.Evidence), "dao") {
+			continue
+		}
+		targetPath := ""
+		defaultClass := ""
+		if isMapperJavaPath(nodeFile) {
+			targetPath = nodeFile
+			defaultClass = strings.TrimSuffix(strings.TrimSuffix(path.Base(nodeFile), ".java"), ".kt")
+		}
+		for _, m := range mapperCallExprPattern.FindAllStringSubmatch(node.Evidence+"\n"+node.Name, -1) {
+			recv, meth := m[1], m[2]
+			cls := defaultClass
+			mapperMatch := isMapperJavaPath(nodeFile)
+			if recv != "" {
+				if mapped, ok := receiverTypes[recv]; ok {
+					cls = mapped
+					mapperMatch = true
+				} else if lowerRecv := strings.ToLower(recv); strings.HasSuffix(lowerRecv, "mapper") || strings.HasSuffix(lowerRecv, "mapperex") || strings.HasSuffix(lowerRecv, "dao") {
+					cls = strings.ToUpper(recv[:1]) + recv[1:]
+					mapperMatch = true
+				} else if !isSink {
+					continue
+				}
+			} else if isMapperJavaPath(nodeFile) {
+				if decl := mapperMethodDeclPattern.FindStringSubmatch(node.Evidence); len(decl) > 1 {
+					meth = decl[1]
+				}
+			} else if !isSink {
+				continue
+			}
+			addTarget(cls, meth, targetPath, mapperMatch)
+		}
+		if len(targets) == 0 && strings.TrimSpace(node.Name) != "" {
+			name := strings.TrimSpace(node.Name)
+			if left, right, ok := strings.Cut(name, "#"); ok {
+				addTarget(left, right, targetPath, true)
+			} else if left, right, ok := strings.Cut(name, "."); ok {
+				cls := defaultClass
+				mapperMatch := isMapperJavaPath(nodeFile)
+				if mapped, ok := receiverTypes[left]; ok {
+					cls = mapped
+					mapperMatch = true
+				} else if lowerRecv := strings.ToLower(left); strings.HasSuffix(lowerRecv, "mapper") || strings.HasSuffix(lowerRecv, "mapperex") || strings.HasSuffix(lowerRecv, "dao") {
+					cls = strings.ToUpper(left[:1]) + left[1:]
+					mapperMatch = true
+				}
+				addTarget(cls, right, targetPath, mapperMatch)
+			} else if isSink {
+				addTarget(defaultClass, name, targetPath, isMapperJavaPath(nodeFile))
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	var mapperTargets []candidateTarget
+	for _, t := range targets {
+		if t.mapper {
+			mapperTargets = append(mapperTargets, t)
+		}
+	}
+	if len(mapperTargets) > 0 {
+		targets = mapperTargets
+		methodIDs = map[string]bool{}
+		for _, t := range targets {
+			methodIDs[t.method] = true
+		}
+	}
+	for _, ref := range allRefs {
+		if !strings.HasSuffix(strings.ToLower(ref.FilePath), ".xml") {
+			continue
+		}
+		if exec, _ := confirmationXMLStatementByID(ref.Code, methodIDs); exec {
+			return nil
+		}
+		for _, m := range mapperXMLStmtIDPattern.FindAllStringSubmatch(ref.Code, -1) {
+			if len(m) > 1 && methodIDs[strings.TrimSpace(m[1])] {
+				return nil
+			}
+		}
+	}
+	out := make([]EvidenceRequest, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, EvidenceRequest{Kind: "mapper_query", Symbol: t.symbol, FilePath: t.filePath})
+		if len(out) == 4 {
+			break
+		}
+	}
+	return out
+}
+
+func filterPendingAutoRequests(reqs []EvidenceRequest, attempted map[string]bool, failedLookups []string) []EvidenceRequest {
+	if len(reqs) == 0 {
+		return nil
+	}
+	fresh, _ := splitRepeatedFailedLookups(reqs, failedLookups)
+	var out []EvidenceRequest
+	for _, req := range fresh {
+		if !attempted[recoveryRequestIdentity(req)] {
+			out = append(out, req)
+		}
+	}
+	return out
+}
+
+func isUnprefixedProseGap(gap string) bool {
+	trimmed := strings.TrimSpace(gap)
+	if trimmed == "" {
+		return false
+	}
+	if prefix, _, hasColon := strings.Cut(trimmed, ":"); hasColon {
+		p := strings.ToLower(strings.TrimSpace(prefix))
+		if recoveryRequestKind(p) {
+			return false
+		}
+		switch p {
+		case "runtime_configuration", "cross_repository", "external_service", "reflection_target", "business_rule",
+			"external_evidence_required", "outside_scan_selection", "source_not_in_scan",
+			"lookup_source_continuation", "lookup_page_cap", "evidence_closure_incomplete", "unactionable_prose_gap":
+			return false
+		}
+	}
+	for _, r := range trimmed {
+		if r > 127 || r == ' ' {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnprefixedProseGap(gaps []string) bool {
+	for _, gap := range gaps {
+		if isUnprefixedProseGap(gap) {
+			return true
+		}
+	}
+	return false
+}
+
+func categorizeUnprefixedProseGaps(gaps []string) []string {
+	out := make([]string, 0, len(gaps))
+	seen := map[string]bool{}
+	for _, gap := range gaps {
+		val := strings.TrimSpace(gap)
+		if val == "" {
+			continue
+		}
+		if isUnprefixedProseGap(val) {
+			val = "unactionable_prose_gap:" + val
+		}
+		if !seen[val] {
+			seen[val] = true
+			out = append(out, val)
+		}
+	}
+	return out
 }
 
 func hasReferenceNotFoundMissing(missing []string) bool {

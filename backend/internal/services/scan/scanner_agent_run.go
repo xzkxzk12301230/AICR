@@ -546,9 +546,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			recordBusinessChainProgress(db, task, ai.BusinessChainProgress{Planned: len(chainIndex.jobs), Result: ai.BusinessChainResult{Status: "planned"}}, srcScope)
 		}
 	}
-	// Candidate-level verdict resume: decisive Analyzer/Confirmer verdicts of a
-	// paused scan are restored instead of re-spending their model calls.
-	wireAgentVerdictResume(db, task, &input, srcScope)
+	// Candidate-level verdict resume: decisive Analyzer/Confirmer verdicts and
+	// step-level evidence_recovery progress of a paused/warning scan are restored
+	// instead of re-spending model calls or re-fetching repository files.
+	wireAgentVerdictResumeWithResolver(db, task, &input, evidenceResolver, srcScope)
 	if resumeAgent != "" {
 		resumeAgent = resolveResumedAgentStage(resumeAgent, agentFiles, perspectivePlan, scannerCompletedInputs, businessChainRerun, input)
 		agentContext["resume_agent"] = resumeAgent
@@ -1426,12 +1427,36 @@ func agentInputsNeedAnalyzerResume(findings []ai.FindingInput, completed map[str
 	return false
 }
 
+func findingNeedsConfirmerResume(finding ai.FindingInput) bool {
+	if containsAnyString(finding.MissingEvidence,
+		"confirmer_request_failed", "confirmer_parallel_failed",
+		"confirmer_invalid_output", "confirmer_output_missing",
+	) {
+		return true
+	}
+	stage := ""
+	if finding.EvidenceRecovery != nil {
+		stage = strings.ToLower(strings.TrimSpace(finding.EvidenceRecovery.Stage))
+		if stage == string(ai.AgentConfirmer) && finding.EvidenceRecovery.Blocked &&
+			(isRetryableEvidenceRecoveryStop(finding.EvidenceRecovery.StopReason) ||
+				(strings.TrimSpace(finding.EvidenceRecovery.StopReason) == "" &&
+					(len(finding.EvidenceRecovery.Steps) > 0 || len(finding.EvidenceRecovery.PendingRequests) > 0))) {
+			return true
+		}
+	}
+	if (stage == "" || stage == string(ai.AgentConfirmer)) && containsAnyString(finding.MissingEvidence,
+		"evidence_closure_incomplete:request_failed",
+		"evidence_closure_incomplete:queue_retry_exhausted",
+		"evidence_closure_incomplete:invalid_output",
+	) {
+		return true
+	}
+	return false
+}
+
 func agentInputsNeedConfirmerResume(findings []ai.FindingInput) bool {
 	for _, finding := range findings {
-		if containsAnyString(finding.MissingEvidence,
-			"confirmer_request_failed", "confirmer_parallel_failed",
-			"confirmer_invalid_output", "confirmer_output_missing",
-		) {
+		if findingNeedsConfirmerResume(finding) {
 			return true
 		}
 	}
@@ -1450,22 +1475,28 @@ func restoreAnalyzerVerdictsForFailedConfirmer(findings []ai.FindingInput, analy
 	}
 	computedIDs := agentInputCandidateIDs(findings)
 	updated := append([]ai.FindingInput(nil), findings...)
+	mergeForConfirmerRetry := func(verdict, failed ai.FindingInput) ai.FindingInput {
+		restored := verdict
+		restored.RepositoryEvidence = mergeRecoveredRepositoryEvidence(restored.RepositoryEvidence, failed.RepositoryEvidence)
+		if failed.EvidenceRecovery != nil &&
+			(restored.EvidenceRecovery == nil || strings.EqualFold(strings.TrimSpace(failed.EvidenceRecovery.Stage), string(ai.AgentConfirmer))) {
+			restored.EvidenceRecovery = cloneEvidenceRecoveryTrace(failed.EvidenceRecovery)
+		}
+		return restored
+	}
 	for i, finding := range updated {
-		if !containsAnyString(finding.MissingEvidence,
-			"confirmer_request_failed", "confirmer_parallel_failed",
-			"confirmer_invalid_output", "confirmer_output_missing",
-		) {
+		if !findingNeedsConfirmerResume(finding) {
 			continue
 		}
 		rawID := strings.ToLower(strings.TrimSpace(finding.CandidateID))
 		if rawID != "" {
 			if verdict, ok := normalizedCompleted[rawID]; ok && ai.AgentVerdictIsDecisive(verdict.VerificationStatus) {
-				updated[i] = verdict
+				updated[i] = mergeForConfirmerRetry(verdict, finding)
 				continue
 			}
 		}
 		if verdict, ok := normalizedCompleted[computedIDs[i]]; ok && ai.AgentVerdictIsDecisive(verdict.VerificationStatus) {
-			updated[i] = verdict
+			updated[i] = mergeForConfirmerRetry(verdict, finding)
 		}
 	}
 	return updated

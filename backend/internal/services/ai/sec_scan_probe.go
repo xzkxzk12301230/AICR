@@ -8,10 +8,11 @@ import (
 	"time"
 )
 
-// MaxLLMRequestTimeoutSeconds bounds one LLM request. 900 s lets a reasoning
-// model deliver a 48K-token reply at the loaded rate observed on 2026-10-14
-// (see completionTimeoutCeiling); the settings form uses the same limit.
-const MaxLLMRequestTimeoutSeconds = 900
+// MaxLLMRequestTimeoutSeconds bounds one LLM request. 1200 s lets a reasoning
+// model deliver up to a 64K-token reply (or finish slow 32K thinking under
+// gateway load) without premature request timeout (see completionTimeoutCeiling);
+// the settings form uses the same limit.
+const MaxLLMRequestTimeoutSeconds = 1200
 
 // Scan probe deliberately retains the model's default thinking behavior and
 // scan output budget. Only synthetic code is sent; no repository is uploaded.

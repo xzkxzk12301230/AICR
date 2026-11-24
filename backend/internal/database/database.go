@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,12 @@ import (
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+)
+
+const (
+	postMigrateBackfillSettingKey      = "post_migrate_backfill_version"
+	postMigrateBackfillSettingCategory = "system"
+	currentPostMigrateBackfillVersion  = 1
 )
 
 // DB 全局数据库实例
@@ -165,39 +172,82 @@ func RunPostMigrateFixes() {
 		pgVectorAvailable = true
 		log.Println("[AICR] pgvector RAG store enabled")
 	}
-	if err := DB.Exec(`ALTER TABLE audit_logs ALTER COLUMN res_id TYPE text USING res_id::text`).Error; err != nil {
+	if err := DB.Exec(`DO $$ BEGIN
+		IF EXISTS (
+			SELECT 1 FROM information_schema.columns
+			WHERE table_schema = current_schema()
+			  AND table_name = 'audit_logs'
+			  AND column_name = 'res_id'
+			  AND data_type <> 'text'
+		) THEN
+			ALTER TABLE audit_logs ALTER COLUMN res_id TYPE text USING res_id::text;
+		END IF;
+	END $$`).Error; err != nil {
 		log.Printf("[AICR] WARNING: audit_logs.res_id migration failed: %v", err)
 	}
 	if err := DB.Exec(`CREATE INDEX IF NOT EXISTS idx_audit_logs_res_id ON audit_logs(res_id)`).Error; err != nil {
 		log.Printf("[AICR] WARNING: audit_logs.res_id index migration failed: %v", err)
 	}
-	fixes := []string{
+	runVersionedPostMigrateFixes(DB, postMigrateDDLFixes(), postMigrateDataBackfills(), currentPostMigrateBackfillVersion)
+}
+
+// postMigrateDDLFixes contains fast, idempotent schema, default, and index
+// statements that are safe to verify on every startup without scanning tables.
+func postMigrateDDLFixes() []string {
+	return []string{
 		// Finding-track reconciliation uses an updated_at/id cursor; observation
 		// selection is scoped by track and visible scan. Keep recovery JSONB out
 		// of these indexes. Post-migrate fixes run outside a transaction.
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_findings_live_updated_cursor ON findings(updated_at, id) WHERE deleted_at IS NULL`,
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_findings_live_track_scan ON findings(track_id, scan_task_id, created_at, id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_findings_project_scan_task ON findings(project_id, scan_task_id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_llm_usage_events_live_task_id ON llm_usage_events(task_id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_llm_usage_events_live_usage_date ON llm_usage_events(usage_date) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_agent_checkpoints_task_phase_updated ON agent_checkpoints(task_id, phase, updated_at DESC) WHERE deleted_at IS NULL`,
 		`ALTER TABLE scan_tasks ALTER COLUMN status TYPE varchar(40)`,
 		`ALTER TABLE scan_tasks ALTER COLUMN config SET DEFAULT '{}'::jsonb`,
 		`ALTER TABLE scan_tasks ALTER COLUMN quality_metrics_json SET DEFAULT '{}'::jsonb`,
 		`ALTER TABLE scan_tasks ALTER COLUMN benchmark_metrics_json SET DEFAULT '{}'::jsonb`,
-		`UPDATE scan_tasks SET config = '{}'::jsonb WHERE config IS NULL`,
-		`UPDATE scan_tasks SET quality_metrics_json = '{}'::jsonb WHERE quality_metrics_json IS NULL`,
-		`UPDATE scan_tasks SET benchmark_metrics_json = '{}'::jsonb WHERE benchmark_metrics_json IS NULL`,
 		`ALTER TABLE audit_logs ALTER COLUMN detail SET DEFAULT '{}'::jsonb`,
-		`UPDATE audit_logs SET detail = '{}'::jsonb WHERE detail IS NULL`,
 		`ALTER TABLE llm_configs ALTER COLUMN api_key_masked TYPE varchar(120)`,
 		`ALTER TABLE llm_configs ALTER COLUMN embedding_api_key_masked TYPE varchar(120)`,
 		`ALTER TABLE benchmark_runs ALTER COLUMN metrics_json SET DEFAULT '{}'::jsonb`,
-		`UPDATE benchmark_runs SET metrics_json = '{}'::jsonb WHERE metrics_json IS NULL`,
 		`ALTER TABLE instant_analyses ALTER COLUMN findings_json SET DEFAULT '[]'::jsonb`,
-		`UPDATE instant_analyses SET findings_json = '[]'::jsonb WHERE findings_json IS NULL`,
 		`ALTER TABLE agent_events ALTER COLUMN metadata_json SET DEFAULT '{}'::jsonb`,
-		`UPDATE agent_events SET metadata_json = '{}'::jsonb WHERE metadata_json IS NULL`,
 		`ALTER TABLE agent_checkpoints ALTER COLUMN state_json SET DEFAULT '{}'::jsonb`,
-		`UPDATE agent_checkpoints SET state_json = '{}'::jsonb WHERE state_json IS NULL`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_events_task_sequence ON agent_events(task_id, sequence)`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_checkpoints_task_phase_created ON agent_checkpoints(task_id, phase, created_at DESC)`,
+		`ALTER TABLE findings ALTER COLUMN chain_nodes SET DEFAULT '[]'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN data_flow_path SET DEFAULT '[]'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN poc_steps SET DEFAULT '[]'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN "references" SET DEFAULT '[]'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN tags SET DEFAULT '[]'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN verification_result SET DEFAULT '{}'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN finding_metadata SET DEFAULT '{}'::jsonb`,
+		`ALTER TABLE findings ALTER COLUMN cwe TYPE varchar(200)`,
+		`ALTER TABLE findings ALTER COLUMN cve TYPE varchar(100)`,
+		`ALTER TABLE findings ALTER COLUMN cvss_vector TYPE varchar(500)`,
+		`ALTER TABLE finding_review_knowledge ALTER COLUMN cwe TYPE varchar(200)`,
+		`ALTER TABLE findings ALTER COLUMN evidence_json SET DEFAULT '{}'::jsonb`,
+		`ALTER TABLE finding_review_knowledge ALTER COLUMN evidence_json SET DEFAULT '{}'::jsonb`,
+		`ALTER TABLE audit_rule_set_versions ALTER COLUMN rules_json SET DEFAULT '[]'::jsonb`,
+	}
+}
+
+// postMigrateDataBackfills contains one-time historical data repair statements.
+// Running these unconditionally on every container restart scans the entire
+// findings/agent_checkpoints tables (tens of seconds of SLOW SQL with 0 rows
+// updated); they are guarded by post_migrate_backfill_version in system_settings.
+func postMigrateDataBackfills() []string {
+	return []string{
+		`UPDATE scan_tasks SET config = '{}'::jsonb WHERE config IS NULL`,
+		`UPDATE scan_tasks SET quality_metrics_json = '{}'::jsonb WHERE quality_metrics_json IS NULL`,
+		`UPDATE scan_tasks SET benchmark_metrics_json = '{}'::jsonb WHERE benchmark_metrics_json IS NULL`,
+		`UPDATE audit_logs SET detail = '{}'::jsonb WHERE detail IS NULL`,
+		`UPDATE benchmark_runs SET metrics_json = '{}'::jsonb WHERE metrics_json IS NULL`,
+		`UPDATE instant_analyses SET findings_json = '[]'::jsonb WHERE findings_json IS NULL`,
+		`UPDATE agent_events SET metadata_json = '{}'::jsonb WHERE metadata_json IS NULL`,
+		`UPDATE agent_checkpoints SET state_json = '{}'::jsonb WHERE state_json IS NULL`,
 		`WITH keep AS (
 			SELECT DISTINCT ON (task_id) id
 			FROM agent_checkpoints
@@ -213,14 +263,7 @@ func RunPostMigrateFixes() {
 		DELETE FROM agent_checkpoints ac
 		WHERE ac.phase = 'analysis' AND ac.deleted_at IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM keep WHERE keep.id = ac.id)`,
-		`ALTER TABLE findings ALTER COLUMN chain_nodes SET DEFAULT '[]'::jsonb`,
 		`UPDATE findings SET chain_nodes = '[]'::jsonb WHERE chain_nodes IS NULL`,
-		`ALTER TABLE findings ALTER COLUMN data_flow_path SET DEFAULT '[]'::jsonb`,
-		`ALTER TABLE findings ALTER COLUMN poc_steps SET DEFAULT '[]'::jsonb`,
-		`ALTER TABLE findings ALTER COLUMN "references" SET DEFAULT '[]'::jsonb`,
-		`ALTER TABLE findings ALTER COLUMN tags SET DEFAULT '[]'::jsonb`,
-		`ALTER TABLE findings ALTER COLUMN verification_result SET DEFAULT '{}'::jsonb`,
-		`ALTER TABLE findings ALTER COLUMN finding_metadata SET DEFAULT '{}'::jsonb`,
 		`UPDATE findings SET
 			data_flow_path = COALESCE(data_flow_path, chain_nodes, '[]'::jsonb),
 			poc_steps = COALESCE(poc_steps, '[]'::jsonb),
@@ -306,16 +349,10 @@ func RunPostMigrateFixes() {
 				'fingerprint', COALESCE(fingerprint, '')
 			)
 		) WHERE finding_metadata IS NULL OR finding_metadata = '{}'::jsonb`,
-		`ALTER TABLE findings ALTER COLUMN cwe TYPE varchar(200)`,
-		`ALTER TABLE findings ALTER COLUMN cve TYPE varchar(100)`,
-		`ALTER TABLE findings ALTER COLUMN cvss_vector TYPE varchar(500)`,
-		`ALTER TABLE finding_review_knowledge ALTER COLUMN cwe TYPE varchar(200)`,
 		`UPDATE findings SET category = CASE WHEN COALESCE((SELECT value FROM system_settings WHERE key = 'default_language' LIMIT 1), 'zh-CN') = 'en-US' THEN 'Security vulnerability' ELSE '安全漏洞' END WHERE lower(trim(COALESCE(category, ''))) IN ('', 'none', 'null', 'nil', 'n/a', 'na', 'unknown', 'undefined', 'not provided', '未提供', '未知', '无')`,
 		`UPDATE findings SET title = category WHERE lower(trim(COALESCE(title, ''))) IN ('', 'none', 'null', 'nil', 'n/a', 'na', 'unknown', 'undefined', 'not provided', '未提供', '未知', '无')`,
 		`UPDATE findings SET description = CASE WHEN COALESCE((SELECT value FROM system_settings WHERE key = 'default_language' LIMIT 1), 'zh-CN') = 'en-US' THEN 'A security issue was detected at ' || file_path || ':' || line_number::text || '. Review the source evidence, data flow, and verification method.' ELSE '在 ' || file_path || ':' || line_number::text || ' 检测到“' || title || '”，请结合源码证据、数据流和验证方式确认影响。' END WHERE lower(trim(COALESCE(description, ''))) IN ('', 'none', 'null', 'nil', 'n/a', 'na', 'unknown', 'undefined', 'not provided', '未提供', '未知', '无')`,
-		`ALTER TABLE findings ALTER COLUMN evidence_json SET DEFAULT '{}'::jsonb`,
 		`UPDATE findings SET evidence_json = '{}'::jsonb WHERE evidence_json IS NULL`,
-		`ALTER TABLE finding_review_knowledge ALTER COLUMN evidence_json SET DEFAULT '{}'::jsonb`,
 		`UPDATE finding_review_knowledge SET evidence_json = '{}'::jsonb WHERE evidence_json IS NULL`,
 		`UPDATE findings SET
 			status = 'false_positive',
@@ -353,7 +390,6 @@ func RunPostMigrateFixes() {
 		`UPDATE finding_review_knowledge SET scope = 'finding' WHERE scope IS NULL OR scope = ''`,
 		`UPDATE finding_review_knowledge SET source = 'manual_review' WHERE source IS NULL OR source = ''`,
 		`UPDATE audit_rule_sets SET version = 'v1' WHERE version IS NULL OR version = ''`,
-		`ALTER TABLE audit_rule_set_versions ALTER COLUMN rules_json SET DEFAULT '[]'::jsonb`,
 		`UPDATE audit_rule_set_versions SET rules_json = '[]'::jsonb WHERE rules_json IS NULL`,
 		`UPDATE findings SET
 			verification_status = 'not_required',
@@ -366,11 +402,69 @@ func RunPostMigrateFixes() {
 		   AND LOWER(COALESCE(verification_status, 'unverified')) IN ('', 'unverified', 'needs_review')`,
 		FindingBackfillCountSyncSQL(),
 	}
-	for _, fix := range fixes {
-		if err := DB.Exec(fix).Error; err != nil {
-			log.Printf("[AICR] WARNING: post-migrate fix failed: %s: %v", fix, err)
+}
+
+func runVersionedPostMigrateFixes(db *gorm.DB, ddlFixes, dataBackfills []string, targetVersion int) {
+	if db == nil {
+		return
+	}
+	for _, fix := range ddlFixes {
+		if err := db.Exec(fix).Error; err != nil {
+			log.Printf("[AICR] WARNING: post-migrate DDL fix failed: %s: %v", fix, err)
 		}
 	}
+	if len(dataBackfills) == 0 {
+		return
+	}
+	appliedVersion, markerReadable := readPostMigrateBackfillVersion(db)
+	if markerReadable && appliedVersion >= targetVersion {
+		log.Printf("[AICR] Post-migrate historical data backfills already applied (version=%d, target=%d); skipping", appliedVersion, targetVersion)
+		return
+	}
+	allSucceeded := true
+	for _, fix := range dataBackfills {
+		if err := db.Exec(fix).Error; err != nil {
+			allSucceeded = false
+			log.Printf("[AICR] WARNING: post-migrate backfill failed: %s: %v", fix, err)
+		}
+	}
+	if !allSucceeded {
+		log.Printf("[AICR] WARNING: one or more post-migrate backfills failed; version marker %d not recorded so next startup will retry", targetVersion)
+		return
+	}
+	if err := writePostMigrateBackfillVersion(db, targetVersion); err != nil {
+		log.Printf("[AICR] WARNING: failed to record post-migrate backfill version %d in system_settings: %v", targetVersion, err)
+	}
+}
+
+func readPostMigrateBackfillVersion(db *gorm.DB) (int, bool) {
+	if db == nil {
+		return 0, false
+	}
+	var raw string
+	if err := db.Raw(`SELECT value FROM system_settings WHERE key = ? LIMIT 1`, postMigrateBackfillSettingKey).Scan(&raw).Error; err != nil {
+		return 0, false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, true
+	}
+	raw = strings.TrimPrefix(strings.ToLower(raw), "v")
+	version, err := strconv.Atoi(raw)
+	if err != nil || version < 0 {
+		return 0, true
+	}
+	return version, true
+}
+
+func writePostMigrateBackfillVersion(db *gorm.DB, version int) error {
+	if db == nil {
+		return nil
+	}
+	return db.Exec(`INSERT INTO system_settings (key, value, category, updated_at)
+		VALUES (?, ?, ?, now())
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, category = EXCLUDED.category, updated_at = now()`,
+		postMigrateBackfillSettingKey, strconv.Itoa(version), postMigrateBackfillSettingCategory).Error
 }
 
 // FormalFindingSQLPredicate returns the PostgreSQL boolean expression that defines

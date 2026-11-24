@@ -21,21 +21,29 @@ type RuntimeConfig struct {
 	PerTaskBurst      int
 	// FairShareMin: minimum per-task share while several tasks contend for
 	// the provider limit (0 = DefaultFairShareMin, negative = disabled).
-	FairShareMin      int
-	RequestsPerSecond float64
-	Timeout           int
-	Stream            bool
-	Temperature       float64
-	MaxTokens         int
-	ContextWindow     int
-	TopP              float64
-	FrequencyPenalty  float64
-	PresencePenalty   float64
-	ScannerModel      string
-	AnalyzerModel     string
-	ConfirmerModel    string
-	ScannerBatchMax   int
-	Deterministic     bool
+	FairShareMin int
+	// PreserveSharedLimits joins an existing provider-wide concurrency limiter
+	// without overwriting its global/per-task limits or rate interval. Auxiliary
+	// stages (such as post-scan finding remediation) set this so they never
+	// mutate an active scan's concurrency ceiling.
+	PreserveSharedLimits bool
+	// AdapterMaxConcurrent optionally caps concurrent in-flight requests for
+	// this adapter instance independently of the shared provider-wide limiter.
+	AdapterMaxConcurrent int
+	RequestsPerSecond    float64
+	Timeout              int
+	Stream               bool
+	Temperature          float64
+	MaxTokens            int
+	ContextWindow        int
+	TopP                 float64
+	FrequencyPenalty     float64
+	PresencePenalty      float64
+	ScannerModel         string
+	AnalyzerModel        string
+	ConfirmerModel       string
+	ScannerBatchMax      int
+	Deterministic        bool
 	// High-impact review of Critical/High confirmations.
 	AdversarialReview     bool
 	SecondOpinionProvider string

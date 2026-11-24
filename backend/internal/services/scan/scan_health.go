@@ -19,7 +19,7 @@ import (
 // and how verdicts moved since the project's previous scan. On 2026-10-15 a
 // new business_rule category turned 12 rejected IDOR candidates into human
 // review; the verdict drift section reports such a shift on the scan itself.
-const ScanHealthVersion = "scan-health-v3-grouped-gap-summary"
+const ScanHealthVersion = "scan-health-v4-local-incomplete-cross-family-cwe"
 
 // ScanHealthInput is one scan as stored: the task row, its findings, and the
 // checkpoints and events the report reads. Export bundles carry the same data.
@@ -71,16 +71,20 @@ type ScanHealthStage struct {
 }
 
 type ScanHealthChains struct {
-	ExternalUnknownChecks         int               `json:"external_unknown_checks"`
-	PreviousExternalUnknownChecks int               `json:"previous_external_unknown_checks"`
-	Total                         int               `json:"total"`
-	Incomplete                    int               `json:"incomplete"`
-	PreviousIncomplete            int               `json:"previous_incomplete"`
-	Gaps                          []ScanHealthCount `json:"gaps,omitempty"`
-	GapGroups                     []ScanHealthCount `json:"gap_groups,omitempty"`
-	UnknownDimensions             []ScanHealthCount `json:"unknown_dimensions,omitempty"`
-	Calls                         int               `json:"calls"`
-	PreviousCalls                 int               `json:"previous_calls"`
+	ExternalUnknownChecks          int               `json:"external_unknown_checks"`
+	PreviousExternalUnknownChecks  int               `json:"previous_external_unknown_checks"`
+	Total                          int               `json:"total"`
+	Incomplete                     int               `json:"incomplete"`
+	PreviousIncomplete             int               `json:"previous_incomplete"`
+	LocalIncomplete                int               `json:"local_incomplete"`
+	PreviousLocalIncomplete        int               `json:"previous_local_incomplete"`
+	ExternalOnlyIncomplete         int               `json:"external_only_incomplete"`
+	PreviousExternalOnlyIncomplete int               `json:"previous_external_only_incomplete"`
+	Gaps                           []ScanHealthCount `json:"gaps,omitempty"`
+	GapGroups                      []ScanHealthCount `json:"gap_groups,omitempty"`
+	UnknownDimensions              []ScanHealthCount `json:"unknown_dimensions,omitempty"`
+	Calls                          int               `json:"calls"`
+	PreviousCalls                  int               `json:"previous_calls"`
 }
 
 type ScanHealthReport struct {
@@ -122,6 +126,7 @@ type scanHealthFacts struct {
 	repeated        ScanHealthCount
 	chains          ScanHealthChains
 	chainGaps       map[string]*ScanHealthCount
+	localChainGaps  map[string]*ScanHealthCount
 	unknownDim      map[string]*ScanHealthCount
 	lookups         map[string]*ScanHealthCount
 	stages          map[string]float64
@@ -190,7 +195,7 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 	facts := scanHealthFacts{
 		verdicts: map[string]map[string]int{}, locations: map[string]string{}, cwes: map[string]map[string]bool{},
 		recovery: map[string]*ScanHealthCount{}, openGaps: map[string]*ScanHealthCount{},
-		chainGaps: map[string]*ScanHealthCount{}, unknownDim: map[string]*ScanHealthCount{},
+		chainGaps: map[string]*ScanHealthCount{}, localChainGaps: map[string]*ScanHealthCount{}, unknownDim: map[string]*ScanHealthCount{},
 		lookups: map[string]*ScanHealthCount{}, stages: map[string]float64{},
 	}
 	for _, f := range input.Findings {
@@ -331,10 +336,19 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		facts.chains.ExternalUnknownChecks += result.ExternalUnknownChecks
 		if result.Status != "completed" {
 			facts.chains.Incomplete++
+			externalOnly := chainIsExternalOnlyIncomplete(result)
+			if externalOnly {
+				facts.chains.ExternalOnlyIncomplete++
+			} else {
+				facts.chains.LocalIncomplete++
+			}
 			// Same membership basis as the business_chain_audit partial
 			// reason text, so "源码输入窗口不足" etc. agree in both places.
 			for _, gap := range ai.BusinessChainDiagnosticGaps(result) {
 				countInto(facts.chainGaps, gap, "")
+				if !externalOnly {
+					countInto(facts.localChainGaps, gap, "")
+				}
 			}
 		}
 		for _, check := range result.Checks {
@@ -490,10 +504,13 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	report.Chains = now.chains
 	report.Chains.PreviousExternalUnknownChecks = before.chains.ExternalUnknownChecks
 	report.Chains.PreviousIncomplete, report.Chains.PreviousCalls = before.chains.Incomplete, before.chains.Calls
+	report.Chains.PreviousLocalIncomplete = before.chains.LocalIncomplete
+	report.Chains.PreviousExternalOnlyIncomplete = before.chains.ExternalOnlyIncomplete
 	report.Chains.Gaps = sortedHealthCounts(now.chainGaps, before.chainGaps)
 	report.Chains.GapGroups = groupedHealthGaps(report.Chains.Gaps)
 	report.Chains.UnknownDimensions = sortedHealthCounts(now.unknownDim, before.unknownDim)
 
+	var crossFamilyCWEChanges []string
 	if previous != nil {
 		keys := make([]string, 0, len(now.locations))
 		for key := range now.locations {
@@ -516,7 +533,11 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 			// Only a relabelling: no CWE in common. A location that kept one of
 			// its labels while merges added or dropped others is not one.
 			if was, ok := before.cwes[location]; ok && !setsIntersect(was, cwes) {
-				cweChanges = append(cweChanges, fmt.Sprintf("%s：%s → %s", location, sortedSet(was), sortedSet(cwes)))
+				entry := fmt.Sprintf("%s：%s → %s", location, sortedSet(was), sortedSet(cwes))
+				cweChanges = append(cweChanges, entry)
+				if cweChangesCrossContractFamily(was, cwes) {
+					crossFamilyCWEChanges = append(crossFamilyCWEChanges, entry)
+				}
 			}
 		}
 		sort.Strings(cweChanges)
@@ -524,6 +545,10 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 			cweChanges = cweChanges[:healthChanges]
 		}
 		report.CWEChanges = cweChanges
+		sort.Strings(crossFamilyCWEChanges)
+		if len(crossFamilyCWEChanges) > healthChanges {
+			crossFamilyCWEChanges = crossFamilyCWEChanges[:healthChanges]
+		}
 	}
 	for _, name := range stageOrder {
 		if minutes, ok := now.stages[name]; ok {
@@ -574,16 +599,20 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "recovery_incomplete", Title: fmt.Sprintf("自动补证未完成 %d 个", blocked),
 			Detail: "按结束原因分组见“补证结束原因”。", Examples: blockedExamples})
 	}
-	if report.Chains.Incomplete > 0 {
+	if report.Chains.LocalIncomplete > 0 {
+		localGapGroups := groupedHealthGaps(sortedHealthCounts(now.localChainGaps, before.localChainGaps))
 		var gaps []string
-		for _, gap := range report.Chains.GapGroups[:min(10, len(report.Chains.GapGroups))] {
+		for _, gap := range localGapGroups[:min(10, len(localGapGroups))] {
 			if gap.Count > 0 {
 				gaps = append(gaps, fmt.Sprintf("%s %d", gap.Key, gap.Count))
 			}
 		}
-		title := fmt.Sprintf("业务链未完成 %d/%d 条", report.Chains.Incomplete, report.Chains.Total)
+		title := fmt.Sprintf("业务链本地未完成 %d/%d 条", report.Chains.LocalIncomplete, report.Chains.Total)
 		if previous != nil {
-			title += fmt.Sprintf("（上次 %d 条）", report.Chains.PreviousIncomplete)
+			title += fmt.Sprintf("（上次 %d 条）", report.Chains.PreviousLocalIncomplete)
+		}
+		if report.Chains.ExternalOnlyIncomplete > 0 {
+			title += fmt.Sprintf("（另有 %d 条仅缺外部/部署证据）", report.Chains.ExternalOnlyIncomplete)
 		}
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_incomplete", Title: title, Detail: strings.Join(gaps, "，")})
 	}
@@ -601,12 +630,17 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				Detail: "若调用次数未增加，多为与其他扫描共享并发槽位时的排队。"})
 		}
 	}
-	if len(report.CWEChanges) > 0 {
-		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "cwe_label_change", Title: fmt.Sprintf("同一位置的 CWE 标签与上次不同 %d 处", len(report.CWEChanges)),
-			Detail: "验证合同若随 CWE 选择，标签变化会改变结论。", Examples: firstStrings(report.CWEChanges, healthExamples)})
+	if len(crossFamilyCWEChanges) > 0 {
+		report.Alerts = append(report.Alerts, ScanHealthAlert{
+			Level:    "info",
+			Kind:     "cwe_label_change",
+			Title:    fmt.Sprintf("同一位置的跨类别 CWE 标签与上次不同 %d 处", len(crossFamilyCWEChanges)),
+			Detail:   "验证合同随 CWE 类别选择，跨类别标签变化可能影响结论；同类别 CWE 互换仅保留在报告 JSON 中。",
+			Examples: firstStrings(crossFamilyCWEChanges, healthExamples),
+		})
 	}
 	if report.Chains.ExternalUnknownChecks > 0 {
-		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_external_evidence", Title: fmt.Sprintf("%d 个业务链检查依赖外部或部署证据", report.Chains.ExternalUnknownChecks), Detail: "这些检查仍计入未闭合覆盖；补充指定的外部事实后复核，重复检索相同源码不能解决该缺口。"})
+		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "chain_external_evidence", Title: fmt.Sprintf("%d 个业务链检查依赖外部或部署证据", report.Chains.ExternalUnknownChecks), Detail: "这些检查仍计入未闭合覆盖；补充指定的外部事实后复核，重复检索相同源码不能解决该缺口。"})
 	}
 	rank := map[string]int{"high": 0, "medium": 1, "info": 2}
 	sort.SliceStable(report.Alerts, func(i, j int) bool { return rank[report.Alerts[i].Level] < rank[report.Alerts[j].Level] })
@@ -696,8 +730,8 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 		}
 	}
 	writeCounts("补证结束原因", r.Recovery)
-	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条，未完成 %d 条（上次 %s 条）；调用 %d 次（上次 %s 次）。\n",
-		r.Chains.Total-r.Chains.Incomplete, r.Chains.Total, r.Chains.Incomplete, was(r.Chains.PreviousIncomplete), r.Chains.Calls, was(r.Chains.PreviousCalls))
+	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条，未完成 %d 条（其中本地未完成 %d 条，仅缺外部/部署证据 %d 条；上次 %s 条）；调用 %d 次（上次 %s 次）。\n",
+		r.Chains.Total-r.Chains.Incomplete, r.Chains.Total, r.Chains.Incomplete, r.Chains.LocalIncomplete, r.Chains.ExternalOnlyIncomplete, was(r.Chains.PreviousIncomplete), r.Chains.Calls, was(r.Chains.PreviousCalls))
 	writeCounts("业务链未完成原因（按缺口代码分组，前 10 项）", r.Chains.GapGroups[:min(10, len(r.Chains.GapGroups))])
 	b.WriteString("\n分组统计是缺口出现次数，可重叠，不等于独立任务数。完整路径、符号与计数保留在报告 JSON 的 business_chains.gaps 中。\n")
 	writeCounts("业务链未知维度", r.Chains.UnknownDimensions)
@@ -802,4 +836,135 @@ func healthVerdictFamilies(rows []ScanHealthVerdicts) []ScanHealthVerdicts {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Class < out[j].Class })
 	return out
+}
+
+func healthBusinessChainGapCode(gap string) string {
+	code, _, _ := strings.Cut(strings.TrimSpace(gap), ":")
+	for {
+		next := strings.TrimPrefix(strings.TrimPrefix(code, "chain_repair_"), "chain_plan_")
+		if next == code {
+			return code
+		}
+		code = next
+	}
+}
+
+func healthBusinessChainStopKind(code string) string {
+	if strings.HasPrefix(code, "provider_finish_") {
+		return "request"
+	}
+	switch code {
+	case "chain_round_limit":
+		return "round_limit"
+	case "chain_request_budget", "chain_provider_request_budget", "chain_token_budget":
+		return "request_budget"
+	case "checkpoint_write_failed":
+		return "checkpoint"
+	case "unclosed_business_checks":
+		return "unclosed"
+	case "chain_external_evidence_required":
+		return "external_evidence"
+	case "chain_source_not_in_scan":
+		return "source_not_in_scan"
+	case "no_new_chain_source":
+		return "no_new"
+	case "chain_output_truncated":
+		return "output"
+	case "invalid_chain_response", "invalid_check_contract":
+		return "contract"
+	case "chain_input_limit", "input_limit":
+		return "input"
+	case "stage_interrupted", "lookup_cancelled", "context_canceled":
+		return "interrupted"
+	case "queue_stalled", "provider_timeout", "gateway_or_transport", "provider_error":
+		return "request"
+	}
+	return ""
+}
+
+func healthBusinessChainPrimaryReason(result ai.BusinessChainResult) string {
+	present := map[string]bool{}
+	for _, gap := range result.Gaps {
+		present[healthBusinessChainStopKind(healthBusinessChainGapCode(gap))] = true
+	}
+	for _, kind := range []string{"checkpoint", "request_budget", "round_limit", "input", "interrupted", "output", "contract", "request", "source_not_in_scan", "no_new", "external_evidence", "unclosed"} {
+		if present[kind] {
+			return kind
+		}
+	}
+	return "source"
+}
+
+// chainIsExternalOnlyIncomplete aligns with ai.BusinessChainAudit's external-only
+// classification: every unknown check is validated as external/deployment scope
+// and the job's primary stop reason is external_evidence.
+func chainIsExternalOnlyIncomplete(result ai.BusinessChainResult) bool {
+	if result.Status == "completed" || len(result.Checks) == 0 {
+		return false
+	}
+	unknown := 0
+	for _, check := range result.Checks {
+		if check.Status == "unknown" {
+			unknown++
+		}
+	}
+	return healthBusinessChainPrimaryReason(result) == "external_evidence" && result.ExternalUnknownChecks == unknown
+}
+
+// healthCWEContractFamily aligns with ai.findingEvidenceContract / confirmationCategory.
+func healthCWEContractFamily(cwe string) string {
+	switch strings.ToUpper(strings.TrimSpace(cwe)) {
+	case "CWE-89":
+		return "sql"
+	case "CWE-200", "CWE-209", "CWE-215", "CWE-532", "CWE-598":
+		return "disclosure"
+	case "CWE-639", "CWE-862", "CWE-863", "CWE-306", "CWE-285", "CWE-284", "CWE-287":
+		return "authorization"
+	case "CWE-840", "CWE-841", "CWE-837", "CWE-799", "CWE-662", "CWE-472", "CWE-915", "CWE-362", "CWE-367":
+		return "business_state"
+	case "CWE-16", "CWE-256", "CWE-295", "CWE-312", "CWE-319", "CWE-321", "CWE-325", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-347", "CWE-489", "CWE-614", "CWE-759", "CWE-760", "CWE-780", "CWE-798", "CWE-916", "CWE-1004":
+		return "intrinsic"
+	case "CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-74", "CWE-77", "CWE-78", "CWE-79", "CWE-90", "CWE-91", "CWE-93", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-117", "CWE-434", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-918", "CWE-943", "CWE-1336":
+		return "taint"
+	default:
+		return "taint"
+	}
+}
+
+// cweChangesCrossContractFamily reports whether a CWE relabelling crosses
+// confirmationCategory contract families. Same-family swaps (e.g. CWE-639 <->
+// CWE-862, CWE-362 <-> CWE-662) and unauthorized-actor access/exposure swaps
+// (CWE-284/CWE-285/CWE-639/CWE-862/CWE-863 <-> CWE-200) remain in JSON details
+// without triggering a noisy alert.
+func cweChangesCrossContractFamily(before, after map[string]bool) bool {
+	if len(before) == 0 || len(after) == 0 {
+		return false
+	}
+	beforeFamilies := make(map[string]bool, len(before))
+	afterFamilies := make(map[string]bool, len(after))
+	for cwe := range before {
+		beforeFamilies[healthCWEContractFamily(cwe)] = true
+	}
+	for cwe := range after {
+		afterFamilies[healthCWEContractFamily(cwe)] = true
+	}
+	if setsIntersect(beforeFamilies, afterFamilies) {
+		return false
+	}
+	isAuthzOrUnauthorizedExposure := func(cwes map[string]bool) bool {
+		for cwe := range cwes {
+			upper := strings.ToUpper(strings.TrimSpace(cwe))
+			if upper == "CWE-200" {
+				continue
+			}
+			if healthCWEContractFamily(upper) != "authorization" {
+				return false
+			}
+		}
+		return true
+	}
+	if isAuthzOrUnauthorizedExposure(before) && isAuthzOrUnauthorizedExposure(after) {
+		return false
+	}
+	return true
 }

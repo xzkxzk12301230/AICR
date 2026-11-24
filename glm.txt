@@ -1,62 +1,131 @@
-scan-tasks-since-1122-0100 告警分析报告
-一、总体结论：这是三个月来最健康的一批，64224e0 修复生效了
-先把对照表放上（本次扫描跑在 11-22 00:57 的 commit 64224e0 上，正是按上一轮分析方向修的：恢复“经验证的缺失”闭合授权 + host 兜底 DDL 检索 + callers/检索大改）：
+scan-tasks-since-1123-0040 告警分析报告
+一、总体：告警质量继续改善，但代价是耗时翻倍
+本批跑在 961c300（11-23 00:28，local working tree 同步）。
 
-项目	上批（1120）	本批（1122）	状态
-java	3/30	0/30，0 个 unknown	completed，完全干净
-idurar	20/91	1/91	基本干净
-monica	143/540	39/540	大幅收敛
-jshERP	67/419	46/419（另加 4 个网络失败单元）	收敛 + 新增网络问题
-我逐个解析了 business_chain_state 检查点，重建数字与告警一致（monica：external=21、no_new=9、unclosed=5、round_limit=3、contract=1，unknown=63）。两个关键健康信号：monica 的 not_applicable 从 1369→1562（缺失授权生效的直接证据）、候选数从 169→322（unknown 转化为决策而非丢候选）；jshERP 的 transaction_boundary unknown 从 11+ 降到 1（依赖/架构事实改进生效）。修复路线被证实有效——上次的“一次性方案”已经在兑现。
+项目	1120	1122	1123	状态
+java	3/30	0/30	0/30	completed，无 unknown
+idurar	20/91	1/91	1/91	completed
+monica	143/540	39/540	25/540	with_warnings
+jshERP	67/419	46/419	34/419	with_warnings
+总耗时 jshERP	—	437 min	1030 min（↑136%）	
+总耗时 monica	—	384 min	726 min（↑89%）	
+业务链未完成继续单调下降（143→39→25，67→46→34），unknown 维度全线下降（monica idempotency 32→18、transaction 15→13；jshERP object_ownership 24→21、state_transition 15→7）。这意味着告警数字的好转是真的。 但本批引入了一个新的、更严重的代价：扫描时长翻倍，Confirmer 阶段从 70 分钟涨到 514 分钟。
 
-本批剩余问题分四类，按优先级：
+二、根因（本批核心）：AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS=32768 与 900 秒超时叠加，形成恶性循环
+证据链（全部来自日志量化）
+961c300 做了一件看起来对症的事：把验证类初始输出预算从 16384 提升到 32768（.env.example 新注释：“直接设为 32768，可消除 Qwen3-235B 16K 思考预算耗尽截断”），并把恢复策略从 v13 改为 v14（先升到 standard 再关 thinking、attempt >= 2 放宽到 >= 4）。
 
-二、问题 1（新出现，最优先）：SEC LLM 网关明文 HTTP 被 WAF/IPS 重置
-这是本批唯一的新增硬故障，全部集中在 jshERP（task 8529cc30），我逐条核对了重试日志：
+预算确实生效且确实解决了截断：
 
-时间	阶段	结果
-01:17–01:29	analyzer 单元 aicr-cb9e52d5d639	两轮各 4 次重试全部 RST（write 侧）+ 1 次 502，最终失败
-02:09–02:11	专项视角补扫 code_execution#1	4 次重试（read 侧 RST）耗尽，200 个中失败 1
-02:15–02:19	专项视角补扫 code_execution#2	4 次重试耗尽，失败 2
-07:32–07:33	confirmer 同一单元（ComputerInfo.java:50）	4 次重试耗尽，失败
-判定为内容触发的确定性 RST，不是网络抖动，依据有三：同一单元在 analyzer 和 confirmer 两个阶段、相隔 6.5 小时都被重置（aicr-cb9e52d5d639c756d0bc）；每次重试都是新连接新端口仍被重置；重置发生在 write（请求体上传中）和 read 两个方向，符合网关对 payload 做内容检查后主动 RST 的特征。重试梯度（2s→1m→2m）约 3 分钟耗尽，对“内容触发”型阻断无效——内容不变，重试永远撞同一堵墙。平台已经在 token_budget.go:457 自动附上了 WAF 提示，且 agent_scanner.go:409 对 scanner 阶段有“RST 后拆小批次”的补救，但 analyzer/confirmer/专项视角没有同等机制，所以一旦触发就是单元级永久失败。
+指标	1122	1123
+confirmer max_output_tokens=32768 占比	1880/(8665+1880) ≈ 18%	8796/9400 ≈ 94%
+confirmer completion_tokens p90	16384（顶到上限）	32768（仍顶到上限）
+confirmer thinking_disabled_result 次数	978	647（↓34%）
+confirmer 超时后仍拿不到结论	—	647/647 中 646 answered
+也就是说：截断问题被压下去了（关 thinking 的降级重试少了 1/3），但思考量并没有减少，只是给了它更大的空间去思考。
 
-解决方案（按见效速度）：
+代价是延迟失控（这是真正的缺陷所在）：
 
-运维侧，立即可做：docs/guides/SEC_LLM_PROVIDER.md 明确写了两点出路——(a) 公司提供 HTTPS 代理入口，在系统设置 → AI 引擎配置里直接填 HTTPS 地址即可，不用改代码；(b) 网络组为 /apigateway/SEDTAIGC/sec-llm-api/ 路径配置 WAF/IPS 白名单（放行大 POST body、对该路径豁免代码内容规则）。二选一即可根治。
-短期止血：对 jshERP 单独重跑一次（失败单元会被重试），4 个失败单元可闭合；当前机制不会自动补跑失败单元，所以需要手动重扫。
-平台侧（后续）：给 analyzer/confirmer/专项视角补上 scanner 同款的 peer-reset 降级重试（缩小上下文重试），并在扫描收尾加一轮“失败单元清扫重跑”。
-三、问题 2：monica 剩余 39 个——性质已经从“缺陷”变成“证据边界”
-逐个看了 39 个任务，构成如下：
+Confirmer 延迟	1122	1123
+p50	30s	60s（↑100%）
+p90	100s	475s（↑375%）
+p99	130s	900s（顶到超时）
+≥890s 调用数	0	28
+命中 context deadline exceeded	0	49
+分小时看更清楚：01h p50=13s → 09h p50=87s → 10h p50=123s → 14h p50=347s。延迟是逐步恶化的，不是一开始就慢。
 
-21 个 external_evidence——质量比上批高很多：unknown 理由里已经出现“（主机确认无全局幂等中间件）”这样的引用，说明恢复授权生效。剩余外部依赖分三类：
+恶性循环的机制（这是最需要修的逻辑问题）
+关键在 concurrency_limiter.go:534-541：
 
-产品业务规则（主流）：如“重复提交是否允许同名 vault 取决于产品规则”——这类事实本地永远无法判定，是上轮说的“物理边界”；
-vendor 包内部：Fortify 的 NewPasswordController/PasswordBroker 在 laravel/fortify 里，扫描范围外；
-1 个 host 已验证无 DDL：external_evidence_required:database_constraint:address_book_subscriptions——新加的 auto-DDL 兜底已触发并确认扫描范围内无该表建表语句。值得人工核对一次：monica 仓库若其实有该迁移，则是 DDL fallback 匹配遗漏；若真没有，判定正确。
-9 个 no_new——我抽查了 3 个“方法体缺失”案例（VaultCompanyController::show、VaultSettingsController::update、PersonalizeModulesController::store），并拉取了 GitHub 上的真实源文件对照：真实文件只有 27 行、只有 index() 方法，host 交付的 1-24 行窗口是完整的。也就是说这不是检索缺陷，而是模型误读了路由绑定（引用了控制器里不存在的方法），反复索要同一个完整文件，host 正确报“无新增源码”后停止。这类任务的正确闭合方式是按“路由指向不存在的方法”给出观察性结论，而不是继续检索。
 
-9 个其他：unclosed=5、budget=3（12 轮耗尽，DAV 导入链确实长）、contract=1。
+pressure = limiterPressureError(requestErr)
+if pressure {
+    l.effectiveLimit = max(1, l.effectiveLimit/2)   // 减半
+    l.pressureUntil = now.Add(10 * time.Second)
+}
+context deadline exceeded（900 秒超时）被判定为 provider_pressure=true，于是并发减半。而复位的条件是“连续 6 次健康成功才 +1”（:542-547），且 10 秒压力窗口内不增长。
 
-方案：不变——上轮的“部署事实清单入口”（业务规则问卷 + vendor 源码通道）能让这 39 个里约 30 个闭合；剩下的靠模型对“路由→不存在方法”这类死路由的观察性结论授权。这批已经不需要新的检索侧修复。
+日志精确记录了这条坠落轨迹（task 99e93fdd）：
 
-四、问题 3：jshERP 剩余 46 个——对象归属/租户隔离为主，混合模型计划性失败
-unknown 维度：object_ownership 24、tenant_isolation 15（全部 external）、state_transition 15、idempotency 14。cross_repository 的 TenantSqlParser unknown 基本消失（transaction_boundary 只剩 1），64224e0 的依赖事实改进生效。
-细因里 repeated_failed_lookup=10、reference_not_found=8：callers 解析在 QueryUtils#order、AccountHeadExample#setOrderByClause 等目标上反复未命中。
-29 个被阻塞候选：我重建了 traces——21 个 no_new_evidence + 4 个 no_unattempted_targets + 2 个 incomplete_verification_fields，其中约 13 个是“本轮未提出新的可执行本地检索目标”：模型在最后轮说不出要取什么，属模型规划失败而非检索缺陷；另有 1 个是“分析与确认模型请求均失败”（即上述网络问题），重跑网络恢复后会自动闭合。
-新高优告警“所请求的声明行未返回”：全量只有 1 处 declaration_not_delivered——translate.js:234 的 set 声明没在返回页里。translate.js 是 1.2 万行大文件，整文件请求分页后首页窗口没覆盖声明行。1120 批的 4 处 symbol_not_in_delivered_source 已修复消失，只剩这个大文件分页排序问题：整文件请求应优先返回“声明区段”而非纯页头。方案：分页窗口选择时把已声明符号所在页排在前面。
-五、其他告警定性
-CWE 标签漂移 40 处（monica/jshERP）：决策路径恢复授权后结论自然漂移，属预期波动，再观察一批；若下批仍漂移，考虑对 verdict cache 的 key 加入 policy 版本。
-monica 驳回被完整性检查重开 1 个：防误杀机制正常工作，非缺陷。
-“无法在源码内判定类突增：cross_repository”（monica）：monica 的 cross_repository 缺口转向 Fortify/vendor 边界，与“业务规则残留”同源。
-导出日志里告警文本乱码（GBK mojibake）：是导出工具的编码问题，不是平台产生的内容问题，顺手修导出脚本即可。
-六、行动清单（按优先级）
-#	动作	类型	消除的告警
-1	SEC 网关切 HTTPS 或加 WAF 白名单（配置/网络操作，无需改代码）	运维	3 条阶段失败告警 + 1 个候选阻塞
-2	重跑 jshERP 失败单元	运维	同上剩余部分
-3	analyzer/confirmer/perspective 补 peer-reset 降级重试 + 收尾失败单元清扫	平台小改	未来同类故障
-4	大文件整文件请求优先返回声明窗口	平台小改	1 处 declaration_not_delivered
-5	部署事实清单入口（业务规则问卷 + vendor 源码通道）	产品/平台	monica ~30、jshERP ~20 个未完成
-6	人工核对 address_book_subscriptions DDL 是否真缺	验证项	确认 auto-DDL 判定正确性
-7	金丝雀指纹门禁（上轮建议）	工程流程	防止下批提示词改动回归
-一句话总结：64224e0 把“打地鼠”阶段终结了——业务链未完成塌缩到 39/46/1/0，且剩余部分的构成第一次与“证据边界”理论吻合；本批唯一的新硬故障是 SEC 网关的明文 HTTP 被 WAF 重置，属于一次网络/配置动作就能根治的运维问题，而不是又一个新的代码缺陷类。
+
+09:52:15  effective_limit 20→10   provider_pressure=true  provider_latency_ms=900003
+09:52:21  effective_limit 10→5    provider_pressure=true  provider_latency_ms=900004
+09:54:46  effective_limit 5→2     provider_pressure=true  provider_latency_ms=900002
+effective_limit 分布印证：1122 有 1847/1861 次是 20；1123 只有 790 次是 20，而 12 出现 337 次、1-11 各几十次、甚至出现过 1 和 2。
+
+这是一个自激振荡：预算从 16K 提到 32K → 模型思考时间接近翻倍 → 少数调用触到 900 秒超时 → 限流器误判为“上游容量不足”把并发减半 → 同样数量的调用要排队更久 → 队列等待 + 更长单次思考 → 更多调用触到 900 秒 → 继续减半 → 直到并发降到 1-2 → 整个 Confirmer 阶段变成串行 514 分钟。
+
+注意 concurrency_limiter.go:526-528 的注释明确写着：“A slow SUCCESS is not provider saturation... halving on success collapsed concurrency to one and caused hundreds of requests to expire without ever reaching the gateway”——这个 bug 在成功路径上修过了，但超时路径（context deadline exceeded）没修，而 32K 预算恰好把超时路径变成了高频路径。这就是同一个坑换了个入口重新掉进去。
+
+另外 pressureUntil 只有 10 秒，但 provider_latency_ms=900000 说明单个调用要 15 分钟——退避窗口比故障持续时间短两个数量级，恢复速度（6 次成功 +1）根本追不上故障产生速度（一次超时减半）。这是数学上的必然崩溃。
+
+为什么只有 jshERP/monica 中招
+idurar（p90 101s）和 java（p90 40s）稳定。差别在输入规模：jshERP confirmer 输入 p50=65074 tokens、monica p50=53748，而 idurar 24678、java 16699。思考量与输入规模强相关，只有大项目在大预算下才会思考到 900 秒。所以这不是“所有扫描变慢”，而是“大项目的 Confirmer 在 32K 预算下必然超时并触发限流崩溃”。
+
+三、问题 2（新出现）：jshERP 首次出现 source_window 缺口 36 个
+961c300 给 repository_evidence_page_cap.go 加了路由文件分页反馈（无类方法声明时改列路由区间）、scanner_agent_run.go 加了 309 行、repository_evidence_javascript.go 加了 335 行。副作用是：
+
+source_window 缺口从 0 突增到 36（1122 全批为 0），典型如 OtherInList.vue|121|180、PurchaseInList.vue|181|240 等精确区间没被交付；
+source_window_capped 6 个、lookup_page_cap 3 个、chain_navigation_window 1 个；
+1 个任务因 12 轮耗尽（BillListMixin.js + 6 个 Vue 区间仍未闭合）。
+即：新的分页/窗口逻辑对 Vue 大文件（jshERP 前端） 区间交付不够，模型反复请求区间却拿不到，把本已收敛的 no_new 又抬回 16（1122 是 13）。这是新引入的检索侧回归，可以用上次的 lookupreplay 语料直接复现。
+
+四、问题 3：jshERP 的 callers 检索仍系统性失败
+16 个 no_new 中 11 个是 callers 请求，且集中在同一类模式：
+
+
+repeated_failed_lookup:callers|com.jsh.erp.service.DepotHeadService#updateDepotHead
+repeated_failed_lookup:callers|com.jsh.erp.datasource.mappers.UserBusinessMapper#updateByExample
+reference_not_found:com.jsh.erp.service.OrgaUserRelService#updateOrgaUserRel(JSONObject,HttpServletRequest)
+inventory_not_found: OrgaUserRelController
+两个具体缺陷：
+
+带参数签名的方法名（updateOrgaUserRel(JSONObject,HttpServletRequest)）无法解析为声明——reference_not_found 说明签名串被当成符号整体匹配；
+OrgaUserRelController 整类查不到（inventory_not_found 连续 3 个任务都在找它），同时 lexical_references=0。要么该 Controller 确实不在扫描清单里，要么 symbols 索引漏了它——这直接导致 3 个任务的 object_ownership 检查无法闭合（“无法确定 id 是否来自外部可控参数”）。
+这是一条可验证的具体缺陷：OrgaUserRelController 到底在不在 jshERP 源码里？如果存在而不在索引中，就是 index 漏项；如果不存在，就是模型的路径幻觉，应给出“该类不存在”的确定性反馈而不是 inventory_not_found。
+
+五、问题 4：被阻塞候选 26 个（jshERP）— 4 个是网络失败
+停止原因	jshERP 1123	monica 1123
+no_new_evidence	13	12
+request_failed	4	0
+no_unattempted_targets	2	1
+incomplete_verification_fields	1	2
+integrity_repair_incomplete	0	1
+request_failed 的 4 个（OrganizationController.java:84、MsgService.java:105 等）是纯网络失败，重扫即闭合。 no_new_evidence 13 个里，OrderUtils.java:26、UserBusinessMapper.xml:50 等仍是 callers 检索失败导致（与问题 3 同源）。 monica 12 个 no_new 中，多个是“重复请求已确认未命中”后模型仍不闭合（TelegramWebhookController、invitation.blade.php），属模型规划问题，与 1122 同类。
+
+六、其余告警定性
+monica cross_repository 突增：25/540 中 14 个 external，open_gap 里 cross_repository 指向 Uploadcare 外部服务与 laravel/fortify——这是正确的“外部边界”标注，不是缺陷。
+monica external_evidence_required:database_constraint 2 个（address_book_subscriptions、content）：auto-DDL 兜底已触发。上次建议人工核对 address_book_subscriptions 是否真缺 DDL——本批又出现，建议这一项落实核对。
+idurar runtime_configuration 2→5 突增：绝对值只有 5，属小样本波动；告警本身归类正确。
+jshERP“小样本待复核分布变化”+ CWE 漂移 40 处：模型决策路径在预算变化后自然漂移，预期内。
+1122 的 SEC 网关 WAF 重置问题：本批 connection reset 只有 6 次且全部是前端轮询 API（/api/v1/scans/.../findings），LLM 侧的 gateway_content_reset 已从 4 降到 4 但无单元失败——说明 WAF 侧有改善或运气较好，仍需落实 HTTPS/白名单。
+jshERP 现有 3 个通讯异常单元：error_msg 里仍有“专项视角补扫 2/200 失败”，与问题 4 网络请求失败同源。
+七、具体解决方案（按优先级，均不需要改产品逻辑）
+P0 — 立即止血：拆开“超时”与“容量不足”两种退避（治耗时翻倍）
+现在的 limiterPressureError 把 context deadline exceeded 当作 provider 过载。这是本批耗时翻倍、并会持续恶化的唯一机械原因。 建议：
+
+区分故障类型：客户端 deadline 超时（context.DeadlineExceeded 且 provider_latency_ms ≈ timeout_ms）应视为“单请求太慢”，只对该请求降级（缩小预算/关 thinking 重试），不扣减全局并发。只有上游明确返回 429/503/连接拒绝才是容量信号。
+退避窗口按故障时长自适应：pressureUntil 至少应覆盖一次超时时长（900s），而不是固定 10 秒；或者干脆引入“连续 N 次超时才降档、单次超时不降档”。
+降档粒度：/2 改成 /4 降到某个下限（比如 perTaskLimit）后停止，避免一路掉到 1-2。
+这三条不改业务语义，只改限流器的故障归类，是最小改动的止血点。
+
+P1 — 让 32K 预算只作用于真正需要它的调用
+32K 解决了截断（thinking_disabled 减少 1/3），但把 p50 拖慢了 2 倍。建议做条件化：
+
+只对首次因 16K 截断而失败的 unit 升到 32K（保留 v14 的升级路径），而不是所有验证调用都从 32K 起步；
+对输入 token 小（<20K，如 idurar/java）的调用不要升档——本批 idurar/java 没坏，正是因为没有触发；
+或者保留 32K 但把 AICR_LLM_SSE_IDLE_TIMEOUT_SECONDS 和 confirmer 超时从 900s 约束下修，避免单请求吃掉 15 分钟。
+P2 — 修 source_window 回归（jshERP 36 个）
+新增的 page_cap 路由区间逻辑对 Vue 文件精确区间 交付不足。把 OtherInList.vue|121|180 这类失败案例加入 testdata/lookupreplay，回放即可定位是 repository_evidence_page_cap.go 的区间切分还是 scanner_agent_run.go 的窗口选择问题。这是纯检索侧回归，有语料可测。
+
+P3 — 修 callers 符号解析（jshERP 11 个）
+带参数签名（#updateOrgaUserRel(JSONObject,HttpServletRequest)）应在解析前剥离参数表，只留 Class#method；
+OrgaUserRelController 的 inventory 漏项：先人工确认该文件是否在 jshERP 源码中。若在，修 index 的 Java controller 采集；若不在，把反馈从 inventory_not_found 改成明确的“该类在扫描清单中不存在”的确定性结论，避免模型反复猜。
+P4 — 落地“部署事实清单”入口（延续前两轮建议）
+本批 monica 14 个 external + jshERP 13 个 external，open_gap 明确指向 business_rule（monica 37 条！“文件元数据是否必须服务端校验”“复合创建是否必须原子”“定时提醒是否必须只发一次”）和 cross_repository（mybatis-plus TenantSqlParser 31 条）。这类事实在仓库里永远不可判定，只有部署问卷 + 依赖源码通道能闭合。这是唯一能让 34/25 继续向 0 收敛的途径。
+
+P5 — 保留并扩展金丝雀门禁（本轮已证明其价值）
+本批的问题是典型的“修 A 引入 B”：961c300 治好了截断和未完成数，代价是耗时翻倍 + source_window 回归。如果发布前用金丝雀指纹跑一遍（对比 Confirmer p90 延迟、source_window 计数），这两个问题都会在发布前被拦下，而不是等 24 小时后从扫描告警里发现。 上一轮建议的“结果指纹门禁”在这批得到了最强证明，强烈建议落实。
+
+八、一句话总结
+业务链告警的健康度在三批里最好（34/25/1/0，unknown 全线下降），但 961c300 用“把思考预算提到 32K”换来了截断改善，代价是大项目 Confirmer 延迟翻倍到顶格 900 秒，并触发了限流器把客户端超时误判为上游过载的已知缺陷（该缺陷在成功路径修过、超时路径没修），并发从 20 一路掉到 1-2，最终让 jshERP 扫描从 7 小时变成 17 小时。 这是本批唯一需要立刻处理的硬问题——且它不需要改动审计逻辑，只需修正限流器的故障归类、把 32K 预算改为条件化、并补两处检索回归（source_window / callers）。剩下的 external/business_rule 缺口仍是老问题：需要部署事实通道，靠改代码永远修不完。
