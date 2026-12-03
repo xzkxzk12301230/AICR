@@ -19,6 +19,7 @@ import (
 	"github.com/aicr/platform/internal/services/license"
 	"github.com/aicr/platform/internal/services/sandbox"
 	"github.com/aicr/platform/internal/services/scan"
+	"github.com/aicr/platform/internal/services/vulnmonitor"
 	"github.com/aicr/platform/pkg/crypto"
 	"github.com/gin-gonic/gin"
 )
@@ -135,6 +136,9 @@ func main() {
 	sandboxMaintenance := sandbox.DefaultMaintenanceManager()
 	sandboxMaintenance.StartTrivyDBScheduler()
 	defer sandboxMaintenance.Stop()
+	vulnMonitor := vulnmonitor.DefaultMonitor(database.DB)
+	vulnMonitor.StartDailyScheduler()
+	defer vulnMonitor.Stop()
 	h.SetupRoutes(r)
 
 	// 7. 启动服务

@@ -42,7 +42,7 @@ var completionStageStates = struct {
 // statistics only, never prompts, source, reasoning or responses.
 func completionStageScope(ctx context.Context, adapter LLMAdapter, budget PromptBudget) string {
 	metadata := llmRequestMetadata(ctx)
-	if adapter == nil || adapter.Name() != SECLLMProvider || llmTaskID(ctx) == "unscoped" || metadata.Stage == "" {
+	if !supportsCompatibleCompletionRecovery(adapter) || llmTaskID(ctx) == "unscoped" || metadata.Stage == "" {
 		return ""
 	}
 	identity := completionRecoveryAdapterIdentity(ctx, adapter)

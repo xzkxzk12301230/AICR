@@ -58,6 +58,8 @@ func completionRecoveryAdapterIdentity(ctx context.Context, adapter LLMAdapter) 
 		case *deterministicSeedAdapter:
 			seed, seeded = a.seed, true
 			adapter = a.base
+		case *llmReplayAdapter:
+			adapter = a.base
 		case *OpenAIAdapter:
 			raw, _ := json.Marshal([]interface{}{a.Name(), a.baseURL, a.model, a.apiKey, a.params, a.streamResponses, a.disableThinking, seed, seeded})
 			identity = fmt.Sprintf("%x", sha256.Sum256(raw))
@@ -90,7 +92,7 @@ func canonicalCompletionUnitID(unitID string) string {
 func completionRecoveryScope(ctx context.Context, adapter LLMAdapter, budget PromptBudget) string {
 	metadata := llmRequestMetadata(ctx)
 	unitID := canonicalCompletionUnitID(metadata.UnitID)
-	if adapter == nil || adapter.Name() != SECLLMProvider || llmTaskID(ctx) == "unscoped" || metadata.Stage == "" || unitID == "" {
+	if !supportsCompatibleCompletionRecovery(adapter) || llmTaskID(ctx) == "unscoped" || metadata.Stage == "" || unitID == "" {
 		return ""
 	}
 	identity := completionRecoveryAdapterIdentity(ctx, adapter)
@@ -286,6 +288,9 @@ func completionOutputCeiling(adapter LLMAdapter, route string) int {
 	if routeLimitMarked(completionRouteLimits.beyondStandardUnavailable, route) {
 		ceiling = min(ceiling, completionStandardCeiling)
 	}
+	if capTokens := adapterRouteOutputCeilingCap(adapter); capTokens > 0 {
+		ceiling = min(ceiling, capTokens)
+	}
 	return ceiling
 }
 
@@ -339,6 +344,9 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		output = max(output, ceiling)
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=runaway_resample output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
 	}
+	oa := unwrapOpenAIAdapter(adapter)
+	multiDialectIgnore := oa != nil && oa.Name() == "openai" && !oa.singleAttempt
+	dialectIgnores := 0
 	var prior string
 	// thinkingFirstTried: the empty-truncation thinking-disabled retry was
 	// sent; thinkingFirstPending: its reply is the one being handled now.
@@ -351,6 +359,10 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if output > budget.MaxOutput {
 			requestCtx = context.WithValue(requestCtx, completionTokensContextKey{}, output)
 		}
+		sentDialect := ThinkingDialectChatTemplateKwargs
+		if oa != nil && thinkingDisabledRequested(requestCtx) {
+			sentDialect, _ = currentRouteThinkingDialect(oa)
+		}
 		requestCtx = context.WithValue(requestCtx, completionDiagnosticKey{}, completionDiagnosticContext{ID: diagnostic.ID, Output: output})
 		observedCtx, observation := observeCompletion(requestCtx)
 		response, err := call(observedCtx, adapter, messages)
@@ -362,11 +374,29 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		}
 		if reuseDirect {
 			reuseDirect = false
-			if reasoningSpent {
-				markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
-			}
 			if err == nil && !truncated && structuredCompletionJSON(response) {
+				if reasoningSpent && !(multiDialectIgnore && sentDialect == ThinkingDialectReasoningEffortLow) {
+					if multiDialectIgnore {
+						if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); !usable {
+							markRouteThinkingSwitchUnusable(oa)
+							markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+						}
+					} else {
+						markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+					}
+				}
 				return response, nil, false
+			}
+			if reasoningSpent {
+				if err == nil && multiDialectIgnore && dialectIgnores < 2 {
+					if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
+						dialectIgnores++
+						reuseDirect = true
+						continue
+					}
+					markRouteThinkingSwitchUnusable(oa)
+				}
+				markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
 			}
 			updateCompletionRecovery(scope, func(s *completionRecoveryState) { s.directJSON = false })
 			if err != nil && !completionLimitRejected(err) && !thinkingParameterRejected(err) {
@@ -379,12 +409,39 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			continue // resume the ordinary thinking path for this unit
 		}
 		if thinkingDisabledRequested(ctx) && !thinkingFirstPending {
-			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
+			if err == nil && observation.reasoningChars > 0 && (truncated || strings.TrimSpace(response) == "") && multiDialectIgnore {
+				if dialectIgnores < 2 {
+					if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
+						dialectIgnores++
+						continue
+					}
+				}
+				markRouteThinkingSwitchUnusable(oa)
+			}
+			effectiveReasoning := observation.reasoningChars
+			if multiDialectIgnore && sentDialect == ThinkingDialectReasoningEffortLow && err == nil && !truncated && strings.TrimSpace(response) != "" {
+				effectiveReasoning = 0
+			}
+			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning)
 		}
 		if thinkingFirstPending {
+			if err == nil && observation.reasoningChars > 0 && (truncated || strings.TrimSpace(response) == "") && multiDialectIgnore {
+				if dialectIgnores < 2 {
+					if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
+						dialectIgnores++
+						continue
+					}
+				}
+				markRouteThinkingSwitchUnusable(oa)
+			}
 			thinkingFirstPending = false
-			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, observation.reasoningChars)
-			if output >= standard && err == nil && !truncated && !reasoningSpent && structuredCompletionJSON(response) {
+			allowEffortReasoning := multiDialectIgnore && sentDialect == ThinkingDialectReasoningEffortLow && err == nil && !truncated && strings.TrimSpace(response) != ""
+			effectiveReasoning := observation.reasoningChars
+			if allowEffortReasoning {
+				effectiveReasoning = 0
+			}
+			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning)
+			if output >= standard && err == nil && !truncated && (!reasoningSpent || allowEffortReasoning) && structuredCompletionJSON(response) {
 				updateCompletionRecovery(scope, func(s *completionRecoveryState) {
 					s.directJSON = true
 					s.highest = max(s.highest, output)
@@ -393,7 +450,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			switch {
 			case err != nil || !truncated:
 				return response, err, truncated
-			case strings.TrimSpace(response) != "" && observation.reasoningChars == 0:
+			case strings.TrimSpace(response) != "" && effectiveReasoning == 0:
 				// The answer began without thinking but needs more room:
 				// escalate below with thinking still disabled.
 			default:
@@ -404,7 +461,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 				response, err, truncated = prior, nil, true
 			}
 		}
-		if err != nil && ctx.Err() == nil && isProviderRequestTimeout(err) && adapter != nil && adapter.Name() == SECLLMProvider {
+		if err != nil && ctx.Err() == nil && isProviderRequestTimeout(err) && supportsCompatibleCompletionRecovery(adapter) {
 			streamingThinkingTimeout := output >= completionStandardCeiling &&
 				observation.reasoningChars > 0 &&
 				strings.TrimSpace(response) == "" &&
@@ -437,6 +494,9 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			// budget was refused, otherwise at this caller's original budget.
 			forgetCompletionRecovery(scope)
 			rejectStageBudget(stageScope, output)
+			if oa != nil {
+				recordRouteRejectedMaxTokens(oa, output)
+			}
 			fallback := initialOutput
 			if output > completionStandardCeiling {
 				markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
@@ -447,7 +507,10 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			standard = min(standard, ceiling)
 			continue
 		}
-		thinkingFirst := !thinkingFirstTried && output >= standard && err == nil && truncated && strings.TrimSpace(response) == "" && reasoningSpent && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
+		partialAtCeilingWithReasoning := output >= ceiling && strings.TrimSpace(response) != ""
+		thinkingFirst := !thinkingFirstTried && output >= standard && err == nil && truncated &&
+			(strings.TrimSpace(response) == "" || partialAtCeilingWithReasoning) &&
+			reasoningSpent && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 		if attempt == 0 && err == nil {
 			// Below standard, even reasoning-only exhaustion teaches the stage to
 			// raise its starting budget up to standard (32768) before disabling thinking.
@@ -475,6 +538,10 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		if attempt > 0 && completionLimitRejected(err) {
 			// Provider output ceilings differ from context limits. Fall back to
 			// existing batch/source recovery, never call the truncated result final.
+			rejectStageBudget(stageScope, output)
+			if oa != nil {
+				recordRouteRejectedMaxTokens(oa, output)
+			}
 			if output > completionStandardCeiling {
 				markRouteLimit(completionRouteLimits.beyondStandardUnavailable, route)
 			}
@@ -492,14 +559,14 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=single_verification_resample output_tokens=%d", llmTaskID(ctx), metadata.Stage, metadata.UnitID, output)
 			continue
 		}
-		if runaway && runawayResampleRequested(ctx) && scope != "" && !thinkingFirstTried && !routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route) {
+		if runaway && runawayResampleRequested(ctx) && scope != "" && !thinkingFirstTried && !adapterRouteThinkingSwitchUnusable(adapter, route) {
 			ctx = withThinkingDisabled(ctx)
 			prior = response
 			output = min(ceiling, max(budget.MaxOutput, 8192)) // a direct answer is short
 			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=thinking_disabled_fallback output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
 			continue
 		}
-		if err != nil || !truncated || runaway || adapter == nil || adapter.Name() != SECLLMProvider || llmRequestMetadata(ctx).Stage == "" || output >= ceiling {
+		if err != nil || !truncated || runaway || !supportsCompatibleCompletionRecovery(adapter) || llmRequestMetadata(ctx).Stage == "" || output >= ceiling {
 			return response, err, truncated
 		}
 		next, reason := ceiling, "answer_started"
@@ -535,16 +602,19 @@ func thinkingParameterRejected(err error) bool {
 // disabled; budget escalation follows only when that answer started but was
 // cut off, or when the route cannot switch thinking off.
 func thinkingFirstRecoveryEligible(ctx context.Context, adapter LLMAdapter, scope, route string) bool {
-	return adapter != nil && adapter.Name() == SECLLMProvider && scope != "" &&
-		structuredJSONStage(llmRequestMetadata(ctx).Stage) && !thinkingDisabledRequested(ctx) &&
-		!routeLimitMarked(completionRouteLimits.thinkingSwitchUnusable, route)
+	meta := llmRequestMetadata(ctx)
+	eligibleStage := structuredJSONStage(meta.Stage) ||
+		(meta.Stage == string(AgentScanner) && strings.HasPrefix(meta.UnitID, PerspectiveUnitPrefix))
+	return supportsCompatibleCompletionRecovery(adapter) && scope != "" &&
+		eligibleStage && !thinkingDisabledRequested(ctx) &&
+		!adapterRouteThinkingSwitchUnusable(adapter, route)
 }
 
 // Opt-in single-variable experiment, not a new universal default. Keep the
 // model, source and temperature unchanged and honor context/timeout ceilings.
 func verificationInitialOutput(ctx context.Context, adapter LLMAdapter, messages []Message, output, ceiling int) int {
 	stage := llmRequestMetadata(ctx).Stage
-	if adapter == nil || adapter.Name() != SECLLMProvider || (stage != string(AgentAnalyzer) && stage != string(AgentConfirmer) && stage != "business_chain_audit") || EstimateMessageTokens(messages) < 2048 {
+	if !supportsCompatibleCompletionRecovery(adapter) || (stage != string(AgentAnalyzer) && stage != string(AgentConfirmer) && stage != "business_chain_audit") || EstimateMessageTokens(messages) < 2048 {
 		return output
 	}
 	n := verificationInitialOutputSetting()

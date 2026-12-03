@@ -107,28 +107,39 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			return "", err
 		}
 	}
+	sentMaxTokens := requestCompletionTokens(ctx, a.params.MaxTokens)
 	reqBody := map[string]interface{}{
 		"model":       a.model,
 		"messages":    messages,
 		"temperature": requestTemperature(ctx, a.params.Temperature),
-		"max_tokens":  requestCompletionTokens(ctx, a.params.MaxTokens),
+		"max_tokens":  sentMaxTokens,
 		"top_p":       a.params.TopP,
 	}
 	if a.provider == SECLLMProvider {
 		reqBody["stream"] = false
-		if verificationJSONRequested(ctx) && !a.verificationJSONUnsupported.Load() {
-			// Capability-negotiated: some SEC model routes support JSON output,
-			// others reject this optional compatible-API parameter.
+	}
+	compatibleRoute := isCompatibleOpenAIProviderName(a.Name()) && !a.singleAttempt
+	activeThinkingDialect := ThinkingDialectExhausted
+	activeThinkingField := ""
+	secHealthProbeOnly := a.provider == SECLLMProvider && a.disableThinking && !thinkingDisabledRequested(ctx)
+	if compatibleRoute {
+		if verificationJSONRequested(ctx) && !routeJSONObjectUnsupported(a) {
+			// Capability-negotiated: some compatible routes support JSON output,
+			// others reject this optional parameter with 400/422.
 			reqBody["response_format"] = map[string]string{"type": "json_object"}
 		}
-		if a.disableThinking {
-			reqBody["chat_template_kwargs"] = map[string]bool{"enable_thinking": false}
-		} else if thinkingDisabledRequested(ctx) {
-			reqBody["chat_template_kwargs"] = map[string]bool{"enable_thinking": false, "thinking": false}
+		if a.disableThinking || thinkingDisabledRequested(ctx) {
+			if secHealthProbeOnly {
+				activeThinkingDialect = ThinkingDialectChatTemplateKwargs
+				activeThinkingField = applyThinkingDisableDialect(reqBody, activeThinkingDialect, true)
+			} else if dialect, usable := currentRouteThinkingDialect(a); usable {
+				activeThinkingDialect = dialect
+				activeThinkingField = applyThinkingDisableDialect(reqBody, dialect, false)
+			}
 		}
 	}
 	reasoningField := ""
-	if field, tokens := requestReasoningBudget(ctx, requestCompletionTokens(ctx, a.params.MaxTokens)); field != "" && tokens > 0 && !a.reasoningBudgetUnsupported.Load() {
+	if field, tokens := requestReasoningBudget(ctx, sentMaxTokens); field != "" && tokens > 0 && !a.reasoningBudgetUnsupported.Load() {
 		// Opt-in, see reasoning_budget.go: leave room for the JSON answer.
 		reasoningField = field
 		reqBody[field] = tokens
@@ -158,7 +169,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		// A changed gateway must not receive a stored credential via redirect.
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; attempt < 8; attempt++ {
 		jsonBody, _ := json.Marshal(reqBody)
 		req, err := newLLMRequest(ctx, "POST", baseURL+"/chat/completions", bytes.NewReader(jsonBody))
 		if err != nil {
@@ -192,7 +203,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			}
 			if _, requested := reqBody["response_format"]; requested && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), "response_format") {
 				delete(reqBody, "response_format")
-				a.verificationJSONUnsupported.Store(true)
+				markRouteJSONObjectSupport(a, false)
 				log.Printf("[LLM verification] provider=%s model=%s JSON output parameter rejected; preserving source-bound prompt verification", a.Name(), a.model)
 				continue
 			}
@@ -205,23 +216,43 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			// seed is optional in the OpenAI-compatible ecosystem. Preserve
 			// compatibility with providers which reject that field while still
 			// using it wherever it is supported.
-			if _, seeded := reqBody["seed"]; seeded && resp.StatusCode == http.StatusBadRequest && strings.Contains(strings.ToLower(string(body)), "seed") {
+			if _, seeded := reqBody["seed"]; seeded && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), "seed") {
 				delete(reqBody, "seed")
 				log.Printf("[LLM determinism] provider=%s model=%s does not support seed; retrying without it", a.Name(), a.model)
 				continue
 			}
-			if _, requested := reqBody["stream_options"]; requested && resp.StatusCode == http.StatusBadRequest &&
+			if _, requested := reqBody["stream_options"]; requested && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) &&
 				strings.Contains(strings.ToLower(string(body)), "stream_options") {
 				delete(reqBody, "stream_options")
 				log.Printf("[LLM usage] provider=%s model=%s does not support stream_options; retrying without usage request", a.Name(), a.model)
 				continue
 			}
+			if activeThinkingField != "" {
+				if _, requested := reqBody[activeThinkingField]; requested && thinkingDialectRejectedByErrorBody(activeThinkingDialect, resp.StatusCode, body) {
+					clearThinkingDisableDialectFields(reqBody)
+					allowMulti := !secHealthProbeOnly
+					nextDialect, usable := advanceRouteThinkingDialect(a, activeThinkingDialect, allowMulti)
+					if usable {
+						activeThinkingDialect = nextDialect
+						activeThinkingField = applyThinkingDisableDialect(reqBody, nextDialect, false)
+						log.Printf("[LLM thinking switch] provider=%s model=%s rejected_field=true next_dialect=%s", a.Name(), a.model, nextDialect.String())
+						continue
+					}
+					activeThinkingDialect = ThinkingDialectExhausted
+					activeThinkingField = ""
+					markRouteThinkingSwitchUnusable(a)
+					log.Printf("[LLM thinking switch] provider=%s model=%s all thinking-disable dialects rejected; continuing without switch", a.Name(), a.model)
+					continue
+				}
+			}
 			return "", openAIProviderError(resp.StatusCode, body)
 		}
 
+		_, requestedJSONMode := reqBody["response_format"]
+		observedCtx, obs := ensureCompletionObservation(ctx)
 		body := newIdleTimeoutBody(resp.Body)
 		resp.Body = body
-		reader, wire, sniffErr := completionWireReader(ctx, resp.Body)
+		reader, wire, sniffErr := completionWireReader(observedCtx, resp.Body)
 		if sniffErr != nil {
 			resp.Body.Close()
 			log.Printf("[LLM transport] provider=%s requested_stream=%t response_format=invalid", a.Name(), a.streamResponses)
@@ -233,7 +264,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			started := time.Now()
 			log.Printf("[LLM transport] provider=%s stream=true requested_stream=%t headers_received=true", a.Name(), a.streamResponses)
 			promptTokens, completionTokens, reasoningEstimate := 0, 0, 0
-			content, streamErr := readCompletionStreamObserved(ctx, reader, func(input, output, reasoning int, _ bool) {
+			content, streamErr := readCompletionStreamObserved(observedCtx, reader, func(input, output, reasoning int, _ bool) {
 				promptTokens, completionTokens, reasoningEstimate = input, output, reasoning
 			}, a.Name(), a.model)
 			if streamErr != nil {
@@ -241,6 +272,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 					recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
 				}
 			}
+			recordCompatibleRouteObservation(a, sentMaxTokens, requestedJSONMode, activeThinkingDialect, activeThinkingField, obs, streamErr)
 			recordLLMTokenUsageWithReasoning(ctx, a.Name(), a.model, messages, content, promptTokens, completionTokens, reasoningEstimate, true)
 			log.Printf("[LLM transport] provider=%s stream=true complete=%t body_duration_ms=%d content_bytes=%d", a.Name(), streamErr == nil, time.Since(started).Milliseconds(), len(content))
 			return content, streamErr
@@ -248,12 +280,13 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		if a.streamResponses {
 			log.Printf("[LLM transport] provider=%s requested_stream=true response_format=json event=buffered_compatible_response", a.Name())
 		}
-		content, bodyErr := a.readCompletionBody(ctx, reader, messages)
+		content, bodyErr := a.readCompletionBody(observedCtx, reader, messages)
 		if bodyErr != nil {
 			if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
 				recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
 			}
 		}
+		recordCompatibleRouteObservation(a, sentMaxTokens, requestedJSONMode, activeThinkingDialect, activeThinkingField, obs, bodyErr)
 		resp.Body.Close()
 		return content, bodyErr
 	}

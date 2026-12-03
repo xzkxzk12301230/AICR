@@ -31,10 +31,12 @@ const (
 var ErrLLMReplayMiss = errors.New("llm replay: no recorded response for this request")
 
 type llmReplayRecordFile struct {
-	Response  string    `json:"response"`
-	Truncated bool      `json:"truncated"`
-	Model     string    `json:"model"`
-	CreatedAt time.Time `json:"created_at"`
+	Response       string    `json:"response"`
+	Truncated      bool      `json:"truncated"`
+	EmptyTruncated bool      `json:"empty_truncated,omitempty"`
+	ReasoningChars int       `json:"reasoning_chars,omitempty"`
+	Model          string    `json:"model"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 type llmReplayAdapter struct {
@@ -95,8 +97,14 @@ func (a *llmReplayAdapter) Chat(ctx context.Context, messages []Message) (string
 		if raw, err := os.ReadFile(a.path(key)); err == nil {
 			var record llmReplayRecordFile
 			if json.Unmarshal(raw, &record) == nil {
-				if record.Truncated {
+				if record.ReasoningChars > 0 {
+					markCompletionReasoning(ctx, record.ReasoningChars)
+				}
+				if record.Truncated || record.EmptyTruncated {
 					markCompletionTruncated(ctx)
+				}
+				if record.EmptyTruncated {
+					return "", errEmptyCompletionTruncated
 				}
 				return record.Response, nil
 			}
@@ -106,10 +114,27 @@ func (a *llmReplayAdapter) Chat(ctx context.Context, messages []Message) (string
 		}
 	}
 	response, err := a.base.Chat(ctx, messages)
-	if err != nil || strings.TrimSpace(response) == "" {
+	isEmptyTruncated := errors.Is(err, errEmptyCompletionTruncated)
+	if !isEmptyTruncated && (err != nil || strings.TrimSpace(response) == "") {
 		return response, err
 	}
-	record := llmReplayRecordFile{Response: response, Truncated: completionWasTruncated(ctx), Model: a.base.Name(), CreatedAt: time.Now().UTC()}
+	reasoningChars := 0
+	if ctx != nil {
+		if obs, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && obs != nil {
+			reasoningChars = obs.reasoningChars
+		}
+	}
+	if isEmptyTruncated && reasoningChars == 0 {
+		reasoningChars = 1
+	}
+	record := llmReplayRecordFile{
+		Response:       response,
+		Truncated:      completionWasTruncated(ctx) || isEmptyTruncated,
+		EmptyTruncated: isEmptyTruncated,
+		ReasoningChars: reasoningChars,
+		Model:          a.base.Name(),
+		CreatedAt:      time.Now().UTC(),
+	}
 	if raw, marshalErr := json.Marshal(record); marshalErr == nil {
 		target := a.path(key)
 		if mkdirErr := os.MkdirAll(filepath.Dir(target), 0o755); mkdirErr == nil {
@@ -118,6 +143,9 @@ func (a *llmReplayAdapter) Chat(ctx context.Context, messages []Message) (string
 				_ = os.Rename(temporary, target)
 			}
 		}
+	}
+	if isEmptyTruncated {
+		return "", err
 	}
 	return response, nil
 }

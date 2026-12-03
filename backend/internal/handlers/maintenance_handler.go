@@ -441,7 +441,24 @@ func (h *Handler) DatabaseHealth(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"ok": false, "error": err.Error()})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ok": true, "stats": sqlDB.Stats()})
+	staleFeedNames := []string{}
+	anyStale := false
+	var feedStatuses []models.VulnerabilityFeedStatus
+	if err := h.DB.Order("feed_name ASC").Find(&feedStatuses).Error; err == nil {
+		now := time.Now()
+		for _, fs := range feedStatuses {
+			if fs.IsStale(now) {
+				anyStale = true
+				staleFeedNames = append(staleFeedNames, fs.FeedName)
+			}
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"ok":               true,
+		"stats":            sqlDB.Stats(),
+		"vuln_feeds_stale": anyStale,
+		"stale_vuln_feeds": staleFeedNames,
+	})
 }
 
 func (h *Handler) GetCleanupConfig(c *gin.Context) {

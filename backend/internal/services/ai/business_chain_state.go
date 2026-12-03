@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 )
 
@@ -28,7 +29,57 @@ type BusinessChainState struct {
 	PlanRepairUsed    bool                  `json:"plan_repair_used"`
 	// FailedLookups holds request identities (kind|symbol|file) whose lookup
 	// ended in a terminal local miss; they are never looked up again.
-	FailedLookups []string `json:"failed_lookups,omitempty"`
+	FailedLookups      []string `json:"failed_lookups,omitempty"`
+	HadRoundTruncation bool     `json:"had_round_truncation,omitempty"`
+	SplitSubCalls      int      `json:"split_sub_calls,omitempty"`
+}
+
+// IsBusinessChainHardExecutionStop reports stop reasons caused by genuine
+// execution, persistence, cancellation or verified missing-upload errors that
+// must always mark the stage partial (completed_with_warnings).
+func IsBusinessChainHardExecutionStop(primaryReason string) bool {
+	switch primaryReason {
+	case "request", "checkpoint", "interrupted", "source_not_in_scan", "source":
+		return true
+	default:
+		return false
+	}
+}
+
+// IsBusinessChainResidualContractOrOutputStop reports residual model truncation
+// or contract validation stops remaining after in-stage dead-letter drain.
+func IsBusinessChainResidualContractOrOutputStop(primaryReason string) bool {
+	return primaryReason == "output" || primaryReason == "contract"
+}
+
+// BusinessChainCohortOptionAAllowsInconclusive enforces Option A: on cohorts of
+// at least 20 chains with zero hard execution errors, bounded evidence stops
+// plus at most 2 (and <= 5%) residual output/contract long-tail chains are
+// surfaced as first-class inconclusive notices rather than stage-level warnings.
+func BusinessChainCohortOptionAAllowsInconclusive(totalChains, executionFailures, residualContractOrTrunc int) bool {
+	return totalChains >= 20 &&
+		executionFailures == 0 &&
+		residualContractOrTrunc <= 2 &&
+		residualContractOrTrunc*20 <= totalChains
+}
+
+// BusinessChainClosureRate computes completed / (planned - external_only_incomplete)
+// rounded to 4 decimal places.
+func BusinessChainClosureRate(planned, completed, externalOnlyIncomplete int) float64 {
+	if planned <= 0 {
+		return 0
+	}
+	denomin := planned - externalOnlyIncomplete
+	if denomin <= 0 {
+		return 1
+	}
+	if completed <= 0 {
+		return 0
+	}
+	if completed >= denomin {
+		return 1
+	}
+	return math.Round(float64(completed)*10000/float64(denomin)) / 10000
 }
 
 type AuditFailure struct {

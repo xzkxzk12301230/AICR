@@ -187,7 +187,144 @@ func inventoryComponents(source scanSource, report string, policy sbom.Policy) (
 			add(inventoryPackage{Name: d.name, Relationship: "direct"}, d.manifest, key.eco, true)
 		}
 	}
-	return components, nil
+	return deduplicateManifestComponents(components), nil
+}
+
+func deduplicateManifestComponents(rows []models.SBOMComponent) []models.SBOMComponent {
+	if len(rows) <= 1 {
+		return rows
+	}
+	out := make([]models.SBOMComponent, 0, len(rows))
+	indexByKey := make(map[string]int, len(rows))
+	for _, row := range rows {
+		row.UsageEvidence = deduplicateUsageEvidence(nil, row.UsageEvidence)
+		version := strings.TrimSpace(row.Version)
+		versionIdentity := ""
+		if version == "" {
+			versionIdentity = strings.TrimSpace(row.VersionConstraint)
+		}
+		key := row.ManifestPath + "\x00" +
+			strings.ToLower(strings.TrimSpace(row.Ecosystem)) + "\x00" +
+			strings.ToLower(strings.TrimSpace(row.Name)) + "\x00" +
+			version + "\x00" +
+			versionIdentity
+		if idx, exists := indexByKey[key]; exists {
+			out[idx] = mergeManifestComponent(out[idx], row)
+			continue
+		}
+		indexByKey[key] = len(out)
+		out = append(out, row)
+	}
+	return out
+}
+
+func mergeManifestComponent(base, incoming models.SBOMComponent) models.SBOMComponent {
+	if sbomUsageStatusRank(incoming.UsageStatus) > sbomUsageStatusRank(base.UsageStatus) {
+		base.UsageStatus = incoming.UsageStatus
+	}
+	if sbomDependencyTypeRank(incoming.DependencyType) > sbomDependencyTypeRank(base.DependencyType) {
+		base.DependencyType = incoming.DependencyType
+	}
+	if sbomScopeRank(incoming.Scope) > sbomScopeRank(base.Scope) {
+		base.Scope = incoming.Scope
+	}
+	base.UsageEvidence = deduplicateUsageEvidence(base.UsageEvidence, incoming.UsageEvidence)
+	if strings.TrimSpace(base.PURL) == "" && strings.TrimSpace(incoming.PURL) != "" {
+		base.PURL = incoming.PURL
+	}
+	if strings.TrimSpace(base.VersionConstraint) == "" && strings.TrimSpace(incoming.VersionConstraint) != "" {
+		base.VersionConstraint = incoming.VersionConstraint
+	}
+	if strings.TrimSpace(base.SemverKey) == "" && strings.TrimSpace(incoming.SemverKey) != "" {
+		base.SemverKey = incoming.SemverKey
+	}
+	baseMissingSPDX := strings.TrimSpace(base.LicenseSPDX) == "" || strings.EqualFold(strings.TrimSpace(base.LicenseSPDX), "UNKNOWN")
+	incomingKnownSPDX := strings.TrimSpace(incoming.LicenseSPDX) != "" && !strings.EqualFold(strings.TrimSpace(incoming.LicenseSPDX), "UNKNOWN")
+	if baseMissingSPDX && (incomingKnownSPDX || (sbom.MissingLicense(base.LicenseRaw) && !sbom.MissingLicense(incoming.LicenseRaw))) {
+		base.LicenseRaw = incoming.LicenseRaw
+		base.LicenseSPDX = incoming.LicenseSPDX
+		base.LicenseRisk = incoming.LicenseRisk
+		base.LicenseSource = incoming.LicenseSource
+	}
+	return base
+}
+
+func deduplicateUsageEvidence(base, incoming []string) []string {
+	if len(base) == 0 && len(incoming) == 0 {
+		if base != nil {
+			return base
+		}
+		if incoming != nil {
+			return incoming
+		}
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(base)+len(incoming))
+	merged := make([]string, 0, len(base)+len(incoming))
+	for _, item := range base {
+		if item == "" {
+			continue
+		}
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		merged = append(merged, item)
+	}
+	for _, item := range incoming {
+		if item == "" {
+			continue
+		}
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		merged = append(merged, item)
+	}
+	return merged
+}
+
+func sbomUsageStatusRank(status string) int {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "in_use":
+		return 5
+	case "declared_unused":
+		return 4
+	case "transitive":
+		return 3
+	case "dev_only":
+		return 2
+	case "unknown":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func sbomDependencyTypeRank(depType string) int {
+	switch strings.ToLower(strings.TrimSpace(depType)) {
+	case "direct":
+		return 3
+	case "transitive":
+		return 2
+	case "unknown":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func sbomScopeRank(scope string) int {
+	switch strings.ToLower(strings.TrimSpace(scope)) {
+	case "runtime":
+		return 3
+	case "dev":
+		return 2
+	case "unknown":
+		return 1
+	default:
+		return 0
+	}
 }
 
 func applyMavenLicense(row *models.SBOMComponent, catalog sbom.MavenLicenseCatalog, policy sbom.Policy) {

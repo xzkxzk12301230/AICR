@@ -224,10 +224,43 @@ func planScannerPerspectiveUnits(input AgentInput, plan ScannerPerspectivePlan) 
 }
 
 const scannerPerspectiveOutputContract = `输入代码每行带有 Line N | 或 Line 文件:N | 前缀；file_path 与 line_number 必须使用该前缀中的原始文件与行号。
-请以 JSON 数组返回，每项包含: file_path, line_number, severity, dimension, category, title, description, data_flow, function_code, suggestion, cwe, confidence, chain_nodes, missing_evidence。没有问题时返回 []。
+请以 JSON 数组（或 {"findings": [...]} JSON 对象）返回，每项包含: file_path, line_number, severity, dimension, category, title, description, data_flow, function_code, suggestion, cwe, confidence, chain_nodes, missing_evidence。没有问题时返回 [] 或 {"findings": []}。
 data_flow 必须写成 "Source: <实际代码> in <函数> (line N) → Propagation: <实际代码> (line N) → Sink: <实际代码> (line N)"，每步包含源码中的实际语句。
 confidence 取 0 到 1；证据完整取 0.7 以上，链路可疑但缺少调用方/全局配置等证据时取 0.3-0.5 并在 missing_evidence 中写明缺什么。
 不要生成 fix_code、poc 等字段。`
+
+func buildCompactScannerPerspectivePrompt(input AgentInput, unit scannerPerspectiveUnit, samples int) string {
+	if dimensions := strings.TrimSpace(input.Context["dimensions"]); dimensions != "" && !strings.Contains(dimensions, "security") {
+		return ""
+	}
+	var prompt strings.Builder
+	fmt.Fprintf(&prompt, "你是专注于%s的代码安全审计专家。本次只审计这一类问题（%s）；其他类型已由通用扫描覆盖，不要报告。\n\n", unit.perspective.Title, unit.perspective.CWEs)
+	fmt.Fprintf(&prompt, "审计方法（第 %d/%d 视角）：%s\n\n", unit.sample+1, max(1, samples), scannerPerspectiveVariants[unit.sample%len(scannerPerspectiveVariants)])
+	prompt.WriteString("本类检查要点：\n" + unit.perspective.Checklist + "\n\n")
+	prompt.WriteString("规则：只报告本单元中有具体代码证据的问题；存在有效防御时不要报告；不要因函数名或变量名臆测。请保持 description 与 suggestion 精炼，直接输出完整闭合的 JSON（无问题返回 [] 或 {\"findings\": []}）。\n\n")
+	prompt.WriteString(scannerPerspectiveOutputContract)
+	return appendAgentContextBlock(prompt.String(), "Source unit to audit:", unit.input)
+}
+
+func normalizeEmptyPerspectiveJSONResponse(raw string) string {
+	trimmed := strings.TrimSpace(extractJSON(raw))
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(trimmed), &obj) != nil || len(obj) != 1 {
+		return raw
+	}
+	findingsRaw, ok := obj["findings"]
+	if !ok {
+		return raw
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(findingsRaw, &items) == nil && items != nil && len(items) == 0 {
+		return "[]"
+	}
+	return raw
+}
 
 func buildScannerPerspectivePrompt(input AgentInput, unit scannerPerspectiveUnit, samples int) string {
 	if dimensions := strings.TrimSpace(input.Context["dimensions"]); dimensions != "" && !strings.Contains(dimensions, "security") {
@@ -428,14 +461,41 @@ func (a *ScannerAgent) runPerspectiveUnit(ctx context.Context, input AgentInput,
 		result.skipped = "prompt_budget"
 		return result
 	}
-	requestCtx := WithLLMRequestMetadata(WithSamplingTemperature(ctx, plan.Temperature), LLMRequestMetadata{
-		Stage: string(AgentScanner), UnitID: "perspective/" + unit.perspective.ID, InputCount: 1,
+	unitSuffix := unit.fingerprint
+	if len(unitSuffix) > 8 {
+		unitSuffix = unitSuffix[:8]
+	}
+	unitID := fmt.Sprintf("%s%s/%d", PerspectiveUnitPrefix, unit.perspective.ID, unit.sample+1)
+	if unitSuffix != "" {
+		unitID += "/" + unitSuffix
+	}
+	requestCtx := withVerificationJSON(WithLLMRequestMetadata(WithSamplingTemperature(ctx, plan.Temperature), LLMRequestMetadata{
+		Stage: string(AgentScanner), UnitID: unitID, InputCount: 1,
 		SourceTokens: EstimateTextTokens(unit.input),
-	})
+	}))
 	resp, err, truncated := chatWithTransientRetryObserved(requestCtx, a.llm, messages)
 	if err != nil {
 		result.err = err
 		return result
+	}
+	if truncated && !thinkingDisabledRequested(requestCtx) {
+		if compactPrompt := buildCompactScannerPerspectivePrompt(input, unit, plan.Samples); compactPrompt != "" {
+			fallbackMessages := []Message{
+				{Role: "system", Content: "你是 AICR 安全审计系统的专项扫描 Agent。只返回简洁完整的 JSON 格式结果。"},
+				{Role: "user", Content: compactPrompt},
+			}
+			if EstimateMessageTokens(fallbackMessages) <= AdapterPromptBudget(a.llm).MaxInput {
+				log.Printf("[Scanner] perspective=%s sample=%d event=truncated_dead_letter_retry", unit.perspective.ID, unit.sample+1)
+				retryResp, retryErr, retryTruncated := chatWithTransientRetryObserved(withThinkingDisabled(requestCtx), a.llm, fallbackMessages)
+				if retryErr == nil && !retryTruncated {
+					resp, err, truncated = retryResp, nil, false
+					messages = fallbackMessages
+				} else if retryErr != nil && (ctx.Err() != nil || IsFatalLLMProviderError(retryErr)) {
+					result.err = retryErr
+					return result
+				}
+			}
+		}
 	}
 	if truncated {
 		// A truncated array is an arbitrary prefix; perspectives are additive,
@@ -443,6 +503,7 @@ func (a *ScannerAgent) runPerspectiveUnit(ctx context.Context, input AgentInput,
 		result.err = fmt.Errorf("perspective response truncated")
 		return result
 	}
+	resp = normalizeEmptyPerspectiveJSONResponse(resp)
 	batchInput := input
 	batchInput.Files = []string{unit.input}
 	for _, finding := range parseValidatedFindings(ctx, a.llm, messages, resp, batchInput) {

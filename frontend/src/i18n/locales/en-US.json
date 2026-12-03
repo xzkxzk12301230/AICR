@@ -80,6 +80,55 @@
       "runtime": "Runtime",
       "dev": "Development / test",
       "unknown": "Unknown scope"
+    },
+    "manifestCount": "{{count}} manifests",
+    "componentVulns": "Vulnerabilities",
+    "vulnRecords": "Vulnerability records",
+    "vulnItemCount": "{{count}} items",
+    "newDisclosedTag": "Newly disclosed",
+    "potentialAffectedTag": "Potentially affected ({{count}})",
+    "noKnownVulns": "No known vulnerabilities",
+    "groupBy": {
+      "merged": "Merge same version (default)",
+      "raw": "Split by manifest"
+    },
+    "vulnFilter": {
+      "label": "Vuln filter",
+      "all": "All components",
+      "affected": "Confirmed vulnerabilities",
+      "kev": "KEV exploited",
+      "newly_disclosed": "Newly disclosed",
+      "potential": "Unpinned potentially affected"
+    },
+    "manifestBreakdown": "Manifest breakdown",
+    "viewManifestFindings": "View findings",
+    "matchedAdvisories": "Matched advisories",
+    "advisory": {
+      "dualSource": "Dual-source high confidence",
+      "singleSource": "Single-source",
+      "originNew": "Newly disclosed",
+      "originScan": "Detected in scan",
+      "potentialUnpinned": "Potentially affected (unpinned)",
+      "fixedVersion": "Fixed in: {{version}}",
+      "noPatch": "No patch yet"
+    },
+    "monitor": {
+      "title": "Daily Component Vulnerability Monitor",
+      "feedsLabel": "OSV + Trivy DB + KEV + EPSS",
+      "lastRunAt": "Last run: {{time}}",
+      "neverRun": "Not run yet",
+      "runningTag": "Running",
+      "feedStaleWarning": "Some vulnerability feeds have not been updated in over 48 hours",
+      "rematchBtn": "Rematch now",
+      "rematchSuccess": "Component vulnerability rematch completed: {{added}} added, {{newlyDisclosed}} newly disclosed, {{resolved}} resolved",
+      "runInBackground": "Component vulnerability rematch is running in the background. Refresh shortly for updated results.",
+      "pillConfirmed": "Confirmed affected",
+      "pillProduction": "Production affected",
+      "pillKev": "KEV exploited",
+      "pillNewlyDisclosed": "Newly disclosed",
+      "pillPotential": "Unpinned potential",
+      "staleSnapshotsAlert": "{{count}} project(s) have SBOM snapshots older than 30 days. Inventories may be outdated; consider triggering a rescan.",
+      "daysAgo": "{{days}}d"
     }
   },
   "common": {
@@ -850,13 +899,38 @@
       "status": "Status Overview"
     },
     "filter": {
+      "project": "Select Project",
+      "scanBatch": "Scan Batch",
       "scanTask": "Scan Task",
+      "latestAutoFollow": "✨ Latest completed scan (Auto-follow · {{time}} · {{branch}})",
+      "historyGroup": "Scan history ({{count}} runs)",
+      "latestPrefix": "[Latest] ",
+      "historyPrefix": "[History] ",
+      "findingsCount": "{{count}} items",
       "totalSummary": "Currently filtering {{total}} findings; showing {{count}} per page",
       "severity": "Severity",
       "status": "Status",
       "scanner": "Scanner",
       "category": "Category",
       "keyword": "Title/File/Description"
+    },
+    "projectsCard": {
+      "allProjectsTitle": "All Projects (Latest Scans)",
+      "coveredProjects": "{{count}} projects covered",
+      "historyCount": "{{count}} scans",
+      "critical": "Critical",
+      "high": "High",
+      "open": "Open",
+      "expandAll": "Show all ({{count}})",
+      "collapse": "Show fewer"
+    },
+    "scope": {
+      "latestOnly": "Latest scan only",
+      "includeHistory": "Include history"
+    },
+    "alert": {
+      "historicalSnapshot": "Viewing a historical scan snapshot ({{label}}), not the latest scan result for this project",
+      "switchToLatest": "Switch to latest scan"
     },
     "empty": {
       "noFindings": "No findings",
@@ -868,7 +942,8 @@
       "confidence": "Confidence",
       "file": "File",
       "dataFlow": "Data flow",
-      "fixCode": "Fix code"
+      "fixCode": "Fix code",
+      "historicalBatch": "Historical batch"
     },
     "pagination": {
       "total": "Total {{total}} formal findings"

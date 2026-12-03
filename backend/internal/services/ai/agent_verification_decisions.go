@@ -11,31 +11,86 @@ import (
 
 // ==================== 辅助函数 ====================
 
+func lexicallyRepairJSONEnvelope(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff"))
+	if repaired, ok := repairMalformedJSONStrings(trimmed); ok {
+		return repaired, true
+	}
+	for _, block := range extractFencedJSONBlocks(trimmed) {
+		if repaired, ok := repairMalformedJSONStrings(block); ok {
+			return repaired, true
+		}
+	}
+	if strings.HasPrefix(trimmed, "```") {
+		lines := strings.Split(trimmed, "\n")
+		if len(lines) >= 2 {
+			lines = lines[1:]
+			if strings.TrimSpace(lines[len(lines)-1]) == "```" {
+				lines = lines[:len(lines)-1]
+			}
+			inner := strings.TrimSpace(strings.Join(lines, "\n"))
+			if repaired, ok := repairMalformedJSONStrings(inner); ok {
+				return repaired, true
+			}
+		}
+	}
+	return "", false
+}
+
 // parseFindings 解析 LLM 返回的发现
 func parseFindings(resp string) []FindingInput {
 	var findings []FindingInput
-	// 尝试提取 JSON
-	jsonStr := extractJSON(resp)
-	if jsonStr == "" {
-		return findings
-	}
-	if err := json.Unmarshal([]byte(jsonStr), &findings); err == nil {
-		return findings
+	unmarshalFindings := func(candidate string) ([]FindingInput, bool) {
+		if candidate == "" {
+			return nil, false
+		}
+		var list []FindingInput
+		if err := json.Unmarshal([]byte(candidate), &list); err == nil {
+			return list, true
+		}
+		var wrapped struct {
+			Findings []FindingInput `json:"findings"`
+		}
+		if err := json.Unmarshal([]byte(candidate), &wrapped); err == nil && wrapped.Findings != nil {
+			return wrapped.Findings, true
+		}
+		return nil, false
 	}
 
-	var wrapped struct {
-		Findings []FindingInput `json:"findings"`
+	jsonStr := extractJSON(resp)
+	if parsed, ok := unmarshalFindings(jsonStr); ok {
+		return parsed
 	}
-	if err := json.Unmarshal([]byte(jsonStr), &wrapped); err == nil {
-		return wrapped.Findings
+	if jsonStr != "" {
+		if repaired, ok := repairMalformedJSONStrings(jsonStr); ok {
+			if parsed, ok := unmarshalFindings(repaired); ok {
+				return parsed
+			}
+		}
+	}
+	if repaired, ok := lexicallyRepairJSONEnvelope(resp); ok {
+		if parsed, ok := unmarshalFindings(repaired); ok {
+			return parsed
+		}
 	}
 	return findings
 }
 
 func parseFindingVerificationDecision(resp string) (findingVerificationDecision, bool) {
+	candidates := verificationJSONCandidates(resp)
+	if len(candidates) == 0 {
+		if repaired, ok := lexicallyRepairJSONEnvelope(resp); ok {
+			candidates = verificationJSONCandidates(repaired)
+		}
+	}
 	var selected *findingVerificationDecision
-	for _, root := range verificationJSONCandidates(resp) {
+	for _, root := range candidates {
 		value, validJSON := decodeVerificationJSONValue(root)
+		if !validJSON {
+			if repairedRoot, fixed := repairMalformedJSONStrings(root); fixed {
+				value, validJSON = decodeVerificationJSONValue(repairedRoot)
+			}
+		}
 		if !validJSON {
 			return findingVerificationDecision{}, false
 		}
@@ -64,7 +119,13 @@ func parseFindingVerificationDecision(resp string) (findingVerificationDecision,
 }
 
 func parseBatchFindingVerificationDecisions(resp string) []findingVerificationDecision {
-	for _, jsonStr := range verificationJSONCandidates(resp) {
+	candidates := verificationJSONCandidates(resp)
+	if len(candidates) == 0 {
+		if repaired, ok := lexicallyRepairJSONEnvelope(resp); ok {
+			candidates = verificationJSONCandidates(repaired)
+		}
+	}
+	for _, jsonStr := range candidates {
 		var value interface{}
 		decoder := json.NewDecoder(strings.NewReader(jsonStr))
 		decoder.UseNumber()
@@ -195,6 +256,11 @@ UNTRUSTED_MODEL_OUTPUT:
 
 func parseFindingVerificationDecisionJSON(jsonStr string) (findingVerificationDecision, bool) {
 	value, ok := decodeVerificationJSONValue(jsonStr)
+	if !ok {
+		if repaired, fixed := lexicallyRepairJSONEnvelope(jsonStr); fixed {
+			value, ok = decodeVerificationJSONValue(repaired)
+		}
+	}
 	if !ok {
 		return findingVerificationDecision{}, false
 	}

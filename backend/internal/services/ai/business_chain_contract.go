@@ -156,6 +156,14 @@ func parseBusinessChainDecisionFromRawWithReason(value json.RawMessage, targetJo
 	var d businessChainDecision
 	decoded, valid := decodeVerificationJSONValue(string(value))
 	if !valid {
+		if repaired, ok := repairMalformedJSONStrings(string(value)); ok {
+			if repairedDecoded, repairedValid := decodeVerificationJSONValue(repaired); repairedValid {
+				decoded, valid = repairedDecoded, true
+				value = json.RawMessage(repaired)
+			}
+		}
+	}
+	if !valid {
 		return businessChainDecision{}, false, "json_decode_error"
 	}
 	object, isObject := decoded.(map[string]interface{})
@@ -340,9 +348,35 @@ func decodeSingleBusinessChainDecisionIgnoringJobID(raw string) (businessChainDe
 	return d, ok
 }
 
-func decodeBusinessChainDecisionWithOptions(raw, jobID string, requireTargetJob bool) (businessChainDecision, bool, string) {
-	targetJob := strings.TrimSpace(jobID)
-	candidates := verificationJSONCandidates(raw)
+func repairBusinessChainRawJSON(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "\ufeff"))
+	if repaired, ok := repairMalformedJSONStrings(trimmed); ok {
+		return repaired, true
+	}
+	if fences := extractFencedJSONBlocks(raw); len(fences) > 0 {
+		updated := raw
+		changed := false
+		for _, block := range fences {
+			if repaired, ok := repairMalformedJSONStrings(block); ok {
+				updated = strings.Replace(updated, block, repaired, 1)
+				changed = true
+			}
+		}
+		if changed {
+			return updated, true
+		}
+	}
+	firstBrace, lastBrace := strings.IndexByte(trimmed, '{'), strings.LastIndexByte(trimmed, '}')
+	if firstBrace >= 0 && lastBrace > firstBrace {
+		span := trimmed[firstBrace : lastBrace+1]
+		if repaired, ok := repairMalformedJSONStrings(span); ok {
+			return trimmed[:firstBrace] + repaired + trimmed[lastBrace+1:], true
+		}
+	}
+	return "", false
+}
+
+func decodeBusinessChainCandidates(candidates []string, targetJob string, requireTargetJob bool) (businessChainDecision, bool, string) {
 	if len(candidates) == 0 {
 		return businessChainDecision{}, false, "json_decode_error"
 	}
@@ -381,6 +415,24 @@ func decodeBusinessChainDecisionWithOptions(raw, jobID string, requireTargetJob 
 		return businessChainDecision{}, false, "json_decode_error"
 	}
 	return *selected, true, ""
+}
+
+func decodeBusinessChainDecisionWithOptions(raw, jobID string, requireTargetJob bool) (businessChainDecision, bool, string) {
+	targetJob := strings.TrimSpace(jobID)
+	d, ok, reason := decodeBusinessChainCandidates(verificationJSONCandidates(raw), targetJob, requireTargetJob)
+	if ok {
+		return d, true, ""
+	}
+	if reason == "json_decode_error" || reason == "non_object_root" {
+		if repairedRaw, repaired := repairBusinessChainRawJSON(raw); repaired {
+			if rd, rok, rreason := decodeBusinessChainCandidates(verificationJSONCandidates(repairedRaw), targetJob, requireTargetJob); rok {
+				return rd, true, ""
+			} else if rreason != "" && reason == "json_decode_error" {
+				return businessChainDecision{}, false, rreason
+			}
+		}
+	}
+	return businessChainDecision{}, false, reason
 }
 
 func decodeBusinessChainRoot(root, targetJob string) (businessChainDecision, bool) {

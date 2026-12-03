@@ -19,7 +19,7 @@ import (
 // and how verdicts moved since the project's previous scan. On 2026-10-15 a
 // new business_rule category turned 12 rejected IDOR candidates into human
 // review; the verdict drift section reports such a shift on the scan itself.
-const ScanHealthVersion = "scan-health-v4-local-incomplete-cross-family-cwe"
+const ScanHealthVersion = "scan-health-v5-cross-model-review-debt-inconclusive"
 
 // ScanHealthInput is one scan as stored: the task row, its findings, and the
 // checkpoints and events the report reads. Export bundles carry the same data.
@@ -74,12 +74,20 @@ type ScanHealthChains struct {
 	ExternalUnknownChecks          int               `json:"external_unknown_checks"`
 	PreviousExternalUnknownChecks  int               `json:"previous_external_unknown_checks"`
 	Total                          int               `json:"total"`
+	Completed                      int               `json:"completed"`
+	PreviousCompleted              int               `json:"previous_completed"`
 	Incomplete                     int               `json:"incomplete"`
 	PreviousIncomplete             int               `json:"previous_incomplete"`
 	LocalIncomplete                int               `json:"local_incomplete"`
 	PreviousLocalIncomplete        int               `json:"previous_local_incomplete"`
+	Inconclusive                   int               `json:"inconclusive"`
+	PreviousInconclusive           int               `json:"previous_inconclusive"`
+	ExecutionFailed                int               `json:"execution_failed"`
+	PreviousExecutionFailed        int               `json:"previous_execution_failed"`
 	ExternalOnlyIncomplete         int               `json:"external_only_incomplete"`
 	PreviousExternalOnlyIncomplete int               `json:"previous_external_only_incomplete"`
+	ClosureRate                    float64           `json:"closure_rate"`
+	PreviousClosureRate            float64           `json:"previous_closure_rate"`
 	Gaps                           []ScanHealthCount `json:"gaps,omitempty"`
 	GapGroups                      []ScanHealthCount `json:"gap_groups,omitempty"`
 	UnknownDimensions              []ScanHealthCount `json:"unknown_dimensions,omitempty"`
@@ -92,6 +100,8 @@ type ScanHealthReport struct {
 	TaskID           string               `json:"task_id"`
 	PreviousTaskID   string               `json:"previous_task_id,omitempty"`
 	PreviousHidden   bool                 `json:"previous_hidden,omitempty"` // cleared from the UI, rows kept
+	CurrentModel     string               `json:"current_model,omitempty"`
+	PreviousModel    string               `json:"previous_model,omitempty"`
 	Alerts           []ScanHealthAlert    `json:"alerts"`
 	Verdicts         []ScanHealthVerdicts `json:"verdicts"`
 	VerdictFamilies  []ScanHealthVerdicts `json:"verdict_families,omitempty"`
@@ -329,18 +339,31 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			facts.lookups[kind] = &ScanHealthCount{Key: kind, Count: count}
 		}
 	}
+	residualContractOrTrunc := 0
+	boundedStops := 0
 	for _, id := range chainOrder {
 		result := latestChain[id]
 		facts.chains.Total++
 		facts.chains.Calls += result.Calls
 		facts.chains.ExternalUnknownChecks += result.ExternalUnknownChecks
-		if result.Status != "completed" {
+		if result.Status == "completed" {
+			facts.chains.Completed++
+		} else {
 			facts.chains.Incomplete++
 			externalOnly := chainIsExternalOnlyIncomplete(result)
 			if externalOnly {
 				facts.chains.ExternalOnlyIncomplete++
 			} else {
 				facts.chains.LocalIncomplete++
+				reason := healthBusinessChainPrimaryReason(result)
+				switch {
+				case ai.IsBusinessChainHardExecutionStop(reason):
+					facts.chains.ExecutionFailed++
+				case ai.IsBusinessChainResidualContractOrOutputStop(reason):
+					residualContractOrTrunc++
+				default:
+					boundedStops++
+				}
 			}
 			// Same membership basis as the business_chain_audit partial
 			// reason text, so "源码输入窗口不足" etc. agree in both places.
@@ -366,6 +389,13 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			}
 		}
 	}
+	if ai.BusinessChainCohortOptionAAllowsInconclusive(facts.chains.Total, facts.chains.ExecutionFailed, residualContractOrTrunc) {
+		facts.chains.Inconclusive = facts.chains.LocalIncomplete
+	} else {
+		facts.chains.Inconclusive = boundedStops
+		facts.chains.ExecutionFailed += residualContractOrTrunc
+	}
+	facts.chains.ClosureRate = ai.BusinessChainClosureRate(facts.chains.Total, facts.chains.Completed, facts.chains.ExternalOnlyIncomplete)
 	first, last := map[string]time.Time{}, map[string]time.Time{}
 	for _, event := range input.Events {
 		name := event.AgentName
@@ -447,16 +477,67 @@ func verdictDrifted(now, before map[string]int) bool {
 
 var stageOrder = []string{"总耗时", "Scan Agent", "Business Chain Audit", "Analyzer Agent", "Confirmer Agent"}
 
+func scanHealthTaskModelIdentity(snapshotJSON string) string {
+	if strings.TrimSpace(snapshotJSON) == "" {
+		return ""
+	}
+	var payload struct {
+		LLM struct {
+			Model          string `json:"model"`
+			AnalyzerModel  string `json:"analyzer_model"`
+			ConfirmerModel string `json:"confirmer_model"`
+		} `json:"llm"`
+	}
+	if json.Unmarshal([]byte(snapshotJSON), &payload) != nil {
+		return ""
+	}
+	primary := firstNonEmpty(
+		strings.TrimSpace(payload.LLM.AnalyzerModel),
+		strings.TrimSpace(payload.LLM.Model),
+		strings.TrimSpace(payload.LLM.ConfirmerModel),
+	)
+	confirmer := strings.TrimSpace(payload.LLM.ConfirmerModel)
+	if primary != "" && confirmer != "" && !strings.EqualFold(primary, confirmer) {
+		return primary + "/" + confirmer
+	}
+	return primary
+}
+
+func isReviewBacklogResolutionDrift(rows []ScanHealthVerdicts) bool {
+	if len(rows) == 0 {
+		return false
+	}
+	for _, row := range rows {
+		if row.Confirmed < row.PrevConfirmed || row.Review >= row.PrevReview {
+			return false
+		}
+		if row.Confirmed <= row.PrevConfirmed && row.Rejected <= row.PrevRejected {
+			return false
+		}
+	}
+	return true
+}
+
 // BuildScanHealthReport compares current with previous (nil for a first scan).
 func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) ScanHealthReport {
 	now := collectScanHealthFacts(current)
 	before := scanHealthFacts{}
-	report := ScanHealthReport{Version: ScanHealthVersion, TaskID: current.Task.ID, Alerts: []ScanHealthAlert{}}
+	currModel := scanHealthTaskModelIdentity(current.Task.SnapshotJSON)
+	prevModel := ""
+	report := ScanHealthReport{
+		Version:      ScanHealthVersion,
+		TaskID:       current.Task.ID,
+		CurrentModel: currModel,
+		Alerts:       []ScanHealthAlert{},
+	}
 	if previous != nil {
 		before = collectScanHealthFacts(*previous)
+		prevModel = scanHealthTaskModelIdentity(previous.Task.SnapshotJSON)
 		report.PreviousTaskID = previous.Task.ID
 		report.PreviousHidden = previous.Task.DeletedAt.Valid
+		report.PreviousModel = prevModel
 	}
+	crossModel := prevModel != "" && currModel != "" && !strings.EqualFold(prevModel, currModel)
 	classes := map[string]bool{}
 	for class := range now.verdicts {
 		classes[class] = true
@@ -465,6 +546,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		classes[class] = true
 	}
 	var drifted, minorDrift []string
+	var driftedRows []ScanHealthVerdicts
 	for class := range classes {
 		v, p := now.verdicts[class], before.verdicts[class]
 		row := ScanHealthVerdicts{Class: class, Confirmed: v["confirmed"], Rejected: v["rejected"], Review: v["review"],
@@ -476,6 +558,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				minorDrift = append(minorDrift, detail)
 			} else {
 				drifted = append(drifted, detail)
+				driftedRows = append(driftedRows, row)
 			}
 		}
 		report.Verdicts = append(report.Verdicts, row)
@@ -502,10 +585,14 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	report.IntegrityClosed = now.integrityClosed
 	report.IntegrityClosed.Key, report.IntegrityClosed.Previous = "integrity_later_closed", before.integrityClosed.Count
 	report.Chains = now.chains
+	report.Chains.PreviousCompleted = before.chains.Completed
 	report.Chains.PreviousExternalUnknownChecks = before.chains.ExternalUnknownChecks
 	report.Chains.PreviousIncomplete, report.Chains.PreviousCalls = before.chains.Incomplete, before.chains.Calls
 	report.Chains.PreviousLocalIncomplete = before.chains.LocalIncomplete
+	report.Chains.PreviousInconclusive = before.chains.Inconclusive
+	report.Chains.PreviousExecutionFailed = before.chains.ExecutionFailed
 	report.Chains.PreviousExternalOnlyIncomplete = before.chains.ExternalOnlyIncomplete
+	report.Chains.PreviousClosureRate = before.chains.ClosureRate
 	report.Chains.Gaps = sortedHealthCounts(now.chainGaps, before.chainGaps)
 	report.Chains.GapGroups = groupedHealthGaps(report.Chains.Gaps)
 	report.Chains.UnknownDimensions = sortedHealthCounts(now.unknownDim, before.unknownDim)
@@ -571,8 +658,32 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		}
 	}
 	if len(drifted) > 0 {
-		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "high", Kind: "verdict_drift", Title: "与上次扫描相比，结论分布明显变化",
-			Detail: "核对是提示词或规则改动引起的回退，还是确有改进。", Examples: drifted})
+		switch {
+		case crossModel:
+			report.Alerts = append(report.Alerts, ScanHealthAlert{
+				Level:    "info",
+				Kind:     "verdict_drift",
+				Title:    fmt.Sprintf("与上次扫描（跨模型：%s → %s）相比，结论分布变化", prevModel, currModel),
+				Detail:   "本次扫描更换了模型，不同模型的推理边界与待复核收敛能力存在差异；请结合样例核对关键确认项。",
+				Examples: drifted,
+			})
+		case isReviewBacklogResolutionDrift(driftedRows):
+			report.Alerts = append(report.Alerts, ScanHealthAlert{
+				Level:    "info",
+				Kind:     "verdict_drift",
+				Title:    "与上次扫描相比，待复核积压已收敛为明确结论",
+				Detail:   "确认漏洞数未回退，分布变化主要来自上次未决的待复核候选在本次完成取证并收敛为明确结论。",
+				Examples: drifted,
+			})
+		default:
+			report.Alerts = append(report.Alerts, ScanHealthAlert{
+				Level:    "high",
+				Kind:     "verdict_drift",
+				Title:    "与上次扫描相比，结论分布明显变化",
+				Detail:   "核对是提示词或规则改动引起的回退，还是确有改进。",
+				Examples: drifted,
+			})
+		}
 	}
 	// Surges compare with the previous scan; a first scan has nothing to
 	// compare with (on 2026-10-16 "68 repeated lookups, previous 0" was
@@ -607,14 +718,25 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				gaps = append(gaps, fmt.Sprintf("%s %d", gap.Key, gap.Count))
 			}
 		}
-		title := fmt.Sprintf("业务链本地未完成 %d/%d 条", report.Chains.LocalIncomplete, report.Chains.Total)
-		if previous != nil {
-			title += fmt.Sprintf("（上次 %d 条）", report.Chains.PreviousLocalIncomplete)
+		if report.Chains.ExecutionFailed == 0 && report.Chains.Total >= 20 {
+			title := fmt.Sprintf("业务链有界未决（inconclusive）%d/%d 条（闭合率 %.1f%%）", report.Chains.Inconclusive, report.Chains.Total, report.Chains.ClosureRate*100)
+			if previous != nil {
+				title += fmt.Sprintf("（上次 %d 条）", report.Chains.PreviousLocalIncomplete)
+			}
+			if report.Chains.ExternalOnlyIncomplete > 0 {
+				title += fmt.Sprintf("（另有 %d 条仅缺外部/部署证据）", report.Chains.ExternalOnlyIncomplete)
+			}
+			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "chain_incomplete", Title: title, Detail: strings.Join(gaps, "，")})
+		} else {
+			title := fmt.Sprintf("业务链本地未完成 %d/%d 条", report.Chains.LocalIncomplete, report.Chains.Total)
+			if previous != nil {
+				title += fmt.Sprintf("（上次 %d 条）", report.Chains.PreviousLocalIncomplete)
+			}
+			if report.Chains.ExternalOnlyIncomplete > 0 {
+				title += fmt.Sprintf("（另有 %d 条仅缺外部/部署证据）", report.Chains.ExternalOnlyIncomplete)
+			}
+			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_incomplete", Title: title, Detail: strings.Join(gaps, "，")})
 		}
-		if report.Chains.ExternalOnlyIncomplete > 0 {
-			title += fmt.Sprintf("（另有 %d 条仅缺外部/部署证据）", report.Chains.ExternalOnlyIncomplete)
-		}
-		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_incomplete", Title: title, Detail: strings.Join(gaps, "，")})
 	}
 	if repeated := report.RepeatedLookups; previous != nil && repeated.Count-repeated.Previous >= 5 && float64(repeated.Count) >= 1.5*float64(repeated.Previous) {
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "repeated_lookup", Title: fmt.Sprintf("重复检索的候选或业务链 %d 个（上次 %d 个）", repeated.Count, repeated.Previous),
@@ -730,8 +852,8 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 		}
 	}
 	writeCounts("补证结束原因", r.Recovery)
-	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条，未完成 %d 条（其中本地未完成 %d 条，仅缺外部/部署证据 %d 条；上次 %s 条）；调用 %d 次（上次 %s 次）。\n",
-		r.Chains.Total-r.Chains.Incomplete, r.Chains.Total, r.Chains.Incomplete, r.Chains.LocalIncomplete, r.Chains.ExternalOnlyIncomplete, was(r.Chains.PreviousIncomplete), r.Chains.Calls, was(r.Chains.PreviousCalls))
+	fmt.Fprintf(&b, "\n## 业务链\n\n完成 %d/%d 条（有效闭合率 %.1f%%），未完成 %d 条（其中本地未完成 %d 条：有界未决 %d 条、执行异常 %d 条；仅缺外部/部署证据 %d 条；上次 %s 条）；调用 %d 次（上次 %s 次）。\n",
+		r.Chains.Completed, r.Chains.Total, r.Chains.ClosureRate*100, r.Chains.Incomplete, r.Chains.LocalIncomplete, r.Chains.Inconclusive, r.Chains.ExecutionFailed, r.Chains.ExternalOnlyIncomplete, was(r.Chains.PreviousIncomplete), r.Chains.Calls, was(r.Chains.PreviousCalls))
 	writeCounts("业务链未完成原因（按缺口代码分组，前 10 项）", r.Chains.GapGroups[:min(10, len(r.Chains.GapGroups))])
 	b.WriteString("\n分组统计是缺口出现次数，可重叠，不等于独立任务数。完整路径、符号与计数保留在报告 JSON 的 business_chains.gaps 中。\n")
 	writeCounts("业务链未知维度", r.Chains.UnknownDimensions)

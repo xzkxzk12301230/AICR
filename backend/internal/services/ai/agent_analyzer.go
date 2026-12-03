@@ -652,11 +652,32 @@ Finding:
 	decisionRepaired := false
 	decisionTruncationRecovered := truncated && ok
 	if !ok {
+		if repairedJSON, fixed := repairMalformedJSONStrings(resp); fixed {
+			if repairedDecision, repairedOK := parseFindingVerificationDecision(repairedJSON); repairedOK {
+				decision, ok = repairedDecision, true
+				decisionRepaired = true
+				decisionTruncationRecovered = truncated
+			}
+		}
+	}
+	if !ok {
 		var repairFailure string
 		var repairErr error
 		decision, ok, repairFailure, repairErr = retryVerificationDecisionWithSource(ctx, a.llm, messages, resp)
 		if repairErr != nil {
 			return nil, repairErr
+		}
+		recoveredFromTruncatedFallback := false
+		if !ok && (truncated || repairFailure == "decision_repair_truncated_output" || repairFailure == "decision_repair_invalid_output") &&
+			!thinkingDisabledRequested(ctx) && supportsCompatibleCompletionRecovery(a.llm) &&
+			!adapterRouteThinkingSwitchUnusable(a.llm, completionRecoveryAdapterIdentity(ctx, a.llm)) {
+			if fallbackDecision, fallbackOK, fallbackErr := retrySingleVerificationThinkingDisabled(ctx, a.llm, messages); fallbackErr != nil {
+				return nil, fallbackErr
+			} else if fallbackOK {
+				decision, ok = fallbackDecision, true
+				recoveredFromTruncatedFallback = truncated || repairFailure == "decision_repair_truncated_output"
+				repairFailure = ""
+			}
 		}
 		if !ok {
 			return singleFindingAnalysisFailure(
@@ -666,7 +687,7 @@ Finding:
 			), nil
 		}
 		decisionRepaired = true
-		decisionTruncationRecovered = truncated
+		decisionTruncationRecovered = truncated || recoveredFromTruncatedFallback
 	}
 	// Do not manufacture a framework-specific missing-evidence checklist when
 	// the model supplied none. Recovery starts from the actual candidate source.
@@ -1157,10 +1178,46 @@ Targeted evidence:
 		return findingVerificationDecision{}, false, "evidence_closure_request_error"
 	}
 	decision, ok := parseFindingVerificationDecision(response)
+	if (!ok || truncated) && !thinkingDisabledRequested(ctx) && supportsCompatibleCompletionRecovery(llm) &&
+		!adapterRouteThinkingSwitchUnusable(llm, completionRecoveryAdapterIdentity(ctx, llm)) {
+		if retryResp, retryErr, retryTrunc := chatWithTransientRetryObserved(withThinkingDisabled(withVerificationJSON(ctx)), llm, messages); retryErr == nil && !retryTrunc {
+			if retryDecision, retryOK := parseFindingVerificationDecision(retryResp); retryOK {
+				decision, ok, truncated = retryDecision, true, false
+			}
+		}
+	}
 	if !ok || truncated && !ok {
 		return findingVerificationDecision{}, false, "evidence_closure_invalid_decision"
 	}
 	return decision, true, ""
+}
+
+func retrySingleVerificationThinkingDisabled(ctx context.Context, llm LLMAdapter, original []Message) (findingVerificationDecision, bool, error) {
+	instruction := "The prior verification attempt truncated or failed JSON serialization. Answer directly without extended thinking using the supplied original source. " + verificationDecisionOutputContract
+	for _, message := range original {
+		if strings.Contains(message.Content, "MANDATORY LOGIC OUTPUT:") || strings.Contains(message.Content, "AUTHORIZATION CONFIRMATION CONTRACT:") || strings.Contains(message.Content, "BUSINESS-STATE CONFIRMATION CONTRACT:") {
+			instruction = strings.ReplaceAll(instruction, `"role":"source|propagation|sink|defense"`, `"role":"entry|subject|object|guard|state_check|effect|commit"`)
+			instruction += "\nPreserve the original logic contract: confirmation needs entry, object/state_check and effect/commit nodes, with exact supplied statements and original lines."
+			break
+		}
+	}
+	repairMessages := sourceBoundRepairMessages(original, instruction)
+	if EstimateMessageTokens(repairMessages) > AdapterPromptBudget(llm).MaxInput {
+		return findingVerificationDecision{}, false, nil
+	}
+	fallbackCtx := withThinkingDisabled(withVerificationJSON(ctx))
+	resp, err, truncated := chatWithTransientRetryObserved(fallbackCtx, llm, repairMessages)
+	if err != nil {
+		if ctx.Err() != nil || IsFatalLLMProviderError(err) {
+			return findingVerificationDecision{}, false, err
+		}
+		return findingVerificationDecision{}, false, nil
+	}
+	if truncated {
+		return findingVerificationDecision{}, false, nil
+	}
+	decision, ok := parseFindingVerificationDecision(resp)
+	return decision, ok, nil
 }
 
 func mergeFindingVerificationDecisions(first, second findingVerificationDecision) findingVerificationDecision {

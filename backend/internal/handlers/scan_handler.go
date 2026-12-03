@@ -30,6 +30,17 @@ type CreateScanRequest struct {
 	Config    string `json:"config"` // JSON 配置
 }
 
+const lightweightScanOptionsSelectColumns = "scan_tasks.id, scan_tasks.created_at, scan_tasks.updated_at, scan_tasks.project_id, scan_tasks.user_id, scan_tasks.status, scan_tasks.phase, scan_tasks.scan_type, scan_tasks.priority, scan_tasks.branch, scan_tasks.commit_sha, scan_tasks.total_files, scan_tasks.scanned_files, scan_tasks.findings, scan_tasks.completed_at, scan_tasks.error_msg"
+
+const lightweightFindingListSelectColumns = "findings.id, findings.created_at, findings.updated_at, findings.deleted_at, findings.scan_task_id, findings.project_id, findings.file_path, findings.line_number, findings.end_line, findings.column_start, findings.column_end, findings.severity, findings.dimension, findings.category, findings.title, findings.vulnerability_type, findings.scanner, findings.description, findings.function_name, findings.class_name, findings.data_flow, findings.source, findings.sink, findings.source_variable, LEFT(COALESCE(findings.code_snippet, ''), 500) AS code_snippet, findings.suggestion, LEFT(COALESCE(findings.fix_code, ''), 96) AS fix_code, findings.fix_description, LEFT(COALESCE(findings.poc, ''), 160) AS poc, findings.has_poc, findings.cwe, findings.cve, findings.status, findings.confidence, findings.is_verified, findings.verification_status, findings.verification_reason, findings.verification_method, findings.matched_rule_code, findings.cvss_score, findings.tags, findings.finding_metadata, findings.fingerprint, findings.evidence_json, findings.evidence_grade, findings.missing_evidence, findings.confidence_tier, findings.track_id"
+
+func latestCompletedScanIDsSubquery(db *gorm.DB) *gorm.DB {
+	return db.Model(&models.ScanTask{}).
+		Select("DISTINCT ON (project_id) id").
+		Where("status IN ?", []string{"completed", "completed_with_warnings"}).
+		Order("project_id, created_at DESC, id DESC")
+}
+
 // ListScans 获取扫描任务列表
 func (h *Handler) ListScans(c *gin.Context) {
 	userID := middleware.GetUserID(c)
@@ -39,8 +50,12 @@ func (h *Handler) ListScans(c *gin.Context) {
 	status := c.Query("status")
 	projectID := c.Query("project_id")
 	search := c.Query("search")
+	optionsView := strings.EqualFold(strings.TrimSpace(c.Query("view")), "options")
 
-	query := h.DB.Model(&models.ScanTask{}).Preload("Project").Preload("User")
+	query := h.DB.Model(&models.ScanTask{}).Preload("Project")
+	if !optionsView {
+		query = query.Preload("User")
+	}
 	joinedProjects := false
 
 	// 权限过滤：统一走 access_scope.go，按扫描所属项目判断可见性
@@ -73,6 +88,9 @@ func (h *Handler) ListScans(c *gin.Context) {
 	if pageSize < 1 {
 		pageSize = 20
 	}
+	if optionsView && pageSize > 200 {
+		pageSize = 200
+	}
 
 	var total int64
 	if err := query.Session(&gorm.Session{}).Count(&total).Error; err != nil {
@@ -81,7 +99,11 @@ func (h *Handler) ListScans(c *gin.Context) {
 	}
 
 	var scans []models.ScanTask
-	if err := query.Session(&gorm.Session{}).
+	listQuery := query.Session(&gorm.Session{})
+	if optionsView {
+		listQuery = listQuery.Select(lightweightScanOptionsSelectColumns)
+	}
+	if err := listQuery.
 		Order("scan_tasks.created_at DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
@@ -89,12 +111,14 @@ func (h *Handler) ListScans(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "list_scans_failed", "message": err.Error()})
 		return
 	}
-	visible := make([]*models.ScanTask, len(scans))
-	for i := range scans {
-		visible[i] = &scans[i]
-	}
-	if err := attachTaskLLMUsage(h.DB, visible...); err != nil {
-		log.Printf("[LLM usage] scan list aggregation failed: %v", err)
+	if !optionsView {
+		visible := make([]*models.ScanTask, len(scans))
+		for i := range scans {
+			visible[i] = &scans[i]
+		}
+		if err := attachTaskLLMUsage(h.DB, visible...); err != nil {
+			log.Printf("[LLM usage] scan list aggregation failed: %v", err)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -577,6 +601,7 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 	if scanID == "" {
 		scanID = strings.TrimSpace(c.Query("scan_id"))
 	}
+	scanScope := strings.ToLower(strings.TrimSpace(c.Query("scan_scope")))
 	scanner := strings.TrimSpace(c.Query("scanner"))
 	category := strings.TrimSpace(c.Query("category"))
 	cwe := strings.TrimSpace(c.Query("cwe"))
@@ -607,6 +632,8 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 	}
 	if scanID != "" {
 		query = query.Where("findings.scan_task_id = ?", scanID)
+	} else if scanScope == "latest" {
+		query = query.Where("findings.scan_task_id IN (?)", latestCompletedScanIDsSubquery(h.DB))
 	}
 	if scanner != "" {
 		query = query.Where("(findings.scanner = ? OR CAST(findings.evidence_json AS TEXT) ILIKE ?)", scanner, "%\""+scanner+"\"%")
@@ -628,8 +655,10 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 
 	if strings.EqualFold(c.Query("grouped"), "true") {
 		var allFindings []models.Finding
-		query.Order(findingSeverityOrderClause("findings")).Find(&allFindings)
-		respondGroupedFindings(c, allFindings, page, pageSize)
+		query.Select(lightweightFindingListSelectColumns).
+			Order(findingSeverityOrderClause("findings")).
+			Find(&allFindings)
+		respondGroupedFindingsWithOptions(c, allFindings, page, pageSize, scanID == "" && scanScope == "all")
 		return
 	}
 
@@ -639,6 +668,7 @@ func (h *Handler) ListAllFindings(c *gin.Context) {
 
 	var findings []models.Finding
 	query.Session(&gorm.Session{}).
+		Select(lightweightFindingListSelectColumns).
 		Order(findingSeverityOrderClause("findings")).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
@@ -674,6 +704,10 @@ type findingDisplayGroup struct {
 }
 
 func respondGroupedFindings(c *gin.Context, findings []models.Finding, page, pageSize int) {
+	respondGroupedFindingsWithOptions(c, findings, page, pageSize, false)
+}
+
+func respondGroupedFindingsWithOptions(c *gin.Context, findings []models.Finding, page, pageSize int, isolateByScan bool) {
 	if page < 1 {
 		page = 1
 	}
@@ -684,7 +718,7 @@ func respondGroupedFindings(c *gin.Context, findings []models.Finding, page, pag
 		pageSize = 500
 	}
 
-	groups := groupFindingsForResponse(findings)
+	groups := groupFindingsForResponseWithOptions(findings, isolateByScan)
 	stats := groupedFindingStats(groups, len(findings))
 	rawSeverity := map[string]int{"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
 	compliance := 0
@@ -722,12 +756,16 @@ func respondGroupedFindings(c *gin.Context, findings []models.Finding, page, pag
 }
 
 func groupFindingsForResponse(findings []models.Finding) []groupedFindingResponse {
+	return groupFindingsForResponseWithOptions(findings, false)
+}
+
+func groupFindingsForResponseWithOptions(findings []models.Finding, isolateByScan bool) []groupedFindingResponse {
 	groups := map[string]*findingDisplayGroup{}
 	order := make([]string, 0, len(findings))
 
 	for _, finding := range findings {
 		finding = scan.PrepareFindingForDetail(scan.RestoreToolFindingPresentation(finding))
-		key, label := findingResponseGroupKey(finding)
+		key, label := findingResponseGroupKeyWithOptions(finding, isolateByScan)
 		group, exists := groups[key]
 		if !exists {
 			group = &findingDisplayGroup{
@@ -806,12 +844,17 @@ func groupFindingsForResponse(findings []models.Finding) []groupedFindingRespons
 		}
 		primary = scan.PrepareFindingForDetail(scan.RestoreToolFindingPresentation(primary))
 
+		slimMembers := make([]models.Finding, len(group.members))
+		for i, m := range group.members {
+			slimMembers[i] = slimMemberFinding(m)
+		}
+
 		result = append(result, groupedFindingResponse{
 			Finding:           primary,
 			EvidenceCount:     displayCount,
 			AffectedLocations: sortedFindingMapKeys(group.locations, 100),
 			EvidenceScanners:  scannerNames,
-			MemberFindings:    group.members,
+			MemberFindings:    slimMembers,
 		})
 	}
 
@@ -830,6 +873,33 @@ func groupFindingsForResponse(findings []models.Finding) []groupedFindingRespons
 		return strings.ToLower(left.Title) < strings.ToLower(right.Title)
 	})
 	return result
+}
+
+func slimMemberFinding(m models.Finding) models.Finding {
+	m.CodeSnippet = ""
+	m.CodeContext = ""
+	m.FunctionCode = ""
+	m.ChainNodes = ""
+	m.EvidenceJSON = ""
+	m.DataFlow = ""
+	m.Description = ""
+	m.Suggestion = ""
+	m.FixCode = ""
+	m.POC = ""
+	m.POCCode = ""
+	m.ScanTask = nil
+	return m
+}
+
+func findingResponseGroupKeyWithOptions(finding models.Finding, isolateByScan bool) (string, string) {
+	baseKey, label := findingResponseGroupKey(finding)
+	if isolateByScan && strings.TrimSpace(finding.ScanTaskID) != "" {
+		baseKey = "scan:" + strings.TrimSpace(finding.ScanTaskID) + "|" + baseKey
+	}
+	if strings.TrimSpace(finding.ProjectID) != "" {
+		baseKey = "project:" + strings.TrimSpace(finding.ProjectID) + "|" + baseKey
+	}
+	return baseKey, label
 }
 
 func findingResponseGroupKey(finding models.Finding) (string, string) {

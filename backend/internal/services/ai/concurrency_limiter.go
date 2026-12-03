@@ -514,6 +514,20 @@ func (l *sharedLLMLimiter) waitRate(ctx context.Context) error {
 	}
 }
 
+func (l *sharedLLMLimiter) observeActualDispatch(dispatchedAt time.Time) {
+	if l == nil {
+		return
+	}
+	l.rateMu.Lock()
+	if l.rateInterval > 0 {
+		minNext := dispatchedAt.Add(l.rateInterval)
+		if minNext.After(l.nextRequest) {
+			l.nextRequest = minNext
+		}
+	}
+	l.rateMu.Unlock()
+}
+
 func (l *sharedLLMLimiter) release(taskID string) {
 	l.releaseWithOutcome(taskID, nil, 0)
 }
@@ -752,10 +766,10 @@ func (a *concurrencyLimitedAdapter) Chat(ctx context.Context, messages []Message
 	stage := firstNonEmpty(metadata.Stage, "unlabeled")
 	unitID := firstNonEmpty(metadata.UnitID, "-")
 	attempt := llmRetryAttempt(ctx)
+	totalTokens := EstimateMessageTokens(messages)
 	queueStarted := time.Now()
 	if err := a.acquire(ctx); err != nil {
 		snapshot := a.limiter.taskSnapshot(taskID)
-		totalTokens := EstimateMessageTokens(messages)
 		log.Printf("[LLM request] event=queue_failed task=%s stage=%s unit=%s attempt=%d batch_inputs=%d batch_limit=%d estimated_input_tokens=%d source_tokens=%d prompt_overhead_tokens=%d prompt_prefix_tokens=%d prompt_prefix_hash=%s queue_wait_ms=%d active=%d queued=%d effective_limit=%d error=%q",
 			taskID, stage, unitID, attempt, metadata.InputCount, metadata.BatchLimit, totalTokens, metadata.SourceTokens, max(0, totalTokens-metadata.SourceTokens), metadata.PromptPrefixTokens, firstNonEmpty(metadata.PromptPrefixHash, "-"), time.Since(queueStarted).Milliseconds(), snapshot.Active, snapshot.Queued, snapshot.Limit, compactLLMLogError(err))
 		return "", err
@@ -775,10 +789,10 @@ func (a *concurrencyLimitedAdapter) Chat(ctx context.Context, messages []Message
 	reasoningBefore := observation.reasoningChars
 	outputTokensBefore, reasoningTokensBefore := observedCompletionTokenCounts(observation)
 	snapshot := a.limiter.taskSnapshot(taskID)
-	totalTokens := EstimateMessageTokens(messages)
 	log.Printf("[LLM request] event=started task=%s stage=%s unit=%s attempt=%d batch_inputs=%d batch_limit=%d estimated_input_tokens=%d source_tokens=%d prompt_overhead_tokens=%d prompt_prefix_tokens=%d prompt_prefix_hash=%s queue_wait_ms=%d active=%d queued=%d effective_limit=%d timeout_ms=%d",
 		taskID, stage, unitID, attempt, metadata.InputCount, metadata.BatchLimit, totalTokens, metadata.SourceTokens, max(0, totalTokens-metadata.SourceTokens), metadata.PromptPrefixTokens, firstNonEmpty(metadata.PromptPrefixHash, "-"), queueWait.Milliseconds(), snapshot.Active, snapshot.Queued, snapshot.Limit, a.requestTimeout.Milliseconds())
 	started := time.Now()
+	a.limiter.observeActualDispatch(started)
 	response, err := a.base.Chat(requestCtx, messages)
 	elapsed := time.Since(started)
 	if err == nil && strings.TrimSpace(response) == "" {
@@ -834,6 +848,7 @@ func (a *concurrencyLimitedAdapter) ChatStream(ctx context.Context, messages []M
 		}
 	}
 	started := time.Now()
+	a.limiter.observeActualDispatch(started)
 	err := a.base.ChatStream(requestCtx, messages, wrappedOnChunk)
 	elapsed := time.Since(started)
 	attemptReasoningChars := max(0, observation.reasoningChars-reasoningBefore)

@@ -30,6 +30,73 @@ export type FindingFixCodeResult = {
   source_fingerprint?: string
 }
 
+export type FindingProjectSummaryItem = {
+  project_id: string
+  project_name: string
+  latest_scan_id: string
+  latest_scan_type: string
+  latest_scan_status: string
+  latest_scan_at?: string
+  branch?: string
+  commit_sha?: string
+  total_scans: number
+  critical: number
+  high: number
+  medium: number
+  low: number
+  info: number
+  open_total: number
+}
+
+export type SBOMVulnFeedStatus = {
+  feed_name: string
+  display_name: string
+  feed_version?: string
+  last_success_at?: string
+  last_error?: string
+  stale: boolean
+}
+
+export type SBOMVulnMonitorOverview = {
+  feeds: SBOMVulnFeedStatus[]
+  any_feed_stale: boolean
+  running: boolean
+  last_run?: {
+    id: string
+    status: string
+    completed_at?: string
+    duration_ms: number
+    covered_projects: number
+    unique_pinned_components: number
+    active_confirmed_count: number
+    production_affected_count: number
+    kev_affected_count: number
+    added_count: number
+    newly_disclosed_count: number
+    kev_escalated_count: number
+    resolved_count: number
+  }
+  active_stats?: {
+    confirmed_total: number
+    production_affected: number
+    kev_total: number
+    newly_disclosed: number
+    potential_unpinned: number
+  }
+  stale_snapshots?: Array<{
+    project_id: string
+    project_name: string
+    snapshot_created_at: string
+    age_days: number
+  }>
+}
+
+export type SBOMVulnMonitorRunResult = {
+  completed: boolean
+  running?: boolean
+  run?: SBOMVulnMonitorOverview['last_run']
+}
+
 const api = axios.create({
   baseURL: '/api/v1',
   timeout: 30000,
@@ -470,6 +537,7 @@ export const scanAPI = {
   getLog: (id: string) => api.get(`/scans/${id}/stream`),
   getFindings: (id: string, params?: any) => api.get(`/scans/${id}/findings`, { params }),
   getAllFindings: (params?: any) => api.get('/findings', { params }),
+  getProjectsSummary: (params?: any) => api.get<{ items: FindingProjectSummaryItem[] }, { items: FindingProjectSummaryItem[] }>('/findings/projects-summary', { params }),
   // 仅计数（按严重级别/状态/修复情况），审计员可用
   getFindingStats: (params?: any) => api.get('/findings/stats', { params }),
   getReviewQueue: (params?: any) => api.get('/findings/review-queue', { params }),
@@ -505,6 +573,13 @@ export const scanAPI = {
     return api.post('/scan/upload-zip', formData, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 7200000 })
   },
   scanStoredZip: (data: any) => api.post('/scan/scan-stored-zip', data),
+}
+
+export const sbomMonitorAPI = {
+  getOverview: (options?: APIRequestOptions) =>
+    api.get<SBOMVulnMonitorOverview, SBOMVulnMonitorOverview>('/sbom/vuln-monitor/overview', { ...(options || {}) } as any),
+  run: (options?: APIRequestOptions) =>
+    api.post<SBOMVulnMonitorRunResult, SBOMVulnMonitorRunResult>('/sbom/vuln-monitor/run', {}, { timeout: 120000, ...(options || {}) } as any),
 }
 
 export const instantAPI = {

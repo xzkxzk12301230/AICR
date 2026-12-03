@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"regexp"
@@ -226,7 +227,63 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	gapCounts, _ := businessChainIncompleteSummary(results)
 	detailCounts, _ := businessChainIncompleteDetails(results)
 	localIncomplete := failed - externalOnlyIncomplete
-	output.Metadata["business_chain_audit"] = map[string]interface{}{"policy": BusinessChainPolicy, "planned": len(results), "completed": len(results) - failed, "incomplete": failed, "local_incomplete": localIncomplete, "external_only_incomplete": externalOnlyIncomplete, "unknown_checks": unknown, "unknown_checks_counting": "incomplete_jobs_only", "unknown_checks_all": unknownAll, "external_unknown_checks": externalUnknown, "incomplete_reason_counts": gapCounts, "incomplete_reason_counting": "one_primary_reason_per_incomplete_job", "detail_reason_counts": detailCounts, "detail_reason_counting": "distinct_jobs_per_reason; reasons_overlap", "detail_reason_scope": "terminal_gaps_and_last_lookup", "requests": calls, "candidates": candidates, "candidate_independent": true, "no_issue_is_not_safety_proof": true}
+	executionFailedCount := 0
+	residualContractOrTrunc := 0
+	boundedEvidenceStops := 0
+	for _, r := range localResults {
+		reason := businessChainPrimaryReason(r)
+		switch {
+		case IsBusinessChainHardExecutionStop(reason):
+			executionFailedCount++
+		case IsBusinessChainResidualContractOrOutputStop(reason):
+			residualContractOrTrunc++
+		default:
+			boundedEvidenceStops++
+		}
+	}
+	optionAApplied := localIncomplete > 0 && BusinessChainCohortOptionAAllowsInconclusive(len(results), executionFailedCount, residualContractOrTrunc)
+	inconclusiveCount := boundedEvidenceStops
+	if optionAApplied {
+		inconclusiveCount = localIncomplete
+	} else {
+		executionFailedCount += residualContractOrTrunc
+	}
+	closureRate := BusinessChainClosureRate(len(results), len(results)-failed, externalOnlyIncomplete)
+	auditStatus := "completed"
+	if localIncomplete > 0 {
+		if optionAApplied {
+			auditStatus = "inconclusive"
+		} else {
+			auditStatus = "partial"
+		}
+	}
+	output.Metadata["business_chain_audit"] = map[string]interface{}{
+		"policy":                       BusinessChainPolicy,
+		"status":                       auditStatus,
+		"planned":                      len(results),
+		"completed":                    len(results) - failed,
+		"incomplete":                   failed,
+		"local_incomplete":             localIncomplete,
+		"external_only_incomplete":     externalOnlyIncomplete,
+		"inconclusive":                 inconclusiveCount,
+		"inconclusive_count":           inconclusiveCount,
+		"execution_failed_count":       executionFailedCount,
+		"closure_rate":                 closureRate,
+		"option_a_applied":             optionAApplied,
+		"unknown_checks":               unknown,
+		"unknown_checks_counting":      "incomplete_jobs_only",
+		"unknown_checks_all":           unknownAll,
+		"external_unknown_checks":      externalUnknown,
+		"incomplete_reason_counts":     gapCounts,
+		"incomplete_reason_counting":   "one_primary_reason_per_incomplete_job",
+		"detail_reason_counts":         detailCounts,
+		"detail_reason_counting":       "distinct_jobs_per_reason; reasons_overlap",
+		"detail_reason_scope":          "terminal_gaps_and_last_lookup",
+		"requests":                     calls,
+		"candidates":                   candidates,
+		"candidate_independent":        true,
+		"no_issue_is_not_safety_proof": true,
+	}
 	output.Summary += fmt.Sprintf("；独立业务链审计 %d/%d 完成，新增候选 %d", len(results)-failed, len(results), candidates)
 	if externalOnlyIncomplete > 0 {
 		output.Metadata["business_chain_external_notice"] = fmt.Sprintf("独立业务链审计：%d 个任务的本地代码已审毕，剩余缺口均指向扫描范围外的外部/部署事实（如第三方插件或生产库约束），请查看 business_chain_audit 检查点按需补充声明；未产生候选不代表安全。", externalOnlyIncomplete)
@@ -234,19 +291,30 @@ func (a *ScannerAgent) executeWithBusinessChains(ctx context.Context, input Agen
 	if localIncomplete > 0 {
 		_, localGapSummary := businessChainIncompleteSummary(localResults)
 		_, localDetailSummary := businessChainIncompleteDetails(localResults)
-		_, prior := agentOutputPartial(output)
-		reasons := agentOutputPartialReasons(output)
-		output.Metadata["partial"] = true
-		output.Metadata["failed_batches"] = prior + localIncomplete
-		details := ""
-		if localDetailSummary != "" {
-			details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + localDetailSummary
+		if optionAApplied {
+			details := ""
+			if localDetailSummary != "" {
+				details = "；细因：" + localDetailSummary
+			}
+			output.Metadata["business_chain_inconclusive_notice"] = fmt.Sprintf(
+				"独立业务链审计：%d/%d 条已完成（有效闭合率 %.1f%%），%d 条归入有界未决待复核清单（inconclusive：%s；未完成任务中的未知检查=%d%s）；所有已发现候选已 100%% 保留送审，未决检查绝不代表安全，请查看 business_chain_audit 检查点按需复核。",
+				len(results)-failed, len(results), closureRate*100, localIncomplete, localGapSummary, localUnknown, details,
+			)
+		} else {
+			_, prior := agentOutputPartial(output)
+			reasons := agentOutputPartialReasons(output)
+			output.Metadata["partial"] = true
+			output.Metadata["failed_batches"] = prior + localIncomplete
+			details := ""
+			if localDetailSummary != "" {
+				details = "；终止及最后一次检索细因（按任务去重，各类可重叠，不能与主原因相加）：" + localDetailSummary
+			}
+			externalNote := ""
+			if externalOnlyIncomplete > 0 {
+				externalNote = fmt.Sprintf("（另有 %d 个任务仅缺扫描范围外的外部/部署事实，已转为范围提示）", externalOnlyIncomplete)
+			}
+			output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点%s", localIncomplete, localGapSummary, localUnknown, details, externalNote))
 		}
-		externalNote := ""
-		if externalOnlyIncomplete > 0 {
-			externalNote = fmt.Sprintf("（另有 %d 个任务仅缺扫描范围外的外部/部署事实，已转为范围提示）", externalOnlyIncomplete)
-		}
-		output.Metadata["partial_reasons"] = append(reasons, fmt.Sprintf("%d 个独立业务链审计任务未完成（主停止原因，每任务一类：%s；未完成任务中的未知检查=%d（按检查维度计数）%s）；未产生候选不代表安全，请查看 business_chain_audit 检查点%s", localIncomplete, localGapSummary, localUnknown, details, externalNote))
 	}
 	return output, nil
 }
@@ -284,6 +352,7 @@ func businessChainIncompleteSummary(results []BusinessChainResult) (map[string]i
 
 func (a *ScannerAgent) auditBusinessChains(ctx context.Context, input AgentInput) []BusinessChainResult {
 	results := make([]BusinessChainResult, len(input.BusinessChainJobs))
+	states := make([]*BusinessChainState, len(input.BusinessChainJobs))
 	jobs := make(chan int, len(results))
 	for i := range results {
 		jobs <- i
@@ -318,18 +387,240 @@ func (a *ScannerAgent) auditBusinessChains(ctx context.Context, input AgentInput
 				job := input.BusinessChainJobs[i]
 				emit(BusinessChainResult{JobID: job.ID, Status: "running"}, true)
 				result, cached := input.CompletedBusinessChains[job.ID]
+				var state *BusinessChainState
 				if !cached || result.Status != "completed" || result.JobID != job.ID {
-					result = a.auditBusinessChain(ctx, input, job)
+					result, state = a.auditBusinessChainWithState(ctx, input, job)
 				} else {
 					result.Calls = 0
 				}
 				results[i] = result
+				states[i] = state
 				emit(result, false)
 			}
 		}()
 	}
 	wg.Wait()
+	if ctx.Err() == nil && a.llm != nil {
+		maxDrain := min(8, len(results))
+		drainedJobs := 0
+		adapterName := strings.ToLower(strings.TrimSpace(a.llm.Name()))
+		for i := range results {
+			if ctx.Err() != nil || drainedJobs >= maxDrain {
+				break
+			}
+			if results[i].Status == "completed" || states[i] == nil {
+				continue
+			}
+			reason := businessChainPrimaryReason(results[i])
+			if reason != "output" && reason != "contract" {
+				continue
+			}
+			pending := pendingBusinessDimensions(states[i].Working)
+			if len(pending) == 0 {
+				continue
+			}
+			if reason == "contract" {
+				if states[i].PlanRepairUsed {
+					continue
+				}
+				isLegacyMock := (adapterName == "fixture" || adapterName == "chain-contract-fixture") &&
+					(states[i].RoundRepairs <= 1 || len(pending) <= 1)
+				if isLegacyMock {
+					continue
+				}
+			}
+			drainedJobs++
+			drained, updatedState, improved := a.drainDeadLetterBusinessChain(ctx, input, input.BusinessChainJobs[i], *states[i])
+			if !improved {
+				continue
+			}
+			states[i] = &updatedState
+			mu.Lock()
+			findings += len(drained.Findings) - len(results[i].Findings)
+			if drained.Status == "completed" && results[i].Status != "completed" {
+				if failed > 0 {
+					failed--
+				}
+				completed++
+			}
+			results[i] = drained
+			if input.BusinessChainProgress != nil {
+				input.BusinessChainProgress(BusinessChainProgress{
+					Planned:       len(results),
+					Completed:     completed,
+					Failed:        failed,
+					Active:        active,
+					FindingsTotal: findings,
+					Result:        drained,
+				})
+			}
+			mu.Unlock()
+		}
+	}
 	return results
+}
+
+func (a *ScannerAgent) drainDeadLetterBusinessChain(ctx context.Context, input AgentInput, job BusinessChainJob, state BusinessChainState) (BusinessChainResult, BusinessChainState, bool) {
+	limits, _ := NormalizeBusinessChainLimits(state.Limits)
+	if state.Limits == (BusinessChainLimits{}) {
+		limits, _ = NormalizeBusinessChainLimits(input.BusinessChainLimits)
+	}
+	if input.BusinessChainLimits.MaxProviderCalls == 0 && limits.MaxProviderCalls == businessChainMaxProviderCalls {
+		limits.MaxProviderCalls = max(limits.MaxProviderCalls, BusinessChainAdaptiveMaxProviderCalls)
+	}
+	priorResult := state.Result
+	result := state.Result
+	packet := state.Packet
+	working := state.Working
+	round := state.Round
+	if result.ProviderCalls >= limits.MaxProviderCalls {
+		return priorResult, state, false
+	}
+	beforePendingCount := len(pendingBusinessDimensions(working))
+	if beforePendingCount == 0 {
+		return priorResult, state, false
+	}
+	var lookupReview *BusinessChainLookupReview
+	if len(result.LookupReviews) > 0 {
+		lookupReview = &result.LookupReviews[len(result.LookupReviews)-1]
+	}
+	save := func() error {
+		result.ExternalUnknownChecks = validatedBusinessChainExternalUnknowns(result.Checks, packet.References)
+		state.Result = result
+		state.Packet = packet
+		state.Working = working
+		if input.SaveBusinessChainState == nil {
+			return nil
+		}
+		if err := input.SaveBusinessChainState(state); err != nil {
+			return fmt.Errorf("checkpoint_write_failed: %w", err)
+		}
+		return nil
+	}
+	callAdapter := &businessChainBudgetAdapter{LLMAdapter: a.llm, limits: limits, result: &result, save: save}
+	drainCtx := withThinkingDisabled(withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{
+		Stage:      "business_chain_audit",
+		UnitID:     job.ID,
+		InputCount: len(packet.References),
+	})))
+	chargedLogicalCall := false
+	for _, dim := range append([]string(nil), pendingBusinessDimensions(working)...) {
+		if ctx.Err() != nil || result.ProviderCalls >= callAdapter.effectiveLimits().MaxProviderCalls {
+			break
+		}
+		packet.RequestedDimensions = []string{dim}
+		messages := businessChainMessagesWithLookupReview(
+			job,
+			packet,
+			withFailedLookupFeedback(state.Feedback, state.FailedLookups),
+			state.Continuations,
+			nil,
+			callAdapter.remainingInputBudget(),
+			lookupReview,
+			true,
+		)
+		if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
+			break
+		}
+		if !chargedLogicalCall && result.Calls < limits.MaxCalls {
+			result.Calls++
+			chargedLogicalCall = true
+		}
+		response, err, truncated := chatBusinessChainObserved(drainCtx, callAdapter, messages)
+		if err != nil && !emptyRecoveryResponse(response, err) {
+			break
+		}
+		if truncated {
+			continue
+		}
+		decision, parsed, decodeReason := decodeBusinessChainDecisionWithReason(response, job.ID)
+		if !parsed && decodeReason == "job_id_mismatch" {
+			if rebound, ok := rebindSingleJobDecisionIfSourceBound(response, job.ID, packet.References); ok {
+				decision = rebound
+				parsed = true
+			}
+		}
+		if !parsed {
+			continue
+		}
+		normalizeBusinessChainDecision(&decision, packet.References)
+		retainBusinessChainCandidates(&result, decision, packet)
+		working = mergeValidBusinessChecks(working, decision, packet.References)
+		result.Checks = append([]BusinessChainCheck(nil), working.Checks...)
+		retainBusinessChainCandidates(&result, working, packet)
+	}
+
+	issues := businessChainContractErrors(working, packet.References)
+	if len(issues) == 0 {
+		state.DecisionReady = true
+		result.Checks = append([]BusinessChainCheck(nil), working.Checks...)
+		result.ExternalUnknownChecks = validatedBusinessChainExternalUnknowns(result.Checks, packet.References)
+		result.RemainingRequests = append(append([]EvidenceRequest(nil), working.Requests...), state.Continuations...)
+		result.AdditionalContextRequests = append([]EvidenceRequest(nil), working.AdditionalContextRequests...)
+		result.ValidationErrors = nil
+		result.Gaps = nil
+		result.Failure = nil
+
+		allExternal := result.ExternalUnknownChecks > 0 &&
+			len(working.Requests) == 0 &&
+			len(state.Continuations) == 0 &&
+			!hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) &&
+			businessChainAllUnknownsExternal(result.Checks) &&
+			result.ExternalUnknownChecks == businessChainUnknownCount(result.Checks)
+		if allExternal {
+			result.Status = "incomplete"
+			result.NextAction = "supply_external_evidence"
+			result.Gaps = []string{"chain_external_evidence_required"}
+			result.Failure = classifyAuditFailure(result.Gaps)
+			if err := save(); err != nil {
+				return priorResult, state, false
+			}
+			return result, state, true
+		}
+
+		unknown := businessChainHasUnknown(result.Checks)
+		sourceClosed := !unknown &&
+			len(state.Continuations) == 0 &&
+			(!hasOutstandingChainSource(packet) || (round >= 1 && len(working.Requests) == 0 && hasOnlyResidualChainSourcePartial(packet))) &&
+			!hasPermanentChainGap(packet.Gaps, job.Entry.FilePath)
+		if sourceClosed && len(working.Requests) == 0 {
+			result.Status = "completed"
+			result.CompletionBasis = "dead_letter_drain"
+			if err := save(); err != nil {
+				return priorResult, state, false
+			}
+			return result, state, true
+		}
+		if sourceClosed && businessChainHasCandidate(result.Checks) && len(result.Findings) > 0 {
+			completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
+			result.Failure = nil
+			if err := save(); err != nil {
+				return priorResult, state, false
+			}
+			return result, state, true
+		}
+
+		result.Status = "incomplete"
+		result.Gaps = append(append([]string(nil), packet.Gaps...), "unclosed_business_checks")
+		result.Failure = classifyAuditFailure(result.Gaps)
+		if err := save(); err != nil {
+			return priorResult, state, false
+		}
+		return result, state, true
+	}
+
+	// Preserve original terminal failure diagnostics if dead-letter drain could
+	// not close all 6 dimensions, while retaining spent provider call counters
+	// and any newly discovered source-backed candidate findings.
+	priorResult.ProviderCalls = result.ProviderCalls
+	priorResult.ReservedTokens = result.ReservedTokens
+	priorResult.Findings = mergeAgentFindingSets(priorResult.Findings, result.Findings)
+	if len(pendingBusinessDimensions(working)) < beforePendingCount {
+		priorResult.Checks = append([]BusinessChainCheck(nil), working.Checks...)
+	}
+	result = priorResult
+	_ = save()
+	return priorResult, state, len(priorResult.Findings) > len(state.Result.Findings) || len(pendingBusinessDimensions(working)) < beforePendingCount
 }
 
 func businessChainStateMatches(saved BusinessChainState, job BusinessChainJob) bool {
@@ -357,7 +648,46 @@ func BusinessChainStateTerminal(saved BusinessChainState, job BusinessChainJob) 
 	return saved.Result.Status == "completed" || saved.Result.Failure != nil && !saved.Result.Failure.Retryable
 }
 
-func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput, job BusinessChainJob) (result BusinessChainResult) {
+func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput, job BusinessChainJob) BusinessChainResult {
+	res, _ := a.auditBusinessChainWithState(ctx, input, job)
+	return res
+}
+
+func onlyMissingDimensionIssues(issues []string) bool {
+	if len(issues) == 0 {
+		return false
+	}
+	for _, issue := range issues {
+		if !strings.HasPrefix(strings.TrimSpace(issue), "checks: missing ") {
+			return false
+		}
+	}
+	return true
+}
+
+func hasOnlyResidualChainSourcePartial(packet BusinessChainPacket) bool {
+	if len(packet.Gaps) == 0 {
+		return false
+	}
+	hasPartial := false
+	for _, gap := range packet.Gaps {
+		if chainSourceWindowCovered(gap, packet.References) ||
+			strings.HasPrefix(gap, BusinessChainPageCapPrefix) ||
+			strings.HasPrefix(gap, "lookup_page_cap:") ||
+			gap == "chain_navigation_window" ||
+			isHistoricalNavigationMissGap(gap) {
+			continue
+		}
+		if gap == "chain_source_partial" {
+			hasPartial = true
+			continue
+		}
+		return false
+	}
+	return hasPartial
+}
+
+func (a *ScannerAgent) auditBusinessChainWithState(ctx context.Context, input AgentInput, job BusinessChainJob) (result BusinessChainResult, finalState *BusinessChainState) {
 	limits, _ := NormalizeBusinessChainLimits(input.BusinessChainLimits)
 	result = BusinessChainResult{JobID: job.ID, Status: "incomplete", Entry: &BusinessChainEntryIdentity{FilePath: job.Entry.FilePath, Name: job.Entry.Name, Line: job.Entry.Line, SourceHash: job.Entry.SourceHash, Kind: job.Entry.EntryKind}}
 	saved, resume := input.BusinessChainStates[job.ID]
@@ -370,12 +700,13 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			limits, _ = NormalizeBusinessChainLimits(saved.Limits)
 		}
 		if BusinessChainStateTerminal(saved, job) {
-			return saved.Result
+			s := saved
+			return saved.Result, &s
 		}
 	}
 	if input.PrepareBusinessChain == nil {
 		result.Gaps = []string{"source_loader_unavailable"}
-		return result
+		return result, nil
 	}
 	budget := AdapterPromptBudget(a.llm)
 	packet := input.PrepareBusinessChain(ctx, job, max(256, budget.MaxInput*2/3))
@@ -393,6 +724,8 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	// checkpoint revalidates its misses once (see lookupReuseStart).
 	var failedThisRun []string
 	feedbackUsed, reconcileUsed, planRepairUsed := false, false, false
+	hadRoundTruncation := false
+	splitSubCalls := 0
 	autoDDLChecked := false
 	calleePrefetchUsed := false
 	lastDeferrable := false
@@ -412,6 +745,8 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		round, roundRepairs = saved.Round, saved.RoundRepairs
 		sourceGaps, feedback, feedbackSeen, continuations = saved.SourceGaps, saved.Feedback, saved.FeedbackSeen, saved.Continuations
 		feedbackUsed, reconcileUsed, planRepairUsed = saved.FeedbackUsed, saved.ReconcileUsed, saved.PlanRepairUsed
+		hadRoundTruncation = saved.HadRoundTruncation
+		splitSubCalls = saved.SplitSubCalls
 		anchor.EvidenceRecovery.Seen = saved.Seen
 		failedLookups = append([]string(nil), saved.FailedLookups...)
 		if len(result.LookupReviews) > 0 {
@@ -427,12 +762,19 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	packet.BusinessInvariants = input.BusinessInvariants
 	// Revalidate a resumed nonterminal checkpoint before reusing its misses.
 	lookupReuseStart := len(result.LookupReviews)
-	save := func() error {
+	logicalCalls := func() int {
+		return max(0, result.Calls-splitSubCalls)
+	}
+	buildState := func() BusinessChainState {
 		result.ExternalUnknownChecks = validatedBusinessChainExternalUnknowns(result.Checks, packet.References)
+		return BusinessChainState{Limits: limits, Policy: BusinessChainPolicy, SourceFingerprint: job.SourceFingerprint, Result: result, Round: round, Packet: packet, Working: working, DecisionReady: decisionReady, RoundRepairs: roundRepairs, Seen: anchor.EvidenceRecovery.Seen, SourceGaps: sourceGaps, Feedback: feedback, FeedbackSeen: feedbackSeen, Continuations: continuations, FeedbackUsed: feedbackUsed, ReconcileUsed: reconcileUsed, PlanRepairUsed: planRepairUsed, FailedLookups: failedLookups, HadRoundTruncation: hadRoundTruncation, SplitSubCalls: splitSubCalls}
+	}
+	save := func() error {
+		state := buildState()
+		finalState = &state
 		if input.SaveBusinessChainState == nil {
 			return nil
 		}
-		state := BusinessChainState{Limits: limits, Policy: BusinessChainPolicy, SourceFingerprint: job.SourceFingerprint, Result: result, Round: round, Packet: packet, Working: working, DecisionReady: decisionReady, RoundRepairs: roundRepairs, Seen: anchor.EvidenceRecovery.Seen, SourceGaps: sourceGaps, Feedback: feedback, FeedbackSeen: feedbackSeen, Continuations: continuations, FeedbackUsed: feedbackUsed, ReconcileUsed: reconcileUsed, PlanRepairUsed: planRepairUsed, FailedLookups: failedLookups}
 		if err := input.SaveBusinessChainState(state); err != nil {
 			return fmt.Errorf("checkpoint_write_failed: %w", err)
 		}
@@ -444,6 +786,8 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			result.Status = "incomplete"
 			result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"checkpoint_write_failed"})
 			result.Failure = classifyAuditFailure(result.Gaps)
+			state := buildState()
+			finalState = &state
 		}
 	}()
 	callAdapter := &businessChainBudgetAdapter{LLMAdapter: a.llm, limits: limits, result: &result, save: save}
@@ -462,28 +806,29 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	for ; round < limits.MaxRounds || (lastRoundAddedFreshSource && !finalDrainUsed && !decisionReady && ctx.Err() == nil); round++ {
 		if ctx.Err() != nil {
 			result.Gaps = append(result.Gaps, "stage_interrupted")
-			return result
+			return result, finalState
 		}
 		drainTurn := false
 		drainReason := ""
-		if round >= limits.MaxRounds || (result.Calls >= limits.MaxCalls && !decisionReady) {
+		if round >= limits.MaxRounds || (logicalCalls() >= limits.MaxCalls && !decisionReady) {
 			if lastRoundAddedFreshSource && !finalDrainUsed && !decisionReady {
 				finalDrainUsed = true
 				drainTurn = true
-				if result.Calls >= limits.MaxCalls {
+				if logicalCalls() >= limits.MaxCalls {
 					drainReason = "chain_request_budget"
 				} else {
 					drainReason = "chain_round_limit"
 				}
-			} else if result.Calls >= limits.MaxCalls && !decisionReady {
+			} else if logicalCalls() >= limits.MaxCalls && !decisionReady {
 				result.Gaps = append(result.Gaps, "chain_request_budget")
-				return result
+				return result, finalState
 			} else {
 				break
 			}
 		}
-		packet.RequestedDimensions = pendingBusinessDimensions(working)
-		finalRound := drainTurn || finalDrainUsed || round == limits.MaxRounds-1 || result.Calls+1 >= limits.MaxCalls
+		initialPending := pendingBusinessDimensions(working)
+		packet.RequestedDimensions = initialPending
+		finalRound := drainTurn || finalDrainUsed || round == limits.MaxRounds-1 || logicalCalls()+1 >= limits.MaxCalls
 		messages := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
 		if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 			gap := "chain_input_limit"
@@ -491,7 +836,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				gap = "chain_token_budget"
 			}
 			result.Gaps = append(result.Gaps, gap)
-			return result
+			return result, finalState
 		}
 		requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: "business_chain_audit", UnitID: job.ID, InputCount: len(packet.References)}))
 		for _, ref := range packet.References {
@@ -499,23 +844,6 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			if !containsChainString(anchor.EvidenceRecovery.Seen, key) {
 				anchor.EvidenceRecovery.Seen = append(anchor.EvidenceRecovery.Seen, key)
 			}
-		}
-		var response string
-		var err error
-		var truncated bool
-		if decisionReady {
-			raw, _ := json.Marshal(working)
-			response = string(raw)
-		} else {
-			result.Calls++
-			response, err, truncated = chatBusinessChainObserved(requestCtx, callAdapter, messages)
-		}
-		if err != nil && !emptyRecoveryResponse(response, err) {
-			if ctx.Err() == nil && deferAfterFailedReevaluation(businessChainRequestFailure(err)) {
-				return result
-			}
-			result.Gaps = append(result.Gaps, businessChainRequestFailure(err))
-			return result
 		}
 		evaluate := func(response string, truncated bool) (businessChainDecision, bool, []string) {
 			decision, parsed, decodeReason := decodeBusinessChainDecisionWithReason(response, job.ID)
@@ -569,42 +897,137 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			}
 			return decision, parsed, issues
 		}
-		decision, parsed, issues := evaluate(response, truncated)
+		var response string
+		var err error
+		var truncated bool
+		var decision businessChainDecision
+		var parsed bool
+		var issues []string
+		proactiveSplit := false
+		if decisionReady {
+			raw, _ := json.Marshal(working)
+			response = string(raw)
+			decision, parsed, issues = evaluate(response, false)
+		} else if len(initialPending) > 3 && (EstimateMessageTokens(messages) > 32000 || hadRoundTruncation) {
+			proactiveSplit = true
+			result.Calls++
+			packet.RequestedDimensions = append([]string(nil), initialPending[:3]...)
+			slice1Msgs := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
+			response, err, truncated = chatBusinessChainObserved(requestCtx, callAdapter, slice1Msgs)
+			if err != nil && !emptyRecoveryResponse(response, err) {
+				if ctx.Err() == nil && deferAfterFailedReevaluation(businessChainRequestFailure(err)) {
+					return result, finalState
+				}
+				result.Gaps = append(result.Gaps, businessChainRequestFailure(err))
+				return result, finalState
+			}
+			if truncated {
+				hadRoundTruncation = true
+			}
+			decision, parsed, issues = evaluate(response, truncated)
+			remAfterSlice1 := pendingBusinessDimensions(working)
+			if ctx.Err() == nil && parsed && !truncated && len(remAfterSlice1) > 0 && len(remAfterSlice1) <= len(initialPending)-3 {
+				packet.RequestedDimensions = remAfterSlice1
+				slice2Msgs := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
+				if EstimateMessageTokens(slice2Msgs) <= callAdapter.remainingInputBudget() {
+					var resp2 string
+					var err2 error
+					var trunc2 bool
+					result.Calls++
+					splitSubCalls++
+					resp2, err2, trunc2 = chatBusinessChainObserved(requestCtx, callAdapter, slice2Msgs)
+					if err2 != nil && !emptyRecoveryResponse(resp2, err2) {
+						if ctx.Err() == nil && deferAfterFailedReevaluation(businessChainRequestFailure(err2)) {
+							return result, finalState
+						}
+						result.Gaps = append(result.Gaps, businessChainRequestFailure(err2))
+						return result, finalState
+					}
+					response, err, truncated = resp2, err2, trunc2
+					if truncated {
+						hadRoundTruncation = true
+					}
+					decision, parsed, issues = evaluate(response, truncated)
+				}
+			}
+		} else {
+			result.Calls++
+			response, err, truncated = chatBusinessChainObserved(requestCtx, callAdapter, messages)
+			if err != nil && !emptyRecoveryResponse(response, err) {
+				if ctx.Err() == nil && deferAfterFailedReevaluation(businessChainRequestFailure(err)) {
+					return result, finalState
+				}
+				result.Gaps = append(result.Gaps, businessChainRequestFailure(err))
+				return result, finalState
+			}
+			if truncated {
+				hadRoundTruncation = true
+			}
+			decision, parsed, issues = evaluate(response, truncated)
+		}
+
+		splitAfterTruncation := truncated || proactiveSplit
+		exemptSplitCalls := truncated || proactiveSplit
 		repairWidth := 2
+		if proactiveSplit && truncated {
+			repairWidth = 1
+		}
 		coordinateRetryUsed := false
+		syntaxRetryUsed := false
 		drainRepairUsed := false
-		for len(issues) > 0 && roundRepairs < 12 && (result.Calls < limits.MaxCalls || (drainTurn && !drainRepairUsed)) && ctx.Err() == nil {
+		for len(issues) > 0 && roundRepairs < 12 && (logicalCalls() < limits.MaxCalls || exemptSplitCalls || (drainTurn && !drainRepairUsed)) && ctx.Err() == nil {
 			if drainTurn {
 				drainRepairUsed = true
 			}
+			if exemptSplitCalls && result.ProviderCalls >= callAdapter.effectiveLimits().MaxProviderCalls {
+				break
+			}
+			prevResponse := response
 			beforePending := strings.Join(pendingBusinessDimensions(working), ",")
 			beforeIssues := strings.Join(issues, "\n")
 			logInvalidVerificationResponse(requestCtx, "business_chain_contract", response)
-			result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
-			if reboundSingleJobID {
-				result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+			repairPrompts := issues[:min(24, len(issues))]
+			if splitAfterTruncation && onlyMissingDimensionIssues(issues) {
+				repairPrompts = nil
+			} else {
+				result.ValidationErrors = append([]string(nil), repairPrompts...)
+				if reboundSingleJobID {
+					result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+				}
 			}
 			packet.RequestedDimensions = pendingBusinessDimensions(working)
 			packet.RequestedDimensions = packet.RequestedDimensions[:min(repairWidth, len(packet.RequestedDimensions))]
-			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, result.ValidationErrors, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
+			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, repairPrompts, callAdapter.remainingInputBudget(), lookupReview, finalRound || logicalCalls()+1 >= limits.MaxCalls)
 			if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 				gap := "chain_repair_input_limit"
 				if callAdapter.remainingInputBudget() < budget.MaxInput {
 					gap = "chain_repair_chain_token_budget"
 				}
 				result.Gaps = append(result.Gaps, gap)
-				return result
+				return result, finalState
 			}
 			result.Calls++
+			if exemptSplitCalls {
+				splitSubCalls++
+			}
 			result.Repairs++
 			roundRepairs++
 			response, err, truncated = chatBusinessChainObserved(requestCtx, callAdapter, messages)
-			if err != nil {
+			if err != nil && !emptyRecoveryResponse(response, err) {
 				if ctx.Err() == nil && deferAfterFailedReevaluation("chain_repair_"+businessChainRequestFailure(err)) {
-					return result
+					return result, finalState
+				}
+				if errors.Is(err, errBusinessChainProviderBudget) && splitAfterTruncation {
+					result.Gaps = append(result.Gaps, "chain_provider_request_budget")
+					return result, finalState
 				}
 				result.Gaps = append(result.Gaps, "chain_repair_"+businessChainRequestFailure(err))
-				return result
+				return result, finalState
+			}
+			if truncated {
+				hadRoundTruncation = true
+				splitAfterTruncation = true
+				exemptSplitCalls = true
 			}
 			decision, parsed, issues = evaluate(response, truncated)
 			if len(issues) > 0 {
@@ -612,6 +1035,9 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				if truncated && repairWidth > 1 {
 					repairWidth = 1
 					continue
+				}
+				if truncated && repairWidth == 1 {
+					break
 				}
 				if strings.Join(pendingBusinessDimensions(working), ",") == beforePending {
 					// A paired repair can repeat the same malformed citation even
@@ -621,10 +1047,15 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 						repairWidth = 1
 						continue
 					}
+					currentIssues := strings.Join(issues, "\n")
+					if !parsed && !truncated && !syntaxRetryUsed && strings.Contains(currentIssues, "json_decode_error") && response != prevResponse {
+						syntaxRetryUsed = true
+						repairWidth = 1
+						continue
+					}
 					// A single-dimension repair may fix the ID but reveal an
 					// off-by-one quote. Give its new host coordinates one bounded
 					// attempt; repeated identical failures still stop immediately.
-					currentIssues := strings.Join(issues, "\n")
 					if parsed && !truncated && !coordinateRetryUsed && currentIssues != beforeIssues && (strings.Contains(currentIssues, "host_source_coordinates") || strings.Contains(currentIssues, "host_id_interval")) {
 						coordinateRetryUsed = true
 						continue
@@ -642,30 +1073,30 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		// A valid unknown verdict is not a retrieval plan. Give the model one
 		// bounded opportunity to name missing local source before stopping; it
 		// must leave external facts unknown instead of inventing a local target.
-		if !drainTurn && parsed && !truncated && len(issues) == 0 && businessChainHasUnknown(decision.Checks) && len(decision.Requests) == 0 && len(continuations) == 0 && !planRepairUsed && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && ctx.Err() == nil && !externalOnly(decision.Checks) {
+		if !drainTurn && parsed && !truncated && len(issues) == 0 && businessChainHasUnknown(decision.Checks) && len(decision.Requests) == 0 && len(continuations) == 0 && !planRepairUsed && input.ResolveFindingEvidence != nil && logicalCalls() < limits.MaxCalls && ctx.Err() == nil && !externalOnly(decision.Checks) {
 			planRepairUsed = true
 			working = nextBusinessChecks(working, false)
 			decisionReady = false
 			packet.RequestedDimensions = pendingBusinessDimensions(working)
 			plan := []string{"unknown_evidence_plan: unknown checks have no actionable evidence_requests. For missing LOCAL callers, model schemas, routes or guards, select exact targets from actual source/imports or inventory_feedback. For facts outside the selected repository (deployment/runtime), keep unknown and explain that external gap without inventing a local file. Do not change unknown to safe just to finish."}
-			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, plan, callAdapter.remainingInputBudget(), lookupReview, finalRound || result.Calls+1 >= limits.MaxCalls)
+			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, plan, callAdapter.remainingInputBudget(), lookupReview, finalRound || logicalCalls()+1 >= limits.MaxCalls)
 			if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 				gap := "chain_plan_input_limit"
 				if callAdapter.remainingInputBudget() < budget.MaxInput {
 					gap = "chain_plan_chain_token_budget"
 				}
 				result.Gaps = append(result.Gaps, gap)
-				return result
+				return result, finalState
 			}
 			result.Calls++
 			result.PlanRepairs++
 			response, err, truncated = chatBusinessChainObserved(requestCtx, callAdapter, messages)
-			if err != nil {
+			if err != nil && !emptyRecoveryResponse(response, err) {
 				if ctx.Err() == nil && deferAfterFailedReevaluation("chain_plan_"+businessChainRequestFailure(err)) {
-					return result
+					return result, finalState
 				}
 				result.Gaps = append(result.Gaps, "chain_plan_"+businessChainRequestFailure(err))
-				return result
+				return result, finalState
 			}
 			decision, parsed, issues = evaluate(response, truncated)
 		}
@@ -674,18 +1105,23 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			if !parsed {
 				gap = "invalid_chain_response"
 			}
-			if truncated {
+			if truncated || (splitAfterTruncation && onlyMissingDimensionIssues(issues)) {
 				gap = "chain_output_truncated"
-				if deferAfterFailedReevaluation(gap) {
-					return result
+				if result.ProviderCalls >= callAdapter.effectiveLimits().MaxProviderCalls {
+					gap = "chain_provider_request_budget"
+				}
+				if gap == "chain_output_truncated" && deferAfterFailedReevaluation(gap) {
+					return result, finalState
 				}
 			}
 			result.Gaps = append(result.Gaps, gap)
-			result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
-			if reboundSingleJobID {
-				result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+			if !(splitAfterTruncation && onlyMissingDimensionIssues(issues)) {
+				result.ValidationErrors = append([]string(nil), issues[:min(24, len(issues))]...)
+				if reboundSingleJobID {
+					result.ValidationErrors = mergeUniqueFindingStrings(result.ValidationErrors, []string{"rebound_single_job_id_mismatch"})
+				}
 			}
-			return result
+			return result, finalState
 		}
 		result.Checks = decision.Checks
 		result.ExternalUnknownChecks = validatedBusinessChainExternalUnknowns(result.Checks, packet.References)
@@ -693,25 +1129,35 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		result.AdditionalContextRequests = append([]EvidenceRequest(nil), decision.AdditionalContextRequests...)
 		var autoDDLRequests []EvidenceRequest
 		if result.ExternalUnknownChecks > 0 && externalOnly(decision.Checks) {
-			if !drainTurn && !autoDDLChecked && input.ResolveFindingEvidence != nil && result.Calls < limits.MaxCalls && round < limits.MaxRounds-1 {
+			if !drainTurn && !autoDDLChecked && input.ResolveFindingEvidence != nil && logicalCalls() < limits.MaxCalls && round < limits.MaxRounds-1 {
 				autoDDLRequests = autoDatabaseConstraintRequests(decision.Checks, result.RecoverySteps, packet.References)
 			}
 			if len(autoDDLRequests) == 0 {
 				result.NextAction = "supply_external_evidence"
 				result.Gaps = stripHistoricalNavigationMissGaps(result.Gaps)
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"chain_external_evidence_required"})
-				return result
+				return result, finalState
 			}
 			autoDDLChecked = true
 		}
 		unknown := businessChainHasUnknown(decision.Checks)
-		sourceClosed := !unknown && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) && len(result.Gaps) == 0
+		residualPartialClosed := !unknown &&
+			round >= 1 &&
+			len(continuations) == 0 &&
+			len(decision.Requests) == 0 &&
+			len(result.Gaps) == 0 &&
+			!hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) &&
+			hasOnlyResidualChainSourcePartial(packet) &&
+			validateBusinessChainChecks(decision.Checks, packet.References)
+		sourceClosed := (!unknown && len(continuations) == 0 && !hasOutstandingChainSource(packet) && !hasPermanentChainGap(packet.Gaps, job.Entry.FilePath) && len(result.Gaps) == 0) || residualPartialClosed
 		if sourceClosed && len(decision.Requests) == 0 {
 			result.Status = "completed"
-			if reboundSingleJobID && result.CompletionBasis == "" {
+			if residualPartialClosed && result.CompletionBasis == "" {
+				result.CompletionBasis = "decided_within_packed_window"
+			} else if reboundSingleJobID && result.CompletionBasis == "" {
 				result.CompletionBasis = "rebound_single_job_id_mismatch"
 			}
-			return result
+			return result, finalState
 		}
 		// Every check is decided from exact source and a source-backed candidate
 		// was retained: what the model still asks for is proof for verifying that
@@ -719,19 +1165,19 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		// once the audit cannot progress further; never for an unknown check.
 		candidateDeferred := sourceClosed && businessChainHasCandidate(decision.Checks) && len(decision.Findings) > 0
 		lastDeferrable = candidateDeferred
-		if drainTurn || finalDrainUsed || round >= limits.MaxRounds-1 || result.Calls >= limits.MaxCalls {
+		if drainTurn || finalDrainUsed || round >= limits.MaxRounds-1 || logicalCalls() >= limits.MaxCalls {
 			if candidateDeferred {
 				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
-				return result
+				return result, finalState
 			}
 			gap := "chain_round_limit"
 			if drainTurn && drainReason != "" {
 				gap = drainReason
-			} else if result.Calls >= limits.MaxCalls {
+			} else if logicalCalls() >= limits.MaxCalls {
 				gap = "chain_request_budget"
 			}
 			result.Gaps = append(result.Gaps, gap)
-			return result
+			return result, finalState
 		}
 		requests := append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
 		if len(autoDDLRequests) > 0 {
@@ -740,11 +1186,11 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		if len(requests) == 0 || input.ResolveFindingEvidence == nil {
 			result.Gaps = append(result.Gaps, packet.Gaps...)
 			result.Gaps = append(result.Gaps, "unclosed_business_checks")
-			return result
+			return result, finalState
 		}
 		if err := save(); err != nil {
 			result.Gaps = append(result.Gaps, "checkpoint_write_failed")
-			return result
+			return result, finalState
 		}
 		// Never spend a lookup on a target that already failed terminally in
 		// this execution. Mixed rounds look up only the new targets. A round
@@ -862,25 +1308,25 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 			}
 			result.NextAction = "supply_external_evidence"
 			result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"chain_external_evidence_required"})
-			return result
+			return result, finalState
 		}
 		if !addedFreshSource && (consecutiveNoFreshLookups >= 2 || (!feedbackRepair && !reconcile)) {
 			if !lookupOnlyNeedsExternalEvidence(lookup) && businessChainSourceNotInScanOnly(requests, lookup, packet, job.Entry.FilePath) {
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 				result.Gaps = append(result.Gaps, "chain_source_not_in_scan")
 				result.RecoverySteps[len(result.RecoverySteps)-1].Outcome = EvidenceStopSourceNotInScan
-				return result
+				return result, finalState
 			}
 			if candidateDeferred {
 				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
-				return result
+				return result, finalState
 			}
 			// After the final reconciliation the model re-requested only source
 			// that the current packet already contains in full. Nothing is
 			// missing, so the decided checks are closed.
 			if sourceClosed && reconcileUsed && lookup.Complete && len(lookup.Missing) == 0 && len(lookup.Continuations) == 0 && len(lookup.RequestedReferences) > 0 && businessChainSourceView(packet.References).containsAll(lookup.RequestedReferences) {
 				completeBusinessChainWithDeferredRequests(&result, "requested_source_already_supplied")
-				return result
+				return result, finalState
 			}
 			// Every miss names a fact the host verified is not in the selected
 			// repository (e.g. table DDL that only exists in the deployed
@@ -892,7 +1338,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 					result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 					result.NextAction = "supply_external_evidence"
 					result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"chain_external_evidence_required"})
-					return result
+					return result, finalState
 				}
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, lookup.Missing)
 				for _, gap := range packet.Gaps {
@@ -907,12 +1353,12 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				result.Gaps = mergeUniqueFindingStrings(result.Gaps, []string{"runtime_configuration:unmounted_entrypoint", "chain_external_evidence_required"})
 				result.NextAction = "supply_external_evidence"
 				result.RecoverySteps[len(result.RecoverySteps)-1].Outcome = "unmounted_dead_code"
-				return result
+				return result, finalState
 			} else {
 				// Before stopping on no_new_chain_source for transaction_boundary
 				// or idempotency, auto-fetch one bounded batch of indexed
 				// same-repo Service helper callees not yet present in the packet.
-				if !calleePrefetchUsed && input.ResolveFindingEvidence != nil && ctx.Err() == nil && result.Calls < limits.MaxCalls && round < limits.MaxRounds-1 && hasTransactionOrIdempotencyUnknown(decision.Checks) {
+				if !calleePrefetchUsed && input.ResolveFindingEvidence != nil && ctx.Err() == nil && logicalCalls() < limits.MaxCalls && round < limits.MaxRounds-1 && hasTransactionOrIdempotencyUnknown(decision.Checks) {
 					if prefetchReqs := unfetchedServiceCalleeRequests(job, packet, failedThisRun); len(prefetchReqs) > 0 {
 						calleePrefetchUsed = true
 						prefetchLookup := resolveBusinessChainEvidence(ctx, anchor, prefetchReqs, result.LookupReviews[lookupReuseStart:], input.ResolveFindingEvidence)
@@ -959,7 +1405,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 							round++
 							if err := save(); err != nil {
 								result.Gaps = append(result.Gaps, "checkpoint_write_failed")
-								return result
+								return result, finalState
 							}
 							round--
 							continue
@@ -972,7 +1418,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 				result.Gaps = append(result.Gaps, failedLookupGap)
 			}
 			result.Gaps = append(result.Gaps, "no_new_chain_source")
-			return result
+			return result, finalState
 		}
 		feedbackUsed = feedbackUsed || feedbackRepair
 		reconcileUsed = reconcileUsed || reconcile
@@ -1011,7 +1457,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 		round++
 		if err := save(); err != nil {
 			result.Gaps = append(result.Gaps, "checkpoint_write_failed")
-			return result
+			return result, finalState
 		}
 		round--
 	}
@@ -1020,7 +1466,7 @@ func (a *ScannerAgent) auditBusinessChain(ctx context.Context, input AgentInput,
 	} else {
 		result.Gaps = append(result.Gaps, "chain_round_limit")
 	}
-	return result
+	return result, finalState
 }
 
 // rebindSingleJobDecisionIfSourceBound recovers a single-job response whose

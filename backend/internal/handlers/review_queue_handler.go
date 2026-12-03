@@ -50,6 +50,7 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 	if scanID == "" {
 		scanID = strings.TrimSpace(c.Query("scan_id"))
 	}
+	scanScope := strings.ToLower(strings.TrimSpace(c.Query("scan_scope")))
 
 	query := h.DB.Model(&models.Finding{}).
 		Preload("ScanTask").
@@ -62,6 +63,8 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 	}
 	if scanID != "" {
 		query = query.Where("findings.scan_task_id = ?", scanID)
+	} else if scanScope == "latest" {
+		query = query.Where("findings.scan_task_id IN (?)", latestCompletedScanIDsSubquery(h.DB))
 	}
 
 	reviewFilter := h.DB.
@@ -78,6 +81,7 @@ func (h *Handler) GetFindingReviewQueue(c *gin.Context) {
 
 	var findings []models.Finding
 	query.Session(&gorm.Session{}).
+		Select(lightweightFindingListSelectColumns).
 		Order("CASE LOWER(findings.severity) WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4 ELSE 5 END ASC").
 		Order("CASE UPPER(COALESCE(findings.evidence_grade, '')) WHEN 'D' THEN 1 WHEN 'C' THEN 2 WHEN 'B' THEN 3 WHEN 'A' THEN 4 ELSE 2 END ASC").
 		Order("findings.confidence ASC").

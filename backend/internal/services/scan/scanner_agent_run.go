@@ -497,7 +497,9 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	defer recordLookupAuditTotals(db, task, lookups)
 	prefetcher := newEvidencePrefetcher(rootPath, files, evidenceResolver, defenseProfile).withCalleeSummaries(securityModels)
 	chainLimits, _ := businessChainLimitsForTask(task)
-	if !taskHasExplicitBusinessChainBudget(task.Config) && runtime.ContextWindow > 32768 && chainLimits.MaxReservedTokens < 2048000 {
+	if !taskHasFrozenBusinessChainLimits(task) {
+		chainLimits = ai.AdaptiveBusinessChainLimits(chainLimits, task.Config, runtime.ContextWindow)
+	} else if !taskHasExplicitBusinessChainBudget(task.Config) && runtime.ContextWindow > 32768 && chainLimits.MaxReservedTokens < 2048000 {
 		chainLimits.MaxReservedTokens = 2048000
 	}
 	var repoFacts []string
@@ -597,6 +599,9 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		if notice, ok := event.Metadata["business_chain_external_notice"].(string); ok && strings.TrimSpace(notice) != "" {
 			recordScanNotice(db, task, strings.TrimSpace(notice))
 		}
+		if notice, ok := event.Metadata["business_chain_inconclusive_notice"].(string); ok && strings.TrimSpace(notice) != "" {
+			recordScanNotice(db, task, strings.TrimSpace(notice))
+		}
 		if event.Partial {
 			recordScanWarning(db, task, partialAIStageWarning(event, eventMessage))
 		}
@@ -691,6 +696,18 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 
 func scannerResponseReuseEnabled(executionMode string) bool {
 	return !strings.EqualFold(strings.TrimSpace(executionMode), "stability")
+}
+
+func taskHasFrozenBusinessChainLimits(task *models.ScanTask) bool {
+	if task == nil || strings.TrimSpace(task.SnapshotJSON) == "" {
+		return false
+	}
+	var snapshot struct {
+		Limits struct {
+			BusinessChain *ai.BusinessChainLimits `json:"business_chain"`
+		} `json:"limits"`
+	}
+	return json.Unmarshal([]byte(task.SnapshotJSON), &snapshot) == nil && snapshot.Limits.BusinessChain != nil
 }
 
 func recordAgentWorkProgress(db *gorm.DB, task *models.ScanTask, progress ai.AgentProgress, sourceScopes ...string) {

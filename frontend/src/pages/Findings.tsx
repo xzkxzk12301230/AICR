@@ -1,13 +1,19 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Badge, Button, Card, Empty, Form, Input, InputNumber, Modal, Pagination, Progress, Select, Space, Tag, Tooltip, message } from 'antd'
+import { Alert, Badge, Button, Card, Empty, Form, Input, InputNumber, Modal, Pagination, Progress, Radio, Select, Space, Tag, Tooltip, message } from 'antd'
 import {
+  AppstoreOutlined,
   BugOutlined,
+  ClockCircleOutlined,
+  DownOutlined,
   DownloadOutlined,
   EyeOutlined,
+  FolderOpenOutlined,
+  HistoryOutlined,
   UnorderedListOutlined,
+  UpOutlined,
 } from '@ant-design/icons'
-import { scanAPI } from '@/lib/api'
+import { FindingProjectSummaryItem, scanAPI } from '@/lib/api'
 import { findingIsTrivy, findingRemediationView } from '@/lib/findingSource'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n'
@@ -18,6 +24,8 @@ import { CONFIDENCE_TIER_FILTERS, REVIEW_TAG_LABELS, confidenceTierMeta, finding
 import FalsePositiveFeedbackModal from '@/components/FalsePositiveFeedbackModal'
 import FindingStatsView from '@/pages/findings/FindingStatsView'
 import { useAuthStore, canModifyProjects, canViewFindingDetail, canEditFindingSeverity } from '@/store/auth'
+
+const LATEST_AUTO_SCAN_VALUE = '__latest__'
 
 const SEVERITY_MAP: any = {
   critical: { color: 'red', text: i18n.t('findings.sev.critical', '严重'), bg: '#fff1f0', border: '#ff4d4f', softBorder: '#ffccc7' },
@@ -33,6 +41,16 @@ const STATUS_MAP: any = {
   fixed: { color: 'success', text: i18n.t('findings.status.fixed', '已修复') },
   false_positive: { color: 'default', text: i18n.t('findings.status.fp', '误报') },
   ignored: { color: 'default', text: i18n.t('findings.status.ignored', '已忽略') },
+}
+
+const SCAN_STATUS_LABELS: Record<string, string> = {
+  completed: i18n.t('dashboard.status.completed', '已完成'),
+  completed_with_warnings: i18n.t('agentTasks.status.completed_with_warnings', '完成（有警告）'),
+  running: i18n.t('dashboard.status.running', '运行中'),
+  paused: i18n.t('dashboard.status.paused', '已暂停'),
+  pending: i18n.t('dashboard.status.pending', '等待中'),
+  failed: i18n.t('dashboard.status.failed', '已失败'),
+  cancelled: i18n.t('dashboard.status.cancelled', '已取消'),
 }
 
 const VERIFICATION_MAP: any = {
@@ -51,6 +69,29 @@ const EVIDENCE_GRADE_MAP: any = {
 }
 
 const severityOrder = ['critical', 'high', 'medium', 'low', 'info']
+
+function pad2(num: number) {
+  return String(num).padStart(2, '0')
+}
+
+function formatShortTime(value?: string) {
+  if (!value) return '-'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return '-'
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function formatDateTime(value?: string) {
+  if (!value) return '-'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return '-'
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+function scanStatusLabel(status?: string) {
+  if (!status) return ''
+  return SCAN_STATUS_LABELS[status] || status
+}
 
 function scannerColor(scanner?: string) {
   if (scanner === 'verified_merged') return 'green'
@@ -173,13 +214,20 @@ export default function Findings() {
 function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding: boolean; canEditSeverity: boolean }) {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
+  const urlProjectId = searchParams.get('project_id') || ''
   const scanTaskId = searchParams.get('scan_task_id') || ''
+  const scanScope: 'latest' | 'all' = searchParams.get('scan_scope') === 'all' ? 'all' : 'latest'
   const component = searchParams.get('component') || ''
-  const componentProject = searchParams.get('project_id') || ''
   const manifest = searchParams.get('manifest') || ''
+
   const [loading, setLoading] = useState(true)
   const [findings, setFindings] = useState<any[]>([])
+  const [projectsSummary, setProjectsSummary] = useState<FindingProjectSummaryItem[]>([])
+  const [showAllProjects, setShowAllProjects] = useState(false)
   const [scanOptions, setScanOptions] = useState<any[]>([])
+  const [resolvedScanMeta, setResolvedScanMeta] = useState<any>(null)
+  const scanOptionsReqRef = useRef(0)
+
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(12)
@@ -204,28 +252,111 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
   const [reviewQueuePage, setReviewQueuePage] = useState(1)
   const [reviewQueueLoading, setReviewQueueLoading] = useState(false)
 
-  useEffect(() => {
-    loadFindings()
-  }, [page, pageSize, severity, status, scanner, category, keyword, scanTaskId, tier, component, componentProject, manifest])
+  const projectSummaryById = useMemo(() => {
+    const map: Record<string, FindingProjectSummaryItem> = {}
+    for (const item of projectsSummary) {
+      if (item?.project_id) map[item.project_id] = item
+    }
+    return map
+  }, [projectsSummary])
+
+  const latestScanIdByProject = useMemo(() => {
+    const map: Record<string, string> = {}
+    for (const item of projectsSummary) {
+      if (item?.project_id && item?.latest_scan_id) {
+        map[item.project_id] = item.latest_scan_id
+      }
+    }
+    return map
+  }, [projectsSummary])
+
+  const inferredProjectId = useMemo(() => {
+    if (urlProjectId || !scanTaskId) return ''
+    const fromSummary = projectsSummary.find((p) => p.latest_scan_id === scanTaskId)?.project_id
+    if (fromSummary) return fromSummary
+    const matchedOption = scanOptions.find((s) => s.id === scanTaskId)
+    const fromOptions = matchedOption?.project_id || matchedOption?.project?.id
+    if (fromOptions) return fromOptions
+    if (resolvedScanMeta?.id === scanTaskId) {
+      const fromMeta = resolvedScanMeta.project_id || resolvedScanMeta.project?.id
+      if (fromMeta) return fromMeta
+    }
+    const matchedFinding = findings.find((f) => f.scan_task_id === scanTaskId)
+    return matchedFinding?.project_id || matchedFinding?.scan_task?.project_id || ''
+  }, [urlProjectId, scanTaskId, projectsSummary, scanOptions, resolvedScanMeta, findings])
+
+  const selectedProjectId = urlProjectId || inferredProjectId || ''
+  const selectedProjectSummary = selectedProjectId ? projectSummaryById[selectedProjectId] : undefined
+
+  const effectiveScanTaskId = scanTaskId || (selectedProjectId ? selectedProjectSummary?.latest_scan_id || '' : '')
+  const isViewingHistoricalScan = Boolean(
+    scanTaskId && selectedProjectSummary?.latest_scan_id && scanTaskId !== selectedProjectSummary.latest_scan_id
+  )
 
   useEffect(() => {
-    loadReviewQueue()
-  }, [scanTaskId, reviewQueuePage])
+    void loadProjectsSummary()
+  }, [tier])
+
+  useEffect(() => {
+    void loadScanOptions(selectedProjectId)
+  }, [selectedProjectId])
+
+  useEffect(() => {
+    if (!scanTaskId) {
+      setResolvedScanMeta(null)
+      return
+    }
+    const inOptions = scanOptions.some((s) => s.id === scanTaskId)
+    if (inOptions || resolvedScanMeta?.id === scanTaskId) return
+    let cancelled = false
+    scanAPI
+      .getSummary(scanTaskId, { silentError: true })
+      .then((res: any) => {
+        if (!cancelled && res) setResolvedScanMeta(res)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [scanTaskId, scanOptions, resolvedScanMeta?.id])
+
+  useEffect(() => {
+    void loadFindings()
+  }, [page, pageSize, severity, status, scanner, category, keyword, selectedProjectId, scanTaskId, scanScope, tier, component, manifest])
+
+  useEffect(() => {
+    void loadReviewQueue()
+  }, [selectedProjectId, scanTaskId, scanScope, reviewQueuePage])
 
   useEffect(() => {
     setPage(1)
     setReviewQueuePage(1)
-  }, [scanTaskId])
+  }, [selectedProjectId, scanTaskId, scanScope])
 
-  useEffect(() => {
-    loadScanOptions()
-  }, [])
-
-
-
-  const loadScanOptions = async () => {
+  const loadProjectsSummary = async () => {
     try {
-      const res: any = await scanAPI.list({ page: 1, page_size: 200 })
+      const res: any = await scanAPI.getProjectsSummary({
+        confidence_tier: tier !== 'all' ? tier : '',
+      })
+      setProjectsSummary(res?.items || [])
+    } catch {
+      // Keep workbench usable if projects-summary fails.
+    }
+  }
+
+  const loadScanOptions = async (projectId?: string) => {
+    const seq = ++scanOptionsReqRef.current
+    try {
+      const res: any = await scanAPI.list(
+        {
+          project_id: projectId || undefined,
+          page: 1,
+          page_size: 200,
+          view: 'options',
+        },
+        { silentError: true }
+      )
+      if (seq !== scanOptionsReqRef.current) return
       setScanOptions(res?.items || [])
     } catch {
       // Scan filters remain usable when the optional scan-options request fails.
@@ -236,8 +367,14 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     setLoading(true)
     try {
       const params: any = { page, page_size: pageSize, grouped: true }
-      if (scanTaskId) params.scan_task_id = scanTaskId
-      if (component) { params.component = component; params.project_id = componentProject; params.manifest = manifest }
+      if (selectedProjectId) params.project_id = selectedProjectId
+      if (scanTaskId) {
+        params.scan_task_id = scanTaskId
+      } else {
+        params.scan_scope = scanScope
+      }
+      if (component) params.component = component
+      if (manifest) params.manifest = manifest
       if (severity) params.severity = severity
       if (status) params.status = status
       if (scanner) params.scanner = scanner
@@ -257,7 +394,12 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     setReviewQueueLoading(true)
     try {
       const params: any = { page: reviewQueuePage, page_size: 20 }
-      if (scanTaskId) params.scan_task_id = scanTaskId
+      if (selectedProjectId) params.project_id = selectedProjectId
+      if (scanTaskId) {
+        params.scan_task_id = scanTaskId
+      } else {
+        params.scan_scope = scanScope
+      }
       const res: any = await scanAPI.getReviewQueue(params)
       setReviewQueue(res?.items || [])
       setReviewQueueTotal(res?.total || 0)
@@ -267,6 +409,154 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
       setReviewQueueLoading(false)
     }
   }
+
+  const allProjectsTotals = useMemo(() => {
+    let critical = 0
+    let high = 0
+    let openTotal = 0
+    for (const item of projectsSummary) {
+      critical += Number(item.critical || 0)
+      high += Number(item.high || 0)
+      openTotal += Number(item.open_total || 0)
+    }
+    return {
+      projectCount: projectsSummary.length,
+      critical,
+      high,
+      openTotal,
+    }
+  }, [projectsSummary])
+
+  const visibleProjectCards = useMemo(() => {
+    if (projectsSummary.length <= 5 || showAllProjects) return projectsSummary
+    const topFive = projectsSummary.slice(0, 5)
+    if (selectedProjectSummary && !topFive.some((item) => item.project_id === selectedProjectSummary.project_id)) {
+      return [...projectsSummary.slice(0, 4), selectedProjectSummary]
+    }
+    return topFive
+  }, [projectsSummary, showAllProjects, selectedProjectSummary])
+
+  const activeScanMeta = useMemo(() => {
+    if (!scanTaskId) return null
+    const fromOptions = scanOptions.find((s) => s.id === scanTaskId)
+    if (fromOptions) return fromOptions
+    if (resolvedScanMeta?.id === scanTaskId) return resolvedScanMeta
+    const fromFinding = findings.find((f) => f.scan_task_id === scanTaskId)?.scan_task
+    return fromFinding || null
+  }, [scanTaskId, scanOptions, resolvedScanMeta, findings])
+
+  const historicalScanLabel = useMemo(() => {
+    if (!scanTaskId) return ''
+    if (!activeScanMeta) return scanTaskId.slice(0, 8)
+    const timeStr = formatDateTime(activeScanMeta.completed_at || activeScanMeta.created_at)
+    const rev = activeScanMeta.branch
+      ? `${activeScanMeta.branch}${activeScanMeta.commit_sha ? '@' + String(activeScanMeta.commit_sha).slice(0, 7) : ''}`
+      : ''
+    return [timeStr !== '-' ? timeStr : '', activeScanMeta.scan_type || '', rev, `[${scanTaskId.slice(0, 8)}]`]
+      .filter(Boolean)
+      .join(' · ')
+  }, [scanTaskId, activeScanMeta])
+
+  const projectSelectOptions = useMemo(() => {
+    const opts = projectsSummary.map((p) => ({
+      value: p.project_id,
+      label: p.project_name || p.project_id.slice(0, 8),
+    }))
+    if (selectedProjectId && !opts.some((o) => o.value === selectedProjectId)) {
+      const fallbackName =
+        activeScanMeta?.project?.name ||
+        activeScanMeta?.project_name ||
+        findings.find((f) => (f.project_id || f.scan_task?.project_id) === selectedProjectId)?.scan_task?.project?.name ||
+        selectedProjectId.slice(0, 8)
+      opts.unshift({ value: selectedProjectId, label: fallbackName })
+    }
+    return opts
+  }, [projectsSummary, selectedProjectId, activeScanMeta, findings])
+
+  const scanBatchOptions = useMemo(() => {
+    const formatBatchItem = (scan: any, includeProjectPrefix: boolean) => {
+      const projId = scan.project_id || scan.project?.id || ''
+      const projName =
+        scan.project?.name ||
+        scan.project_name ||
+        projectSummaryById[projId]?.project_name ||
+        (projId ? projId.slice(0, 8) : '-')
+      const latestId = selectedProjectId
+        ? selectedProjectSummary?.latest_scan_id
+        : projId
+          ? latestScanIdByProject[projId]
+          : ''
+      const isLatest = Boolean(latestId && scan.id === latestId)
+      const prefix = isLatest
+        ? t('findings.filter.latestPrefix', '[最新] ')
+        : t('findings.filter.historyPrefix', '[历史] ')
+      const timeText = formatDateTime(scan.completed_at || scan.created_at)
+      const statusText = scanStatusLabel(scan.status)
+      const countText = t('findings.filter.findingsCount', '{{count}} 项', {
+        count: scan.findings ?? scan.findings_count ?? 0,
+      })
+      const rev = `${scan.branch || '-'}${scan.commit_sha ? '@' + String(scan.commit_sha).slice(0, 7) : ''}`
+      const coreLabel = `${prefix}${timeText} · ${scan.scan_type || '-'}${statusText ? ' · ' + statusText : ''} · ${countText} · ${rev} [${String(scan.id || '').slice(0, 8)}]`
+      return {
+        value: scan.id,
+        label: includeProjectPrefix ? `${projName} · ${coreLabel}` : coreLabel,
+      }
+    }
+
+    if (selectedProjectId) {
+      const filteredScans = scanOptions.filter((s) => {
+        const sProjId = s.project_id || s.project?.id
+        return !sProjId || sProjId === selectedProjectId
+      })
+      const historyItems = filteredScans.map((s) => formatBatchItem(s, false))
+      if (scanTaskId && !historyItems.some((item) => item.value === scanTaskId)) {
+        historyItems.unshift(
+          activeScanMeta
+            ? formatBatchItem({ ...activeScanMeta, id: scanTaskId }, false)
+            : { value: scanTaskId, label: `${t('findings.filter.historyPrefix', '[历史] ')}[${scanTaskId.slice(0, 8)}]` }
+        )
+      }
+      const historyCount = Math.max(selectedProjectSummary?.total_scans || 0, historyItems.length)
+      return [
+        {
+          value: LATEST_AUTO_SCAN_VALUE,
+          label: t('findings.filter.latestAutoFollow', '✨ 最新完成扫描（自动跟随 · {{time}} · {{branch}}）', {
+            time: formatShortTime(selectedProjectSummary?.latest_scan_at),
+            branch: selectedProjectSummary?.branch || '-',
+          }),
+        },
+        {
+          label: t('findings.filter.historyGroup', '历史扫描记录（共 {{count}} 次）', { count: historyCount }),
+          options: historyItems,
+        },
+      ]
+    }
+
+    const globalItems = scanOptions.map((s) => formatBatchItem(s, true))
+    if (scanTaskId && !globalItems.some((item) => item.value === scanTaskId)) {
+      globalItems.unshift(
+        activeScanMeta
+          ? formatBatchItem({ ...activeScanMeta, id: scanTaskId }, true)
+          : { value: scanTaskId, label: `[${scanTaskId.slice(0, 8)}]` }
+      )
+    }
+    return globalItems
+  }, [
+    selectedProjectId,
+    selectedProjectSummary,
+    scanOptions,
+    scanTaskId,
+    activeScanMeta,
+    projectSummaryById,
+    latestScanIdByProject,
+    t,
+  ])
+
+  const scanSelectValue = useMemo(() => {
+    if (scanTaskId) return scanTaskId
+    if (selectedProjectId && scanScope === 'latest') return LATEST_AUTO_SCAN_VALUE
+    return undefined
+  }, [scanTaskId, selectedProjectId, scanScope])
 
   const pageStats = useMemo(() => {
     const severityCounts: Record<string, number> = summaryStats?.raw_severity || summaryStats?.severity || {}
@@ -279,14 +569,22 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     manualForm.setFieldsValue(finding || { severity: 'medium', dimension: 'security', status: 'open', line_number: 1, confidence: 1 })
     setManualFindingOpen(true)
   }
+
   const saveManualFinding = async () => {
     const values = await manualForm.validateFields()
     if (editingFinding?.id) await scanAPI.updateFinding(editingFinding.id, values)
-    else if (scanTaskId) await scanAPI.createManualFinding(scanTaskId, values)
-    else { message.warning('Select a scan task first'); return }
+    else if (effectiveScanTaskId) await scanAPI.createManualFinding(effectiveScanTaskId, values)
+    else {
+      message.warning('Select a project or scan task first')
+      return
+    }
     message.success(editingFinding ? 'Finding updated' : 'Manual finding created')
-    setManualFindingOpen(false); setEditingFinding(null); manualForm.resetFields(); await loadFindings()
+    setManualFindingOpen(false)
+    setEditingFinding(null)
+    manualForm.resetFields()
+    await Promise.all([loadFindings(), loadProjectsSummary()])
   }
+
   const downloadFixProposal = async (finding: any) => {
     const proposal: any = await scanAPI.createFixProposal(finding.id)
     const blob = new Blob([proposal.patch || ''], { type: 'text/x-diff' })
@@ -317,6 +615,7 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
         message.info('修复提案已生成；函数内无法确定性复验，发布前会再做一次模型复核')
     }
   }
+
   const handleUpdateStatus = async (target: any, newStatus: string) => {
     const id = target?.id
     if (!id) return
@@ -333,7 +632,7 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
             await scanAPI.updateReviewCluster(clusterId, newStatus)
             message.success(`已处理同组 ${clusterSize} 个候选`)
             setDetail(null)
-            await Promise.all([loadFindings(), loadReviewQueue()])
+            await Promise.all([loadFindings(), loadReviewQueue(), loadProjectsSummary()])
             resolve()
           },
           onCancel: () => resolve(),
@@ -345,26 +644,29 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     setFindings((items) => items.map((item) => (item.id === id ? { ...item, status: newStatus } : item)))
     setDetail((item: any) => (item?.id === id ? { ...item, status: newStatus } : item))
     if (newStatus === 'false_positive') setFeedbackFinding(target)
-    loadFindings()
-    loadReviewQueue()
+    void loadFindings()
+    void loadReviewQueue()
+    void loadProjectsSummary()
   }
-  const handleUpdateSeverity = async (target: any, severity: string) => {
+
+  const handleUpdateSeverity = async (target: any, nextSeverity: string) => {
     const id = target?.id
     if (!id) return
-    await scanAPI.updateFinding(id, { severity })
-    setFindings((items) => items.map((item) => (item.id === id ? { ...item, severity } : item)))
-    setDetail((item: any) => (item?.id === id ? { ...item, severity } : item))
-    loadFindings()
+    await scanAPI.updateFinding(id, { severity: nextSeverity })
+    setFindings((items) => items.map((item) => (item.id === id ? { ...item, severity: nextSeverity } : item)))
+    setDetail((item: any) => (item?.id === id ? { ...item, severity: nextSeverity } : item))
+    void loadFindings()
+    void loadProjectsSummary()
   }
 
   const handleDownloadSARIF = async () => {
-    if (!scanTaskId) {
-      message.info('Please select a scan task first')
+    if (!effectiveScanTaskId) {
+      message.info('Please select a project or scan task first')
       return
     }
-    const res: any = await scanAPI.downloadSARIF(scanTaskId)
+    const res: any = await scanAPI.downloadSARIF(effectiveScanTaskId)
     const blob = res instanceof Blob ? res : new Blob([JSON.stringify(res, null, 2)], { type: 'application/sarif+json' })
-    downloadBlob(blob, `aicr-${scanTaskId.slice(0, 8)}.sarif`)
+    downloadBlob(blob, `aicr-${effectiveScanTaskId.slice(0, 8)}.sarif`)
   }
 
   const handleCreateSuppression = (target: any) => {
@@ -379,7 +681,7 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
         await scanAPI.createSuppression({ finding_id: id, reason: 'manual suppression from review workbench' })
         message.success('Suppression rule created')
         setDetail((item: any) => (item?.id === id ? { ...item, status: 'ignored' } : item))
-        await Promise.all([loadFindings(), loadReviewQueue()])
+        await Promise.all([loadFindings(), loadReviewQueue(), loadProjectsSummary()])
       },
     })
   }
@@ -396,12 +698,69 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     setPage(1)
   }
 
-  const handleScanTaskChange = (value?: string) => {
+  const handleSelectProject = (projectId?: string) => {
     const next = new URLSearchParams(searchParams)
-    if (value) {
-      next.set('scan_task_id', value)
+    if (projectId) {
+      if (urlProjectId && urlProjectId !== projectId) {
+        next.delete('manifest')
+      }
+      next.set('project_id', projectId)
     } else {
+      next.delete('project_id')
+      next.delete('manifest')
+    }
+    next.delete('scan_task_id')
+    next.delete('scan_scope')
+    setSearchParams(next)
+    setPage(1)
+  }
+
+  const handleScanBatchChange = (value?: string) => {
+    const next = new URLSearchParams(searchParams)
+    if (!value || value === LATEST_AUTO_SCAN_VALUE) {
       next.delete('scan_task_id')
+      next.delete('scan_scope')
+      if (selectedProjectId) {
+        next.set('project_id', selectedProjectId)
+      }
+    } else {
+      next.set('scan_task_id', value)
+      next.delete('scan_scope')
+      if (selectedProjectId) {
+        next.set('project_id', selectedProjectId)
+      } else {
+        const picked = scanOptions.find((s) => s.id === value)
+        const pickedProjectId = picked?.project_id || picked?.project?.id
+        if (pickedProjectId) {
+          next.set('project_id', pickedProjectId)
+        }
+      }
+    }
+    setSearchParams(next)
+    setPage(1)
+  }
+
+  const handleScanScopeChange = (nextScope: 'latest' | 'all') => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('scan_task_id')
+    if (selectedProjectId) {
+      next.set('project_id', selectedProjectId)
+    }
+    if (nextScope === 'all') {
+      next.set('scan_scope', 'all')
+    } else {
+      next.delete('scan_scope')
+    }
+    setSearchParams(next)
+    setPage(1)
+  }
+
+  const switchToLatestScan = () => {
+    const next = new URLSearchParams(searchParams)
+    next.delete('scan_task_id')
+    next.delete('scan_scope')
+    if (selectedProjectId) {
+      next.set('project_id', selectedProjectId)
     }
     setSearchParams(next)
     setPage(1)
@@ -416,108 +775,229 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
     setPage(nextPage)
   }
 
+  const isAllProjectsActive = !selectedProjectId && !scanTaskId
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <PageHeader
         icon={<BugOutlined />}
         title={t('findings.title.main', '漏洞发现')}
-        description={component ? `${component} · ${manifest}` : t('findings.page.desc', '集中查看与处置全部漏洞发现')}
+        description={component ? `${component}${manifest ? ' · ' + manifest : ''}` : t('findings.page.desc', '集中查看与处置全部漏洞发现')}
         extra={(
           <Space>
-            <Button icon={<DownloadOutlined />} disabled={!scanTaskId} onClick={handleDownloadSARIF}>
+            <Button icon={<DownloadOutlined />} disabled={!effectiveScanTaskId} onClick={handleDownloadSARIF}>
               SARIF
             </Button>
-            {canEditFinding && <Button type="primary" disabled={!scanTaskId} onClick={() => openManualFinding()}>New manual finding</Button>}
+            {canEditFinding && (
+              <Button type="primary" disabled={!effectiveScanTaskId} onClick={() => openManualFinding()}>
+                New manual finding
+              </Button>
+            )}
           </Space>
         )}
       />
+
+      {/* Top Project Risk Quick-Cards Strip (形态 A) */}
+      <div className="space-y-2">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+          <button
+            type="button"
+            onClick={() => handleSelectProject(undefined)}
+            className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition ${
+              isAllProjectsActive
+                ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500/30'
+                : 'border-slate-200 bg-white hover:border-blue-300 hover:shadow-sm'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-900">
+                <AppstoreOutlined className={isAllProjectsActive ? 'text-blue-600' : 'text-slate-400'} />
+                <span className="truncate">{t('findings.projectsCard.allProjectsTitle', '全部项目（最新扫描）')}</span>
+              </span>
+            </div>
+            <div className="mt-1.5 text-xs text-slate-500">
+              {t('findings.projectsCard.coveredProjects', '覆盖 {{count}} 个项目', { count: allProjectsTotals.projectCount })}
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 font-medium text-rose-600">
+                {t('findings.projectsCard.critical', '严重')} <b className="tabular-nums">{allProjectsTotals.critical}</b>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded bg-orange-50 px-1.5 py-0.5 font-medium text-orange-600">
+                {t('findings.projectsCard.high', '高危')} <b className="tabular-nums">{allProjectsTotals.high}</b>
+              </span>
+              <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+                {t('findings.projectsCard.open', '待处理')} <b className="tabular-nums">{allProjectsTotals.openTotal}</b>
+              </span>
+            </div>
+          </button>
+
+          {visibleProjectCards.map((proj) => {
+            const isActive = selectedProjectId === proj.project_id
+            return (
+              <button
+                key={proj.project_id}
+                type="button"
+                onClick={() => handleSelectProject(proj.project_id)}
+                className={`group flex flex-col justify-between rounded-xl border p-3 text-left transition ${
+                  isActive
+                    ? 'border-blue-500 bg-blue-50/70 shadow-sm ring-1 ring-blue-500/30'
+                    : 'border-slate-200 bg-white hover:border-blue-300 hover:shadow-sm'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <Tooltip title={proj.project_name}>
+                    <span className="flex min-w-0 items-center gap-1.5 text-sm font-semibold text-slate-900">
+                      <FolderOpenOutlined className={isActive ? 'text-blue-600' : 'text-slate-400'} />
+                      <span className="truncate">{proj.project_name}</span>
+                    </span>
+                  </Tooltip>
+                  <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600 tabular-nums">
+                    {t('findings.projectsCard.historyCount', '历史 {{count}} 次', { count: proj.total_scans || 0 })}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                  <span className="inline-flex items-center gap-1 truncate">
+                    <ClockCircleOutlined />
+                    {formatShortTime(proj.latest_scan_at)}
+                  </span>
+                  {proj.branch && <code className="max-w-[84px] truncate text-[11px] text-slate-500">{proj.branch}</code>}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 font-medium text-rose-600">
+                    {t('findings.projectsCard.critical', '严重')} <b className="tabular-nums">{proj.critical || 0}</b>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded bg-orange-50 px-1.5 py-0.5 font-medium text-orange-600">
+                    {t('findings.projectsCard.high', '高危')} <b className="tabular-nums">{proj.high || 0}</b>
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 font-medium text-slate-700">
+                    {t('findings.projectsCard.open', '待处理')} <b className="tabular-nums">{proj.open_total || 0}</b>
+                  </span>
+                </div>
+              </button>
+            )
+          })}
+        </div>
+
+        {projectsSummary.length > 5 && (
+          <div className="flex justify-end">
+            <Button
+              size="small"
+              type="link"
+              icon={showAllProjects ? <UpOutlined /> : <DownOutlined />}
+              onClick={() => setShowAllProjects((prev) => !prev)}
+            >
+              {showAllProjects
+                ? t('findings.projectsCard.collapse', '收起')
+                : t('findings.projectsCard.expandAll', '展开全部 ({{count}})', { count: projectsSummary.length })}
+            </Button>
+          </div>
+        )}
+      </div>
 
       <Card className="page-card">
         <TableToolbar
           left={(
             <Space wrap>
-          <Select
-            placeholder={t('findings.filter.scanTask', '扫描任务')}
-            allowClear
-            showSearch
-            style={{ width: 260 }}
-            value={scanTaskId || undefined}
-            onChange={handleScanTaskChange}
-            optionFilterProp="label"
-            options={scanOptions.map((scan) => ({
-              value: scan.id,
-              label: `${scan.project?.name || scan.project_id || '-'} · ${scan.scan_type || '-'} · ${scan.id?.slice(0, 8)}`,
-            }))}
-          />
-          <Select
-            aria-label="可信度视图"
-            style={{ width: 300 }}
-            value={tier}
-            onChange={(v) => { setTier(v || 'reportable'); setPage(1) }}
-            options={CONFIDENCE_TIER_FILTERS}
-          />
-          <Select
-            placeholder={t('findings.filter.severity', '严重程度')}
-            allowClear
-            style={{ width: 120 }}
-            value={severity || undefined}
-            onChange={(v) => { setSeverity(v || ''); setPage(1) }}
-            options={Object.entries(SEVERITY_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
-          />
-          <Select
-            placeholder={t('findings.filter.status', '状态')}
-            allowClear
-            style={{ width: 120 }}
-            value={status || undefined}
-            onChange={(v) => { setStatus(v || ''); setPage(1) }}
-            options={Object.entries(STATUS_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
-          />
-          <Select
-            placeholder={t('findings.filter.scanner', '扫描器')}
-            allowClear
-            style={{ width: 150 }}
-            value={scanner || undefined}
-            onChange={(v) => { setScanner(v || ''); setPage(1) }}
-            options={[
-              { value: 'ai_llm', label: 'AI LLM' },
-              { value: 'semgrep', label: 'Semgrep' },
-              { value: 'bandit', label: 'Bandit' },
-              { value: 'gitleaks', label: 'Gitleaks' },
-              { value: 'trufflehog', label: 'TruffleHog' },
-              { value: 'trivy', label: 'Trivy' },
-              { value: 'osv-scanner', label: 'OSV-Scanner' },
-              { value: 'npm-audit', label: 'npm audit' },
-              { value: 'pip-audit', label: 'pip-audit' },
-              { value: 'gosec', label: 'gosec' },
-            ]}
-          />
-          <Input
-            allowClear
-            placeholder={t('findings.filter.category', '类别')}
-            style={{ width: 140 }}
-            value={category}
-            onChange={(e) => { setCategory(e.target.value); setPage(1) }}
-          />
-          <Input.Search
-            allowClear
-            placeholder={t('findings.filter.keyword', '标题/文件/描述')}
-            style={{ width: 240 }}
-            value={keywordInput}
-            onChange={(e) => {
-              setKeywordInput(e.target.value)
-              if (!e.target.value) {
-                setKeyword('')
-                setPage(1)
-              }
-            }}
-            onSearch={(v) => { setKeyword(v.trim()); setPage(1) }}
-          />
+              <Select
+                placeholder={t('findings.filter.project', '选择项目')}
+                allowClear
+                showSearch
+                style={{ width: 190 }}
+                value={selectedProjectId || undefined}
+                onChange={(v) => handleSelectProject(v || undefined)}
+                optionFilterProp="label"
+                options={projectSelectOptions}
+              />
+              <Select
+                placeholder={t('findings.filter.scanBatch', '扫描批次')}
+                allowClear
+                showSearch
+                style={{ width: 340 }}
+                popupMatchSelectWidth={460}
+                value={scanSelectValue}
+                onChange={handleScanBatchChange}
+                optionFilterProp="label"
+                options={scanBatchOptions as any}
+              />
+              <Radio.Group
+                optionType="button"
+                buttonStyle="solid"
+                value={scanTaskId ? (isViewingHistoricalScan ? '' : 'latest') : scanScope}
+                onChange={(e) => handleScanScopeChange(e.target.value)}
+                options={[
+                  { value: 'latest', label: t('findings.scope.latestOnly', '仅看最新扫描') },
+                  { value: 'all', label: t('findings.scope.includeHistory', '包含历史批次') },
+                ]}
+              />
+              <Select
+                aria-label="可信度视图"
+                style={{ width: 260 }}
+                value={tier}
+                onChange={(v) => { setTier(v || 'reportable'); setPage(1) }}
+                options={CONFIDENCE_TIER_FILTERS}
+              />
+              <Select
+                placeholder={t('findings.filter.severity', '严重程度')}
+                allowClear
+                style={{ width: 115 }}
+                value={severity || undefined}
+                onChange={(v) => { setSeverity(v || ''); setPage(1) }}
+                options={Object.entries(SEVERITY_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
+              />
+              <Select
+                placeholder={t('findings.filter.status', '状态')}
+                allowClear
+                style={{ width: 115 }}
+                value={status || undefined}
+                onChange={(v) => { setStatus(v || ''); setPage(1) }}
+                options={Object.entries(STATUS_MAP).map(([k, v]: any) => ({ value: k, label: v.text }))}
+              />
+              <Select
+                placeholder={t('findings.filter.scanner', '扫描器')}
+                allowClear
+                style={{ width: 140 }}
+                value={scanner || undefined}
+                onChange={(v) => { setScanner(v || ''); setPage(1) }}
+                options={[
+                  { value: 'ai_llm', label: 'AI LLM' },
+                  { value: 'semgrep', label: 'Semgrep' },
+                  { value: 'bandit', label: 'Bandit' },
+                  { value: 'gitleaks', label: 'Gitleaks' },
+                  { value: 'trufflehog', label: 'TruffleHog' },
+                  { value: 'trivy', label: 'Trivy' },
+                  { value: 'osv-scanner', label: 'OSV-Scanner' },
+                  { value: 'npm-audit', label: 'npm audit' },
+                  { value: 'pip-audit', label: 'pip-audit' },
+                  { value: 'gosec', label: 'gosec' },
+                ]}
+              />
+              <Input
+                allowClear
+                placeholder={t('findings.filter.category', '类别')}
+                style={{ width: 130 }}
+                value={category}
+                onChange={(e) => { setCategory(e.target.value); setPage(1) }}
+              />
+              <Input.Search
+                allowClear
+                placeholder={t('findings.filter.keyword', '标题/文件/描述')}
+                style={{ width: 220 }}
+                value={keywordInput}
+                onChange={(e) => {
+                  setKeywordInput(e.target.value)
+                  if (!e.target.value) {
+                    setKeyword('')
+                    setPage(1)
+                  }
+                }}
+                onSearch={(v) => { setKeyword(v.trim()); setPage(1) }}
+              />
             </Space>
           )}
           right={(
             <Space wrap>
               <span className="table-sub-text">
-                {scanTaskId ? `${t('findings.filter.scanTask', '扫描任务')} ${scanTaskId.slice(0, 8)} · ` : ''}
+                {effectiveScanTaskId ? `${t('findings.filter.scanBatch', '扫描批次')} ${effectiveScanTaskId.slice(0, 8)} · ` : ''}
                 {t('findings.filter.totalSummary', '当前筛选共 {{total}} 个漏洞；本页显示 {{count}} 个', { total, count: findings.length })}
               </span>
               <Button onClick={resetFilters}>{t('findings.btn.reset', '重置')}</Button>
@@ -525,6 +1005,22 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
           )}
         />
       </Card>
+
+      {isViewingHistoricalScan && (
+        <Alert
+          type="warning"
+          showIcon
+          icon={<HistoryOutlined />}
+          message={t('findings.alert.historicalSnapshot', '当前正在查看历史扫描快照（{{label}}），非该项目最新扫描结果', {
+            label: historicalScanLabel,
+          })}
+          action={(
+            <Button size="small" type="link" onClick={switchToLatestScan}>
+              {t('findings.alert.switchToLatest', '切换至最新扫描')}
+            </Button>
+          )}
+        />
+      )}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
         <main className="space-y-3">
@@ -542,6 +1038,19 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
               const stat = statusMeta(finding.status)
               const verify = verificationMeta(finding.verification_status)
               const evidence = evidenceGradeMeta(finding)
+              const findingProjectId = finding.project_id || finding.scan_task?.project_id || ''
+              const findingProjectName =
+                finding.scan_task?.project?.name ||
+                (findingProjectId ? projectSummaryById[findingProjectId]?.project_name : '') ||
+                '-'
+              const findingScanTime = formatShortTime(finding.scan_task?.completed_at || finding.scan_task?.created_at)
+              const isHistoricalBatch = Boolean(
+                (scanScope === 'all' &&
+                  findingProjectId &&
+                  latestScanIdByProject[findingProjectId] &&
+                  finding.scan_task_id !== latestScanIdByProject[findingProjectId]) ||
+                  isViewingHistoricalScan
+              )
               return (
                 <article
                   key={finding.id}
@@ -561,9 +1070,30 @@ function FindingsWorkbench({ canEditFinding, canEditSeverity }: { canEditFinding
                       </div>
                       <h3 className="m-0 text-base font-semibold leading-6 text-slate-950">{findingDisplayTitle(finding)}</h3>
                       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
-                        <span>{finding.scan_task?.project?.name || '-'}</span>
+                        {findingProjectId ? (
+                          <button
+                            type="button"
+                            className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline"
+                            onClick={() => handleSelectProject(findingProjectId)}
+                          >
+                            {findingProjectName}
+                          </button>
+                        ) : (
+                          <span>{findingProjectName}</span>
+                        )}
                         <Tag color="blue" className="m-0">{finding.scan_task?.scan_type || '-'}</Tag>
                         <code>{finding.scan_task_id?.slice(0, 8) || '-'}</code>
+                        {findingScanTime !== '-' && (
+                          <span className="inline-flex items-center gap-1">
+                            <ClockCircleOutlined />
+                            {findingScanTime}
+                          </span>
+                        )}
+                        {isHistoricalBatch && (
+                          <Tag color="gold" className="m-0">
+                            {t('findings.tag.historicalBatch', '历史批次')}
+                          </Tag>
+                        )}
                       </div>
                     </div>
                     <Space>

@@ -372,3 +372,177 @@ func TestScanHealthCWEChangeFiltersSameContractFamilySwaps(t *testing.T) {
 		t.Fatalf("expected only cross-family swap in alert examples, got %v", cweAlert.Examples)
 	}
 }
+
+func TestScanHealthCrossModelVerdictDriftDowngradesToInfo(t *testing.T) {
+	previous := ScanHealthInput{
+		Task: models.ScanTask{
+			Base:         models.Base{ID: "prev-v3"},
+			SnapshotJSON: `{"llm":{"model":"deepseek-v3.2","analyzer_model":"deepseek-v3.2","confirmer_model":"deepseek-v3.2"}}`,
+		},
+	}
+	current := ScanHealthInput{
+		Task: models.ScanTask{
+			Base:         models.Base{ID: "cur-v4"},
+			SnapshotJSON: `{"llm":{"model":"deepseek-v4.1-flash","analyzer_model":"deepseek-v4.1-flash","confirmer_model":"deepseek-v4.1-flash"}}`,
+		},
+	}
+	for i := 0; i < 10; i++ {
+		file := fmt.Sprintf("src/ctrl%d.js", i)
+		if i < 6 {
+			previous.Findings = append(previous.Findings, healthFinding(file, 12, "CWE-639", "confirmed", "confirmed", nil, nil))
+		} else {
+			previous.Findings = append(previous.Findings, healthFinding(file, 12, "CWE-639", "false_positive", "rejected", nil, nil))
+		}
+		if i < 2 {
+			current.Findings = append(current.Findings, healthFinding(file, 12, "CWE-639", "confirmed", "confirmed", nil, nil))
+		} else {
+			current.Findings = append(current.Findings, healthFinding(file, 12, "CWE-639", "false_positive", "rejected", nil, nil))
+		}
+	}
+
+	report := BuildScanHealthReport(current, &previous)
+	if report.PreviousModel != "deepseek-v3.2" || report.CurrentModel != "deepseek-v4.1-flash" {
+		t.Fatalf("unexpected model identities: prev=%q curr=%q", report.PreviousModel, report.CurrentModel)
+	}
+	var drift *ScanHealthAlert
+	for i := range report.Alerts {
+		if report.Alerts[i].Kind == "verdict_drift" {
+			drift = &report.Alerts[i]
+		}
+		if report.Alerts[i].Level == "high" {
+			t.Fatalf("cross-model drift must never emit high alert: %+v", report.Alerts[i])
+		}
+	}
+	if drift == nil || drift.Level != "info" {
+		t.Fatalf("expected info verdict_drift alert, got %+v", report.Alerts)
+	}
+	wantTitle := "与上次扫描（跨模型：deepseek-v3.2 → deepseek-v4.1-flash）相比，结论分布变化"
+	if drift.Title != wantTitle {
+		t.Fatalf("drift.Title = %q, want %q", drift.Title, wantTitle)
+	}
+}
+
+func TestScanHealthSameModelReviewBacklogConvergenceDowngradesToInfo(t *testing.T) {
+	const snap = `{"llm":{"model":"deepseek-v4.1-flash"}}`
+	previous := ScanHealthInput{Task: models.ScanTask{Base: models.Base{ID: "prev-same"}, SnapshotJSON: snap}}
+	current := ScanHealthInput{Task: models.ScanTask{Base: models.Base{ID: "cur-same"}, SnapshotJSON: snap}}
+	for i := 0; i < 12; i++ {
+		file := fmt.Sprintf("src/order%d.js", i)
+		switch {
+		case i < 2:
+			previous.Findings = append(previous.Findings, healthFinding(file, 15, "CWE-639", "confirmed", "confirmed", nil, nil))
+		case i < 4:
+			previous.Findings = append(previous.Findings, healthFinding(file, 15, "CWE-639", "false_positive", "rejected", nil, nil))
+		default:
+			previous.Findings = append(previous.Findings, healthFinding(file, 15, "CWE-639", "open", "needs_review", nil, nil))
+		}
+		switch {
+		case i < 4:
+			current.Findings = append(current.Findings, healthFinding(file, 15, "CWE-639", "confirmed", "confirmed", nil, nil))
+		default:
+			current.Findings = append(current.Findings, healthFinding(file, 15, "CWE-639", "false_positive", "rejected", nil, nil))
+		}
+	}
+
+	report := BuildScanHealthReport(current, &previous)
+	var drift *ScanHealthAlert
+	for i := range report.Alerts {
+		if report.Alerts[i].Kind == "verdict_drift" {
+			drift = &report.Alerts[i]
+		}
+	}
+	if drift == nil || drift.Level != "info" || drift.Title != "与上次扫描相比，待复核积压已收敛为明确结论" {
+		t.Fatalf("expected info review-backlog convergence alert, got %+v", report.Alerts)
+	}
+
+	// Losing confirmed findings on the same model must remain high.
+	regressed := ScanHealthInput{Task: models.ScanTask{Base: models.Base{ID: "cur-regressed"}, SnapshotJSON: snap}}
+	for i := 0; i < 12; i++ {
+		file := fmt.Sprintf("src/order%d.js", i)
+		regressed.Findings = append(regressed.Findings, healthFinding(file, 15, "CWE-639", "false_positive", "rejected", nil, nil))
+	}
+	regReport := BuildScanHealthReport(regressed, &previous)
+	var regDrift *ScanHealthAlert
+	for i := range regReport.Alerts {
+		if regReport.Alerts[i].Kind == "verdict_drift" {
+			regDrift = &regReport.Alerts[i]
+		}
+	}
+	if regDrift == nil || regDrift.Level != "high" {
+		t.Fatalf("confirmed finding loss must remain high alert, got %+v", regReport.Alerts)
+	}
+}
+
+func TestScanHealthOptionAInconclusiveChainsAndClosureRate(t *testing.T) {
+	makeCohort := func(residualTrunc int) ScanHealthInput {
+		in := ScanHealthInput{Task: models.ScanTask{Base: models.Base{ID: "cohort-40"}}}
+		idx := 0
+		add := func(res ai.BusinessChainResult) {
+			idx++
+			res.JobID = fmt.Sprintf("job-%02d", idx)
+			in.Checkpoints = append(in.Checkpoints, healthCheckpoint("Independent Business Chain Audit", map[string]interface{}{"result": res}))
+		}
+		completedCount := 38 - 2 - residualTrunc
+		for i := 0; i < completedCount; i++ {
+			add(ai.BusinessChainResult{Status: "completed", Calls: 2})
+		}
+		for i := 0; i < 2; i++ {
+			add(ai.BusinessChainResult{
+				Status:                "incomplete",
+				Calls:                 3,
+				ExternalUnknownChecks: 1,
+				Gaps:                  []string{"chain_external_evidence_required"},
+				Checks:                []ai.BusinessChainCheck{{Dimension: "tenant_isolation", Status: "unknown"}},
+			})
+		}
+		for i := 0; i < 2; i++ {
+			add(ai.BusinessChainResult{
+				Status: "incomplete",
+				Calls:  6,
+				Gaps:   []string{"no_new_chain_source"},
+				Checks: []ai.BusinessChainCheck{{Dimension: "idempotency", Status: "unknown"}},
+			})
+		}
+		for i := 0; i < residualTrunc; i++ {
+			add(ai.BusinessChainResult{
+				Status: "incomplete",
+				Calls:  8,
+				Gaps:   []string{"chain_output_truncated"},
+				Checks: []ai.BusinessChainCheck{{Dimension: "state_transition", Status: "unknown"}},
+			})
+		}
+		return in
+	}
+
+	okReport := BuildScanHealthReport(makeCohort(1), nil)
+	if okReport.Chains.Total != 40 || okReport.Chains.Completed != 35 || okReport.Chains.ExternalOnlyIncomplete != 2 ||
+		okReport.Chains.LocalIncomplete != 3 || okReport.Chains.Inconclusive != 3 || okReport.Chains.ExecutionFailed != 0 {
+		t.Fatalf("unexpected Option-A chain counts: %+v", okReport.Chains)
+	}
+	if okReport.Chains.ClosureRate != 0.9211 {
+		t.Fatalf("ClosureRate = %v, want 0.9211", okReport.Chains.ClosureRate)
+	}
+	for _, alert := range okReport.Alerts {
+		if alert.Level == "medium" || alert.Level == "high" {
+			t.Fatalf("Option-A inconclusive cohort must not emit medium/high alert, got %+v", alert)
+		}
+	}
+	if !strings.Contains(okReport.Markdown, "有效闭合率 92.1%") || !strings.Contains(okReport.Markdown, "有界未决 3 条、执行异常 0 条") {
+		t.Fatalf("markdown missing closure_rate / inconclusive summary:\n%s", okReport.Markdown)
+	}
+
+	// Exceeding Option A (> 2 residual output/contract stops) must raise medium chain_incomplete.
+	overReport := BuildScanHealthReport(makeCohort(3), nil)
+	if overReport.Chains.ExecutionFailed != 3 {
+		t.Fatalf("expected ExecutionFailed=3 when Option A exceeded, got %+v", overReport.Chains)
+	}
+	hasMedium := false
+	for _, alert := range overReport.Alerts {
+		if alert.Kind == "chain_incomplete" && alert.Level == "medium" {
+			hasMedium = true
+		}
+	}
+	if !hasMedium {
+		t.Fatalf("expected medium chain_incomplete alert when Option A exceeded, got %+v", overReport.Alerts)
+	}
+}

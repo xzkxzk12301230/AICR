@@ -17,8 +17,50 @@ type BusinessChainLimits struct {
 	MaxReservedTokens int `json:"max_reserved_tokens"`
 }
 
+const (
+	BusinessChainAdaptiveMaxCalls         = 16
+	BusinessChainAdaptiveMaxProviderCalls = 60
+)
+
 func DefaultBusinessChainLimits() BusinessChainLimits {
 	return BusinessChainLimits{businessChainMaxRounds, businessChainMaxCalls, businessChainMaxProviderCalls, businessChainMaxReservedTokens}
+}
+
+func hasExplicitBusinessChainLimitField(config, field, env string) bool {
+	if os.Getenv(env) != "" {
+		return true
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal([]byte(config), &object) == nil && object["business_chain_limits"] != nil {
+		var overrides map[string]json.RawMessage
+		if json.Unmarshal(object["business_chain_limits"], &overrides) == nil {
+			raw, ok := overrides[field]
+			if ok && string(raw) != "null" {
+				var n int
+				return json.Unmarshal(raw, &n) == nil && n > 0
+			}
+		}
+	}
+	return false
+}
+
+// AdaptiveBusinessChainLimits raises unconfigured per-chain logical and physical
+// call budgets (14 -> 16 logical calls, 42 -> 60 physical provider calls, and
+// 2M reserved tokens for >32K context models) on live task runs without mutating
+// DefaultBusinessChainLimits or overriding explicit env/task configuration.
+func AdaptiveBusinessChainLimits(base BusinessChainLimits, config string, contextWindow int) BusinessChainLimits {
+	out, _ := NormalizeBusinessChainLimits(base)
+	if !hasExplicitBusinessChainLimitField(config, "max_calls", "AICR_BUSINESS_CHAIN_MAX_CALLS") && out.MaxCalls < BusinessChainAdaptiveMaxCalls {
+		out.MaxCalls = BusinessChainAdaptiveMaxCalls
+	}
+	if !hasExplicitBusinessChainLimitField(config, "max_provider_calls", "AICR_BUSINESS_CHAIN_MAX_PROVIDER_CALLS") && out.MaxProviderCalls < BusinessChainAdaptiveMaxProviderCalls {
+		out.MaxProviderCalls = BusinessChainAdaptiveMaxProviderCalls
+	}
+	if !hasExplicitBusinessChainLimitField(config, "max_reserved_tokens", "AICR_BUSINESS_CHAIN_MAX_RESERVED_TOKENS") && contextWindow > 32768 && out.MaxReservedTokens < 2048000 {
+		out.MaxReservedTokens = 2048000
+	}
+	effective, _ := NormalizeBusinessChainLimits(out)
+	return effective
 }
 
 func NormalizeBusinessChainLimits(in BusinessChainLimits) (BusinessChainLimits, []string) {

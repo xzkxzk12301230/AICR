@@ -80,6 +80,55 @@
       "runtime": "运行时",
       "dev": "开发 / 测试",
       "unknown": "范围未知"
+    },
+    "manifestCount": "共 {{count}} 处",
+    "componentVulns": "组件漏洞",
+    "vulnRecords": "漏洞记录",
+    "vulnItemCount": "{{count}} 项",
+    "newDisclosedTag": "新披露",
+    "potentialAffectedTag": "可能受影响 ({{count}})",
+    "noKnownVulns": "无已知漏洞",
+    "groupBy": {
+      "merged": "合并同版本（默认）",
+      "raw": "按清单拆分"
+    },
+    "vulnFilter": {
+      "label": "漏洞状态",
+      "all": "全部组件",
+      "affected": "存在确认漏洞",
+      "kev": "KEV 在野利用",
+      "newly_disclosed": "新披露漏洞",
+      "potential": "未锁定可能受影响"
+    },
+    "manifestBreakdown": "清单分布明细",
+    "viewManifestFindings": "查看对应漏洞",
+    "matchedAdvisories": "命中漏洞情报",
+    "advisory": {
+      "dualSource": "双源高置信",
+      "singleSource": "单源",
+      "originNew": "新披露",
+      "originScan": "扫描检出",
+      "potentialUnpinned": "可能受影响（无锁文件）",
+      "fixedVersion": "修复版本: {{version}}",
+      "noPatch": "暂无补丁"
+    },
+    "monitor": {
+      "title": "每日组件漏洞巡检",
+      "feedsLabel": "OSV + Trivy DB + KEV + EPSS",
+      "lastRunAt": "最近巡检：{{time}}",
+      "neverRun": "尚未执行巡检",
+      "runningTag": "巡检执行中",
+      "feedStaleWarning": "部分漏洞情报源超过 48 小时未更新",
+      "rematchBtn": "立即重匹配",
+      "rematchSuccess": "组件漏洞重匹配完成：新增 {{added}} 项，新披露 {{newlyDisclosed}} 项，已消除 {{resolved}} 项",
+      "runInBackground": "后台正在执行组件漏洞重匹配，稍后刷新查看最新结果",
+      "pillConfirmed": "确认受影响组件",
+      "pillProduction": "生产环境受影响",
+      "pillKev": "KEV 在野利用",
+      "pillNewlyDisclosed": "新披露漏洞",
+      "pillPotential": "未锁定可能受影响",
+      "staleSnapshotsAlert": "{{count}} 个项目的组件快照已超过 30 天未更新，清单可能过期，建议触发重新扫描",
+      "daysAgo": "{{days}} 天"
     }
   },
   "maintenance": {
@@ -425,6 +474,47 @@
     "evidence": {
       "copyableFixCode": "可复制修复代码",
       "remediationCode": "修复代码"
+    },
+    "projectsCard": {
+      "allProjectsTitle": "全部项目（最新扫描）",
+      "coveredProjects": "覆盖 {{count}} 个项目",
+      "historyCount": "历史 {{count}} 次",
+      "critical": "严重",
+      "high": "高危",
+      "open": "待处理",
+      "expandAll": "展开全部 ({{count}})",
+      "collapse": "收起"
+    },
+    "filter": {
+      "project": "选择项目",
+      "scanBatch": "扫描批次",
+      "scanTask": "扫描任务",
+      "latestAutoFollow": "✨ 最新完成扫描（自动跟随 · {{time}} · {{branch}}）",
+      "historyGroup": "历史扫描记录（共 {{count}} 次）",
+      "latestPrefix": "[最新] ",
+      "historyPrefix": "[历史] ",
+      "findingsCount": "{{count}} 项",
+      "totalSummary": "当前筛选共 {{total}} 个漏洞；本页显示 {{count}} 个",
+      "severity": "严重程度",
+      "status": "状态",
+      "scanner": "扫描器",
+      "category": "类别",
+      "keyword": "标题/文件/描述"
+    },
+    "scope": {
+      "latestOnly": "仅看最新扫描",
+      "includeHistory": "包含历史批次"
+    },
+    "alert": {
+      "historicalSnapshot": "当前正在查看历史扫描快照（{{label}}），非该项目最新扫描结果",
+      "switchToLatest": "切换至最新扫描"
+    },
+    "tag": {
+      "confidence": "置信度",
+      "file": "文件",
+      "dataFlow": "数据流",
+      "fixCode": "修复代码",
+      "historicalBatch": "历史批次"
     }
   }
 }

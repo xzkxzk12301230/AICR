@@ -172,3 +172,169 @@ func TestSBOMRealTrivy(t *testing.T) {
 		}
 	}
 }
+
+func TestInventoryComponentsMergesDuplicateNpmCopiesInSameLockfile(t *testing.T) {
+	root := t.TempDir()
+	pkgJSON := filepath.Join(root, "backend", "package.json")
+	if err := os.MkdirAll(filepath.Dir(pkgJSON), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pkgJSON, []byte(`{"name":"backend","version":"1.0.0"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := scanSource{Root: root, Files: []string{pkgJSON}}
+
+	ansiRuntime := inventoryPackage{
+		ID:       "ansi-regex@5.0.1-runtime",
+		Name:     "ansi-regex",
+		Version:  "5.0.1",
+		Indirect: true,
+		Dev:      false,
+	}
+	ansiRuntime.Identifier.PURL = "pkg:npm/ansi-regex@5.0.1"
+
+	ansiDev := inventoryPackage{
+		ID:       "ansi-regex@5.0.1-dev",
+		Name:     "ansi-regex",
+		Version:  "5.0.1",
+		Indirect: true,
+		Dev:      true,
+		Licenses: []string{"MIT"},
+	}
+
+	acornDevA := inventoryPackage{
+		ID:       "acorn@8.11.2-a",
+		Name:     "acorn",
+		Version:  "8.11.2",
+		Indirect: true,
+		Dev:      true,
+	}
+	acornDevA.Identifier.PURL = "pkg:npm/acorn@8.11.2"
+
+	acornDevB := inventoryPackage{
+		ID:       "acorn@8.11.2-b",
+		Name:     "acorn",
+		Version:  "8.11.2",
+		Indirect: true,
+		Dev:      true,
+	}
+	acornDevB.Identifier.PURL = "pkg:npm/acorn@8.11.2"
+
+	report := map[string]any{
+		"SchemaVersion": 2,
+		"Results": []inventoryResult{
+			{
+				Target:   "backend/package-lock.json",
+				Type:     "npm",
+				Packages: []inventoryPackage{ansiDev, ansiRuntime, acornDevA, acornDevB},
+			},
+		},
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := inventoryComponents(source, string(raw), sbom.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 deduplicated rows, got %d: %+v", len(rows), rows)
+	}
+
+	byName := map[string]models.SBOMComponent{}
+	for _, row := range rows {
+		if _, exists := byName[row.Name]; exists {
+			t.Fatalf("duplicate component %s in rows: %+v", row.Name, rows)
+		}
+		byName[row.Name] = row
+	}
+
+	ansi, ok := byName["ansi-regex"]
+	if !ok {
+		t.Fatalf("missing ansi-regex in rows: %+v", rows)
+	}
+	if ansi.UsageStatus != "transitive" || ansi.Scope != "runtime" || ansi.DependencyType != "transitive" {
+		t.Fatalf("unexpected ansi-regex usage/scope: %+v", ansi)
+	}
+	if ansi.PURL != "pkg:npm/ansi-regex@5.0.1" || ansi.LicenseSPDX != "MIT" {
+		t.Fatalf("expected merged PURL and license on ansi-regex, got: %+v", ansi)
+	}
+
+	acorn, ok := byName["acorn"]
+	if !ok {
+		t.Fatalf("missing acorn in rows: %+v", rows)
+	}
+	if acorn.UsageStatus != "dev_only" || acorn.Scope != "dev" || acorn.DependencyType != "transitive" {
+		t.Fatalf("unexpected acorn usage/scope: %+v", acorn)
+	}
+}
+
+func TestInventoryDeduplicateManifestComponentsConstraintAndEvidencePrecedence(t *testing.T) {
+	rows := []models.SBOMComponent{
+		{
+			ManifestPath:      "backend/package.json",
+			Ecosystem:         "npm",
+			Name:              "foo",
+			Version:           "",
+			VersionConstraint: "^1.0.0",
+			DependencyType:    "direct",
+			Scope:             "runtime",
+			UsageStatus:       "unknown",
+		},
+		{
+			ManifestPath:      "backend/package.json",
+			Ecosystem:         "npm",
+			Name:              "foo",
+			Version:           "",
+			VersionConstraint: "^2.0.0",
+			DependencyType:    "direct",
+			Scope:             "runtime",
+			UsageStatus:       "unknown",
+		},
+		{
+			ManifestPath:   "backend/package-lock.json",
+			Ecosystem:      "npm",
+			Name:           "bar",
+			Version:        "3.1.0",
+			DependencyType: "transitive",
+			Scope:          "dev",
+			UsageStatus:    "dev_only",
+			UsageEvidence:  []string{"a.js:1", "b.js:2"},
+			LicenseSPDX:    "UNKNOWN",
+		},
+		{
+			ManifestPath:      "backend/package-lock.json",
+			Ecosystem:         "npm",
+			Name:              "bar",
+			Version:           "3.1.0",
+			VersionConstraint: "^3.0.0",
+			PURL:              "pkg:npm/bar@3.1.0",
+			SemverKey:         "00003.00001.00000",
+			DependencyType:    "direct",
+			Scope:             "runtime",
+			UsageStatus:       "in_use",
+			UsageEvidence:     []string{"b.js:2", "c.js:3"},
+			LicenseRaw:        "Apache-2.0",
+			LicenseSPDX:       "Apache-2.0",
+			LicenseRisk:       "low",
+			LicenseSource:     "Trivy",
+		},
+	}
+
+	got := deduplicateManifestComponents(rows)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 rows (2 distinct unpinned constraints + 1 merged resolved), got %d: %+v", len(got), got)
+	}
+	bar := got[2]
+	if bar.UsageStatus != "in_use" || bar.DependencyType != "direct" || bar.Scope != "runtime" {
+		t.Fatalf("unexpected precedence result: %+v", bar)
+	}
+	if bar.VersionConstraint != "^3.0.0" || bar.PURL != "pkg:npm/bar@3.1.0" || bar.SemverKey == "" || bar.LicenseSPDX != "Apache-2.0" {
+		t.Fatalf("expected metadata and known license merged, got: %+v", bar)
+	}
+	if len(bar.UsageEvidence) != 3 || bar.UsageEvidence[0] != "a.js:1" || bar.UsageEvidence[1] != "b.js:2" || bar.UsageEvidence[2] != "c.js:3" {
+		t.Fatalf("expected order-preserving deduplicated evidence, got: %+v", bar.UsageEvidence)
+	}
+}

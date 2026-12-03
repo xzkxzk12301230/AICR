@@ -205,6 +205,7 @@ func (h *Handler) registerAuthenticatedRoutes(r *gin.Engine) {
 		// 审计发现
 		authed.GET("/findings", h.ListAllFindings)
 		authed.GET("/findings/stats", h.GetFindingStats) // 仅计数；auditor 可用（全局）
+		authed.GET("/findings/projects-summary", h.GetFindingProjectsSummary)
 		authed.GET("/findings/review-queue", h.GetFindingReviewQueue)
 		authed.PUT("/finding-review-clusters/:cluster_id/status", findingAudit, h.UpdateFindingReviewCluster)
 		authed.GET("/findings/:id", h.GetFindingDetail)
