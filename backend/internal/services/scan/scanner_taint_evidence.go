@@ -10,6 +10,13 @@ import (
 	"github.com/aicr/platform/internal/services/ai"
 )
 
+func init() {
+	inferredSinkCallPattern = regexp.MustCompile(
+		inferredSinkCallPattern.String() +
+			`|(?i)(?:mongo(?:Template|Client|Collection)|\b(?:findOne|findById|findOneAndUpdate|findOneAndDelete|findOneAndRemove|countDocuments|estimatedDocumentCount|updateOne|updateMany|replaceOne|deleteOne|deleteMany|bulkWrite)\s*\(|\.find\s*\(|\.aggregate\s*\(|\.where\s*\(|\.equals\s*\(|\$where|\$regex|multer\s*\(|diskStorage\s*\(|memoryStorage\s*\(|\.single\s*\(|\.array\s*\(|\.fields\s*\(|\bmv\s*\(|createWriteStream\s*\(|writeFile\s*\()`,
+	)
+}
+
 func findingRequiresTaintEvidence(key string) bool {
 	switch key {
 	case "class:sql_injection", "class:xss", "class:ssrf", "class:path_traversal", "class:command_injection", "class:open_redirect",
@@ -32,12 +39,14 @@ func findingRequiresLogicEvidence(key string, finding models.Finding) bool {
 		return false
 	}
 	switch key {
-	case "class:authorization", "class:object_authorization", "class:function_authorization", "class:mass_assignment", "class:race_condition", "class:workflow", "class:single_use", "class:price_tampering", "class:role_escalation":
+	case "class:authorization", "class:object_authorization", "class:function_authorization", "class:mass_assignment",
+		"class:race_condition", "class:workflow", "class:single_use", "class:price_tampering", "class:role_escalation",
+		"class:business_logic", "class:concurrency_sync", "class:interaction_frequency", "class:client_controlled_parameter":
 		return true
 	}
 	text := strings.ToLower(strings.Join([]string{finding.Scanner, finding.Tags, finding.CWE}, " "))
 	return strings.EqualFold(strings.TrimSpace(finding.Scanner), "logic_semantic") ||
-		textContainsAny(text, "business_logic", "logic:", "cwe-841", "cwe-837")
+		textContainsAny(text, "business_logic", "logic:", "cwe-840", "cwe-841", "cwe-837", "cwe-799", "cwe-662", "cwe-472", "cwe-602")
 }
 
 func findingIsDirectSecurityConfigurationWeakness(finding models.Finding) bool {
@@ -63,7 +72,9 @@ func findingHasVerifiedLogicChain(finding models.Finding, key string) bool {
 	switch key {
 	case "class:race_condition":
 		return roles["state_check"] && roles["commit"]
-	case "class:workflow", "class:single_use":
+	case "class:concurrency_sync":
+		return (roles["state_check"] || roles["object"]) && (roles["commit"] || roles["effect"])
+	case "class:workflow", "class:single_use", "class:business_logic", "class:interaction_frequency", "class:client_controlled_parameter":
 		return (roles["object"] || roles["state_check"]) && (roles["effect"] || roles["commit"])
 	default:
 		return roles["object"] && (roles["effect"] || roles["commit"])
@@ -135,6 +146,12 @@ func findingTaintEvidenceStateFor(finding models.Finding, key string) findingTai
 		for _, identifier := range taintIdentifiers(name) {
 			tainted[identifier] = true
 		}
+		if single := singleCharSourceIdentifier(name); single != "" {
+			tainted[single] = true
+		}
+		for _, lhs := range assignedIdentifiers(evidence) {
+			tainted[strings.ToLower(lhs)] = true
+		}
 		// Keep expression sources (for example request.getParameter) so a
 		// direct source call inside the sink is also recognized.
 		normalized := strings.ToLower(normalizeSourceText(name))
@@ -163,7 +180,7 @@ func findingTaintEvidenceStateFor(finding models.Finding, key string) findingTai
 		if !evidenceUsesTaint(evidence, tainted) {
 			continue
 		}
-		if assigned := assignedIdentifier(evidence); assigned != "" {
+		for _, assigned := range assignedIdentifiers(evidence) {
 			tainted[strings.ToLower(assigned)] = true
 		}
 		for _, parameter := range inferredParameterNames(evidence) {
@@ -182,11 +199,16 @@ func findingTaintEvidenceStateFor(finding models.Finding, key string) findingTai
 		}
 		evidence := strings.TrimSpace(node.Evidence)
 		code := firstNonEmpty(node.FunctionCode, finding.FunctionCode, finding.CodeSnippet)
-		if evidence == "" || code == "" || !flowEvidenceMatchesSource(evidence, code) || !taintSinkEvidenceMatches(key, evidence, firstNonEmpty(node.FilePath, finding.FilePath)) {
+		if evidence == "" || code == "" || !flowEvidenceMatchesSource(evidence, code) {
+			continue
+		}
+		sinkWindow := expandedSinkCallEvidence(code, node)
+		filePath := firstNonEmpty(node.FilePath, finding.FilePath)
+		if !taintSinkEvidenceMatches(key, evidence, filePath) && !taintSinkEvidenceMatches(key, sinkWindow, filePath) {
 			continue
 		}
 		state.HasSink = true
-		if evidenceUsesTaint(evidence, tainted) {
+		if evidenceUsesTaint(evidence, tainted) || (sinkWindow != "" && evidenceUsesTaint(sinkWindow, tainted)) {
 			state.Connected = true
 			connectedSinks = append(connectedSinks, node)
 		}
@@ -199,6 +221,9 @@ func findingTaintEvidenceStateFor(finding models.Finding, key string) findingTai
 			// Source-owned exact proofs do not depend on whether the LLM
 			// remembered to label the actual binding/encoder as a defense node.
 			reason, defended := exactSourceSinkDefense(key, sink, finding, tainted)
+			if !defended && key == "class:nosql_injection" {
+				reason, defended = findingDefenseAppliesToSink(key, sink, sink, finding, tainted)
+			}
 			if defended {
 				state.DefenseReason = reason
 				continue
@@ -353,6 +378,11 @@ func splitTopLevelArguments(value string) []string {
 }
 
 func findingDefenseAppliesToSink(key string, defense, sink ai.FindingChainNode, finding models.Finding, tainted map[string]bool) (string, bool) {
+	if key == "class:nosql_injection" {
+		if reason, ok := expressReqParamsScalarNoSQLDefense(defense, sink, finding); ok {
+			return reason, true
+		}
+	}
 	evidence := strings.TrimSpace(defense.Evidence)
 	code := firstNonEmpty(defense.FunctionCode, finding.FunctionCode, finding.CodeSnippet)
 	if evidence == "" || code == "" || nonExecutableEvidenceLine(evidence) || !flowEvidenceMatchesSource(evidence, code) {
@@ -427,29 +457,195 @@ func taintIdentifiers(value string) []string {
 
 func evidenceUsesTaint(evidence string, tainted map[string]bool) bool {
 	normalized := strings.ToLower(normalizeSourceText(evidence))
+	compact := canonicalizeJSComputedAndChainedExpr(normalized)
 	for name := range tainted {
 		if name == "" {
 			continue
 		}
-		if strings.Contains(name, ".") || strings.Contains(name, "(") {
-			if strings.Contains(normalized, name) {
+		target := canonicalizeJSComputedAndChainedExpr(strings.ToLower(name))
+		if strings.Contains(name, ".") || strings.Contains(name, "(") || strings.Contains(name, "[") {
+			if strings.Contains(normalized, name) || (target != "" && strings.Contains(compact, target)) {
 				return true
 			}
 			continue
 		}
-		if regexp.MustCompile(`\b` + regexp.QuoteMeta(name) + `\b`).MatchString(normalized) {
+		re := regexp.MustCompile(`(?:\b|\[\s*)` + regexp.QuoteMeta(name) + `(?:\b|\s*\])`)
+		if re.MatchString(normalized) || re.MatchString(compact) {
 			return true
 		}
 	}
 	return false
 }
 
-func assignedIdentifier(evidence string) string {
-	match := regexp.MustCompile(`(?:^|\s)([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::=|=)`).FindStringSubmatch(evidence)
-	if len(match) > 1 {
-		return match[1]
+func canonicalizeJSComputedAndChainedExpr(value string) string {
+	value = regexp.MustCompile(`\[\s+`).ReplaceAllString(value, "[")
+	value = regexp.MustCompile(`\s+\]`).ReplaceAllString(value, "]")
+	value = regexp.MustCompile(`\(\s+`).ReplaceAllString(value, "(")
+	value = regexp.MustCompile(`\s+\)`).ReplaceAllString(value, ")")
+	value = regexp.MustCompile(`\s*\.\s*`).ReplaceAllString(value, ".")
+	return value
+}
+
+func singleCharSourceIdentifier(name string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(name))
+	if len(trimmed) == 1 && trimmed[0] >= 'a' && trimmed[0] <= 'z' {
+		return trimmed
+	}
+	if dot := strings.LastIndex(trimmed, "."); dot >= 0 && len(trimmed[dot+1:]) == 1 {
+		last := trimmed[dot+1:]
+		if last[0] >= 'a' && last[0] <= 'z' {
+			return last
+		}
 	}
 	return ""
+}
+
+func assignedIdentifier(evidence string) string {
+	ids := assignedIdentifiers(evidence)
+	if len(ids) > 0 {
+		return ids[0]
+	}
+	return ""
+}
+
+var (
+	jsDestructureAssignPattern = regexp.MustCompile(`(?:^|\b(?:const|let|var)\s+)([\{\[][^\}\]=]+[\}\]])\s*=`)
+	jsComputedAssignPattern    = regexp.MustCompile(`(?:^|[\s;({])([A-Za-z_$][A-Za-z0-9_$]*)\s*\[[^\]]+\]\s*=`)
+	jsReceiverMutationPattern  = regexp.MustCompile(`(?:^|[\s;({])([A-Za-z_$][A-Za-z0-9_$]*)(?:\.[A-Za-z_$][A-Za-z0-9_$]*)*\.(?:push|append|set|where|equals)\s*\(`)
+	jsForOfLoopPattern         = regexp.MustCompile(`\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s+of\b`)
+	expressReqParamsOnlySource = regexp.MustCompile(`(?i)\breq\.params(?:\.[A-Za-z_$][A-Za-z0-9_$]*|\[\s*['"][^'"]+['"]\s*\]|\b)`)
+	nonScalarRequestSource     = regexp.MustCompile(`(?i)\b(?:req\.(?:body|query|headers|cookies|files)|request\.(?:getParameter|getHeader|getCookies|getInputStream|getReader))\b`)
+	nosqlEvalOrRegexOperator   = regexp.MustCompile(`(?i)(\$where|\$regex|\bnew\s+RegExp\s*\(|\bRegExp\s*\(|\beval\s*\(|\bFunction\s*\()`)
+)
+
+func assignedIdentifiers(evidence string) []string {
+	var result []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return
+		}
+		switch strings.ToLower(id) {
+		case "const", "let", "var", "return", "await", "async", "new", "true", "false", "null", "undefined", "function":
+			return
+		}
+		if !containsString(result, id) {
+			result = append(result, id)
+		}
+	}
+	if match := regexp.MustCompile(`(?:^|\s)([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::=|=[^=])`).FindStringSubmatch(evidence); len(match) > 1 {
+		add(match[1])
+	}
+	if match := jsDestructureAssignPattern.FindStringSubmatch(evidence); len(match) > 1 {
+		lhs := strings.Trim(match[1], "{}[]")
+		for _, part := range strings.Split(lhs, ",") {
+			part = strings.TrimSpace(part)
+			if idx := strings.Index(part, "="); idx >= 0 {
+				part = strings.TrimSpace(part[:idx])
+			}
+			if idx := strings.Index(part, ":"); idx >= 0 {
+				part = strings.TrimSpace(part[idx+1:])
+			}
+			part = strings.TrimPrefix(part, "...")
+			if regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`).MatchString(part) {
+				add(part)
+			}
+		}
+	}
+	if match := jsComputedAssignPattern.FindStringSubmatch(evidence); len(match) > 1 {
+		add(match[1])
+	}
+	if match := jsReceiverMutationPattern.FindStringSubmatch(evidence); len(match) > 1 {
+		add(match[1])
+	}
+	if match := jsForOfLoopPattern.FindStringSubmatch(evidence); len(match) > 1 {
+		add(match[1])
+	}
+	return result
+}
+
+func expandedSinkCallEvidence(code string, sink ai.FindingChainNode) string {
+	evidence := strings.TrimSpace(sink.Evidence)
+	if evidence == "" || strings.TrimSpace(code) == "" {
+		return evidence
+	}
+	lines := strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
+	normTarget := normalizeSourceText(evidence)
+	startIdx := -1
+	for idx, line := range lines {
+		if srcLine := normalizeSourceText(line); srcLine != "" && strings.Contains(srcLine, normTarget) {
+			startIdx = idx
+			break
+		}
+	}
+	if startIdx < 0 {
+		return evidence
+	}
+	parenDepth := strings.Count(lines[startIdx], "(") - strings.Count(lines[startIdx], ")")
+	collected := []string{strings.TrimSpace(lines[startIdx])}
+	for idx := startIdx + 1; idx < len(lines) && idx <= startIdx+12; idx++ {
+		trimmed := strings.TrimSpace(lines[idx])
+		if parenDepth > 0 {
+			collected = append(collected, trimmed)
+			parenDepth += strings.Count(lines[idx], "(") - strings.Count(lines[idx], ")")
+			continue
+		}
+		if strings.HasPrefix(trimmed, ".") {
+			collected = append(collected, trimmed)
+			parenDepth += strings.Count(lines[idx], "(") - strings.Count(lines[idx], ")")
+			continue
+		}
+		break
+	}
+	return strings.Join(collected, " ")
+}
+
+func expressReqParamsScalarNoSQLDefense(defense, sink ai.FindingChainNode, finding models.Finding) (string, bool) {
+	sinkEvidence := strings.TrimSpace(sink.Evidence)
+	sinkCode := firstNonEmpty(sink.FunctionCode, finding.FunctionCode, finding.CodeSnippet)
+	if sinkEvidence == "" || sinkCode == "" || nonExecutableEvidenceLine(sinkEvidence) || !flowEvidenceMatchesSource(sinkEvidence, sinkCode) {
+		return "", false
+	}
+	sinkWindow := expandedSinkCallEvidence(sinkCode, sink)
+	if nosqlEvalOrRegexOperator.MatchString(sinkEvidence) || nosqlEvalOrRegexOperator.MatchString(sinkWindow) {
+		return "", false
+	}
+	if nonScalarRequestSource.MatchString(sinkEvidence) || nonScalarRequestSource.MatchString(sinkWindow) {
+		return "", false
+	}
+
+	nodes := modelChainNodesToAgent(finding.ChainNodes)
+	sawReqParamsSource := false
+	for _, node := range nodes {
+		role := strings.ToLower(strings.TrimSpace(node.Role))
+		nodeText := strings.Join([]string{node.Name, node.Evidence}, " ")
+		if nonScalarRequestSource.MatchString(nodeText) {
+			return "", false
+		}
+		if role == "propagation" && nosqlEvalOrRegexOperator.MatchString(node.Evidence) {
+			return "", false
+		}
+		if role != "source" {
+			continue
+		}
+		if !expressReqParamsOnlySource.MatchString(nodeText) {
+			return "", false
+		}
+		sawReqParamsSource = true
+	}
+	if !sawReqParamsSource {
+		defText := strings.Join([]string{defense.Name, defense.Evidence}, " ")
+		if nonScalarRequestSource.MatchString(defText) || nosqlEvalOrRegexOperator.MatchString(defense.Evidence) {
+			return "", false
+		}
+		if expressReqParamsOnlySource.MatchString(defText) || expressReqParamsOnlySource.MatchString(sinkEvidence) || expressReqParamsOnlySource.MatchString(sinkWindow) {
+			sawReqParamsSource = true
+		}
+	}
+	if !sawReqParamsSource {
+		return "", false
+	}
+	return "Express req.params 路由路径参数恒为标量字符串，无法注入 Mongo 查询操作符对象", true
 }
 
 func findingHasCategorySinkEvidence(finding models.Finding, key string) bool {
@@ -485,13 +681,13 @@ func taintSinkEvidenceMatches(key, evidence string, filePaths ...string) bool {
 		"class:command_injection":  regexp.MustCompile(`(?i)(Runtime\.getRuntime|exec\.Command|ProcessBuilder|system\s*\(|popen\s*\()`),
 		"class:open_redirect":      regexp.MustCompile(`(?i)(sendRedirect|redirect\s*\()`),
 		"class:template_injection": regexp.MustCompile(`(?i)(render_template_string|Template\s*\(|FreeMarker|Velocity|Thymeleaf|SpEL|OGNL|eval\s*\(|Function\s*\()`),
-		"class:nosql_injection":    regexp.MustCompile(`(?i)(mongo(?:Template|Client|Collection)|\.find\s*\(|\.aggregate\s*\(|\$where|\$regex)`),
+		"class:nosql_injection":    regexp.MustCompile(`(?i)(mongo(?:Template|Client|Collection)|\b(?:findOne|findById|findOneAndUpdate|findOneAndDelete|findOneAndRemove|countDocuments|estimatedDocumentCount|updateOne|updateMany|replaceOne|deleteOne|deleteMany|bulkWrite)\s*\(|\.find\s*\(|\.aggregate\s*\(|\.where\s*\(|\.equals\s*\(|\$where|\$regex)`),
 		"class:ldap_injection":     regexp.MustCompile(`(?i)(DirContext\.search|LdapTemplate\.search|ldap_search|\.search\s*\()`),
 		"class:xpath_injection":    regexp.MustCompile(`(?i)(XPathExpression|XPathFactory|xpath\.evaluate|selectNodes?\s*\()`),
 		"class:code_injection":     regexp.MustCompile(`(?i)(eval\s*\(|exec\s*\(|Function\s*\(|ScriptEngine|GroovyShell|compile\s*\()`),
 		"class:response_splitting": regexp.MustCompile(`(?i)(setHeader\s*\(|addHeader\s*\(|Header\s*\(|writeHead\s*\()`),
 		"class:log_injection":      regexp.MustCompile(`(?i)((?:logger|log)\.(?:trace|debug|info|warn|warning|error|fatal|print|printf|println|log)\s*\()`),
-		"class:file_upload":        regexp.MustCompile(`(?i)(MultipartFile|transferTo\s*\(|Files\.(?:write|copy)|FileOutputStream|writeFile\s*\(|move\s*\()`),
+		"class:file_upload":        regexp.MustCompile(`(?i)(MultipartFile|transferTo\s*\(|Files\.(?:write|copy)|FileOutputStream|writeFile\s*\(|move\s*\(|multer\s*\(|diskStorage\s*\(|memoryStorage\s*\(|\.single\s*\(|\.array\s*\(|\.fields\s*\(|\bmv\s*\(|createWriteStream\s*\()`),
 		"class:deserialization":    regexp.MustCompile(`(?i)(ObjectInputStream|\.readObject\s*\(|pickle\.loads?\s*\(|yaml\.load\s*\(|BinaryFormatter|DeserializeObject\s*\(|JSON\.parseObject\s*\()`),
 	}
 	pattern := patterns[key]

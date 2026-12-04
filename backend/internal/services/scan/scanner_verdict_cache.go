@@ -63,11 +63,11 @@ func automatedVerdictRuleVersion(finding models.Finding, task *models.ScanTask) 
 		strings.ToLower(strings.TrimSpace(finding.Scanner)),
 		strings.ToLower(strings.TrimSpace(ruleID)),
 	}
-	if task != nil && task.Config != "" {
-		if rules := parseScanSelection(task.Config).BusinessInvariants; len(rules) > 0 {
-			encoded, _ := json.Marshal(rules)
-			components = append(components, string(encoded))
-		}
+	if invDigest := normalizedBusinessInvariantsDigest(task); invDigest != "" {
+		components = append(components, "invariants:"+invDigest)
+	}
+	if defDigest := taskDefenseAndSecurityModelDigest(task, finding); defDigest != "" {
+		components = append(components, "defense:"+defDigest)
 	}
 	digest := sha256.Sum256([]byte(strings.Join(components, "|")))
 	return fmt.Sprintf("%s:%x", automatedVerdictContractVersion, digest[:12])
@@ -75,26 +75,36 @@ func automatedVerdictRuleVersion(finding models.Finding, task *models.ScanTask) 
 
 // VerdictCacheScopeEnv selects how far automated verdicts are reused:
 //
-//	source   (default) the same source fingerprint (commit) only;
-//	function the same candidate and byte-identical source of its function and
-//	         of every chain-node function, across commits.
-//
-// The function scope is opt-in: code outside those functions (a global filter,
-// framework configuration) is not part of the key, so an incremental scan can
-// reuse a verdict whose surrounding defenses changed.
+//	function (default when unset) the 4-tuple of enclosing function source,
+//	         chain-node function sources, project defense/security-model
+//	         digest, and business invariants, across commits;
+//	source   the exact repository commit/tree source fingerprint only.
 const VerdictCacheScopeEnv = "AICR_VERDICT_CACHE_SCOPE"
 
 func verdictCacheFunctionScope() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv(VerdictCacheScopeEnv)), "function")
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(VerdictCacheScopeEnv))) {
+	case "source", "commit", "false", "0", "off":
+		return false
+	default:
+		return true
+	}
 }
 
 // functionScopedSourceFingerprint hashes the complete source of the finding's
 // function and of every chain-node function that carries its source.
 func functionScopedSourceFingerprint(finding models.Finding) (string, bool) {
+	return functionScopedSourceFingerprintForTask(nil, finding)
+}
+
+func functionScopedSourceFingerprintForTask(task *models.ScanTask, finding models.Finding) (string, bool) {
 	if strings.TrimSpace(finding.FunctionSourceStatus) != "complete" || strings.TrimSpace(finding.FunctionCode) == "" {
 		return "", false
 	}
-	parts := []string{"function-scope-v1", normalizeRelativePath(finding.FilePath), strings.TrimSpace(finding.FunctionCode)}
+	parts := []string{
+		"function-scope-v2-4tuple",
+		normalizeRelativePath(finding.FilePath),
+		strings.TrimSpace(finding.FunctionCode),
+	}
 	var nodes []string
 	for _, node := range modelChainNodesToAgent(finding.ChainNodes) {
 		if code := strings.TrimSpace(node.FunctionCode); code != "" {
@@ -102,14 +112,118 @@ func functionScopedSourceFingerprint(finding models.Finding) (string, bool) {
 		}
 	}
 	sort.Strings(nodes)
-	digest := sha256.Sum256([]byte(strings.Join(append(parts, nodes...), "\x00")))
+	parts = append(parts, nodes...)
+	parts = append(parts, "defense_profile:"+taskDefenseAndSecurityModelDigest(task, finding))
+	parts = append(parts, "business_invariants:"+normalizedBusinessInvariantsDigest(task))
+	digest := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
 	return hex.EncodeToString(digest[:]), true
 }
 
+func normalizedBusinessInvariantsDigest(task *models.ScanTask) string {
+	if task == nil {
+		return ""
+	}
+	seen := map[string]bool{}
+	var rules []string
+	addRule := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || seen[trimmed] {
+			return
+		}
+		seen[trimmed] = true
+		rules = append(rules, trimmed)
+	}
+	if strings.TrimSpace(task.Config) != "" {
+		for _, r := range parseScanSelection(task.Config).BusinessInvariants {
+			addRule(r)
+		}
+	}
+	if strings.TrimSpace(task.SnapshotJSON) != "" {
+		var snap map[string]interface{}
+		if json.Unmarshal([]byte(task.SnapshotJSON), &snap) == nil {
+			if rawList, ok := snap["business_invariants"].([]interface{}); ok {
+				for _, item := range rawList {
+					addRule(fmt.Sprint(item))
+				}
+			}
+		}
+	}
+	if len(rules) == 0 {
+		return ""
+	}
+	sort.Strings(rules)
+	encoded, _ := json.Marshal(rules)
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:16])
+}
+
+func taskDefenseAndSecurityModelDigest(task *models.ScanTask, finding models.Finding) string {
+	var tokens []string
+	appendCanonicalJSON := func(prefix string, value interface{}) {
+		if value == nil {
+			return
+		}
+		switch typed := value.(type) {
+		case string:
+			if strings.TrimSpace(typed) == "" {
+				return
+			}
+			tokens = append(tokens, prefix+"="+strings.TrimSpace(typed))
+		default:
+			if raw, err := json.Marshal(value); err == nil && len(raw) > 0 && string(raw) != "null" && string(raw) != "{}" && string(raw) != "[]" {
+				tokens = append(tokens, prefix+"="+string(raw))
+			}
+		}
+	}
+	if task != nil {
+		if strings.TrimSpace(task.SnapshotJSON) != "" {
+			var snap map[string]interface{}
+			if json.Unmarshal([]byte(task.SnapshotJSON), &snap) == nil {
+				for _, k := range []string{"defense_profile_digest", "defense_profile", "project_defense_profile", "security_model_digest", "security_models"} {
+					appendCanonicalJSON("snap."+k, snap[k])
+				}
+				if policies, ok := snap["policies"].(map[string]interface{}); ok {
+					appendCanonicalJSON("snap.policies.framework_defense_policy", policies["framework_defense_policy"])
+				}
+			}
+		}
+		if strings.TrimSpace(task.Config) != "" {
+			var cfg map[string]interface{}
+			if json.Unmarshal([]byte(task.Config), &cfg) == nil {
+				for _, k := range []string{"defense_profile_digest", "defense_profile", "project_defense_profile", "security_model_digest", "security_models"} {
+					appendCanonicalJSON("cfg."+k, cfg[k])
+				}
+			}
+		}
+		for _, cp := range task.AgentCheckpoints {
+			if strings.EqualFold(strings.TrimSpace(cp.AgentID), "defense_profile") && strings.TrimSpace(cp.StateJSON) != "" {
+				appendCanonicalJSON("cp.defense_profile", cp.StateJSON)
+			}
+		}
+	}
+	if strings.TrimSpace(finding.FindingMetadata) != "" {
+		meta := parseFindingObject(finding.FindingMetadata)
+		for _, k := range []string{"defense_profile_digest", "defense_profile_assessment"} {
+			appendCanonicalJSON("finding."+k, meta[k])
+		}
+	}
+	if len(tokens) == 0 {
+		return ""
+	}
+	sort.Strings(tokens)
+	sum := sha256.Sum256([]byte(strings.Join(tokens, "|")))
+	return hex.EncodeToString(sum[:16])
+}
+
 func exactAutomatedVerdictIdentity(task *models.ScanTask, finding models.Finding) (string, string, string, bool) {
-	sourceFingerprint := scanTaskSourceFingerprint(task)
+	if task == nil {
+		return "", "", "", false
+	}
+	commitFingerprint := scanTaskSourceFingerprint(task)
+	sourceFingerprint := commitFingerprint
 	if verdictCacheFunctionScope() {
-		if scoped, ok := functionScopedSourceFingerprint(finding); ok {
+		if scoped, ok := functionScopedSourceFingerprintForTask(task, finding); ok &&
+			(commitFingerprint != "" || strings.TrimSpace(task.ProjectID) != "" || strings.TrimSpace(task.Config) != "") {
 			sourceFingerprint = scoped
 		}
 	}
@@ -171,13 +285,21 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 	// The task-start snapshot cutoff above prevents concurrently launched paired
 	// scans from learning from one another while they are still running.
 	index := make(map[string]models.FindingReviewKnowledge, len(knowledge))
+	clusterIndex := make(map[string]models.FindingReviewKnowledge, len(knowledge))
 	for _, item := range knowledge {
 		if item.CandidateFingerprint == "" || item.RuleVersion == "" {
 			continue
 		}
-		key := strings.ToLower(strings.TrimSpace(item.SourceFingerprint)) + "|" + exactVerdictCacheKey(item.CandidateFingerprint, item.RuleVersion)
+		srcKey := strings.ToLower(strings.TrimSpace(item.SourceFingerprint))
+		key := srcKey + "|" + exactVerdictCacheKey(item.CandidateFingerprint, item.RuleVersion)
 		if _, exists := index[key]; !exists {
 			index[key] = item
+		}
+		if clusterKey := knowledgeItemClusterKey(item); clusterKey != "" {
+			cKey := srcKey + "|cluster:" + clusterKey + "|" + strings.ToLower(strings.TrimSpace(item.RuleVersion))
+			if _, exists := clusterIndex[cKey]; !exists {
+				clusterIndex[cKey] = item
+			}
 		}
 	}
 
@@ -187,7 +309,13 @@ func applyExactAutomatedVerdictKnowledge(db *gorm.DB, task *models.ScanTask, fin
 		if !ok {
 			continue
 		}
-		item, exists := index[strings.ToLower(findingSource)+"|"+exactVerdictCacheKey(candidateFingerprint, ruleVersion)]
+		srcKey := strings.ToLower(findingSource)
+		item, exists := index[srcKey+"|"+exactVerdictCacheKey(candidateFingerprint, ruleVersion)]
+		if !exists && verdictCacheFunctionScope() && strings.TrimSpace(result[i].FunctionSourceStatus) == "complete" {
+			if clusterKey := findingClusterInheritanceKey(result[i]); clusterKey != "" {
+				item, exists = clusterIndex[srcKey+"|cluster:"+clusterKey+"|"+strings.ToLower(strings.TrimSpace(ruleVersion))]
+			}
+		}
 		if !exists {
 			continue
 		}
@@ -259,4 +387,30 @@ func restoreExactVerdictEvidence(finding models.Finding, item models.FindingRevi
 		finding.VerificationReason = strings.TrimSpace(evidence.VerificationReason)
 	}
 	return finding
+}
+
+func findingClusterInheritanceKey(finding models.Finding) string {
+	file := normalizeRelativePath(finding.FilePath)
+	if file == "" {
+		return ""
+	}
+	if sub := inferFindingClusterSubFamily(finding); sub != "" {
+		return file + "|" + sub
+	}
+	key, _ := findingTaxonomy(finding)
+	if key == "" {
+		return ""
+	}
+	return file + "|" + strings.ToLower(strings.TrimSpace(key))
+}
+
+func knowledgeItemClusterKey(item models.FindingReviewKnowledge) string {
+	probe := models.Finding{
+		FilePath: item.FilePath,
+		CWE:      item.CWE,
+		Category: item.Category,
+		Title:    item.Title,
+		Scanner:  item.Scanner,
+	}
+	return findingClusterInheritanceKey(probe)
 }

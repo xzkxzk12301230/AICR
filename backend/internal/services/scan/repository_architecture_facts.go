@@ -61,6 +61,11 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 		phpGateDefs                []string
 		jsMiddlewareEntries        []string
 		hasJSTxOrIdemMiddleware    bool
+		allSelectedRead            = len(paths) > 0
+		hasAnyTenantIsolationField bool
+		foundUserRoleSchemaEnum    bool
+		hasDynamicUserRoleEnum     bool
+		userRoleEnumValues         = map[string]bool{}
 	)
 
 	for _, p := range paths {
@@ -78,16 +83,25 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			phpSelected++
 		case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
 			jsSelected++
-		default:
-			if !isBuildManifest {
-				continue
-			}
 		}
 		src := r.source(p)
 		if src.reason != "" {
+			allSelectedRead = false
 			continue
 		}
 		code := src.code
+		if !hasAnyTenantIsolationField && tenantScopeIdentifier.MatchString(code) {
+			hasAnyTenantIsolationField = true
+		}
+		if found, dynamic, roles := extractUserModelRoleEnumValues(p, code); found {
+			foundUserRoleSchemaEnum = true
+			if dynamic {
+				hasDynamicUserRoleEnum = true
+			}
+			for _, roleVal := range roles {
+				userRoleEnumValues[roleVal] = true
+			}
+		}
 		if isBuildManifest {
 			if javaSpringBootTxStarter.MatchString(code) {
 				hasJavaSpringBootTxStarter = true
@@ -245,7 +259,127 @@ func (r *repositoryEvidenceResolver) repositoryArchitectureFacts(ctx context.Con
 			facts = append(facts, fmt.Sprintf("主机检索：本次已读取 %d/%d 个选定 JS/TS 源码文件（存在未读文件），已读部分未匹配到预设事务或幂等中间件名称。匹配 app.use/router.use 的文件包括 %s。", jsRead, jsSelected, strings.Join(jsMiddlewareEntries, "、")))
 		}
 	}
+	if allSelectedRead && !hasAnyTenantIsolationField && foundUserRoleSchemaEnum && !hasDynamicUserRoleEnum && len(userRoleEnumValues) == 1 {
+		var singleRole string
+		for roleVal := range userRoleEnumValues {
+			singleRole = roleVal
+		}
+		if singleRole != "" {
+			facts = append(facts, fmt.Sprintf("single_role_shared_ledger: repository user model defines a single privileged role (%s) with no tenant/organization isolation fields; same-role record sharing across authenticated controllers is the intended model unless an explicit per-user route/controller exists.", singleRole))
+		}
+	}
 
 	r.cache.Store("@repository_architecture_facts", facts)
 	return facts
+}
+
+var (
+	ormSchemaMarkerPattern   = regexp.MustCompile(`(?i)\b(?:new\s+(?:mongoose\.)?Schema|mongoose\.model|sequelize\.define|Model\.init|DataTypes\.ENUM|@Entity|createTable)\b`)
+	userModelIdentityPattern = regexp.MustCompile(`(?i)\b(?:admin|user|account|operator|member|staff)(?:s|Schema|Model|Entity)?\b`)
+	roleFieldOpenPattern     = regexp.MustCompile(`(?i)(?:^|[,{\s])["']?roles?["']?\s*:\s*\{`)
+	roleEnumBracketPattern   = regexp.MustCompile(`(?is)\benum\s*:\s*(?:\[([^\]]*)\]|\{[^{}]*?\bvalues\s*:\s*\[([^\]]*)\])`)
+	roleSequelizeEnumPattern = regexp.MustCompile(`(?is)\b(?:DataTypes|Sequelize)\.ENUM\s*\(([^)]*)\)`)
+	quotedRoleLiteralPattern = regexp.MustCompile(`["']([^"'\\\r\n]+)["']`)
+)
+
+func extractUserModelRoleEnumValues(filePath, code string) (found bool, dynamic bool, roles []string) {
+	lowerPath := "/" + strings.ToLower(normalizeRelativePath(filePath))
+	base := strings.ToLower(path.Base(lowerPath))
+	if strings.Contains(lowerPath, "/test") || strings.Contains(lowerPath, "__tests__") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+		return false, false, nil
+	}
+	if !ormSchemaMarkerPattern.MatchString(code) {
+		return false, false, nil
+	}
+	pathLooksLikeModel := strings.Contains(lowerPath, "/model") || strings.Contains(lowerPath, "/schema") || strings.Contains(lowerPath, "/entit")
+	if !pathLooksLikeModel && !strings.Contains(code, "mongoose.model") && !strings.Contains(code, "sequelize.define") {
+		return false, false, nil
+	}
+	if !userModelIdentityPattern.MatchString(base) && !userModelIdentityPattern.MatchString(code) {
+		return false, false, nil
+	}
+
+	locs := roleFieldOpenPattern.FindAllStringIndex(code, -1)
+	if len(locs) == 0 {
+		return false, false, nil
+	}
+	seen := map[string]bool{}
+	for _, loc := range locs {
+		openBrace := strings.IndexByte(code[loc[0]:loc[1]], '{')
+		if openBrace < 0 {
+			continue
+		}
+		start := loc[0] + openBrace
+		block, ok := boundedBalancedBraceBlock(code, start, 800)
+		if !ok {
+			continue
+		}
+		var rawList string
+		if m := roleEnumBracketPattern.FindStringSubmatch(block); len(m) == 3 {
+			rawList = firstNonEmpty(m[1], m[2])
+			found = true
+		} else if m := roleSequelizeEnumPattern.FindStringSubmatch(block); len(m) == 2 {
+			rawList = m[1]
+			found = true
+		} else {
+			continue
+		}
+		matches := quotedRoleLiteralPattern.FindAllStringSubmatch(rawList, -1)
+		stripped := quotedRoleLiteralPattern.ReplaceAllString(rawList, "")
+		stripped = strings.TrimSpace(strings.ReplaceAll(stripped, ",", ""))
+		if stripped != "" || len(matches) == 0 {
+			dynamic = true
+			continue
+		}
+		for _, match := range matches {
+			val := strings.TrimSpace(match[1])
+			if val != "" && !seen[val] {
+				seen[val] = true
+				roles = append(roles, val)
+			}
+		}
+	}
+	sort.Strings(roles)
+	return found, dynamic, roles
+}
+
+func boundedBalancedBraceBlock(code string, openIndex, maxBytes int) (string, bool) {
+	if openIndex < 0 || openIndex >= len(code) || code[openIndex] != '{' {
+		return "", false
+	}
+	limit := min(len(code), openIndex+maxBytes)
+	depth := 0
+	var quote byte
+	escaped := false
+	for i := openIndex; i < limit; i++ {
+		ch := code[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if ch == '\'' || ch == '"' || ch == '`' {
+			quote = ch
+			continue
+		}
+		switch ch {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return code[openIndex : i+1], true
+			}
+		}
+	}
+	return "", false
 }

@@ -477,7 +477,7 @@ func tightenVerificationDecisionForCoverage(base FindingInput, decision findingV
 	if isDeterministicDependencyFinding(base) || isDeterministicTrivyConfigurationFinding(base) || isDeterministicTrivyLicenseFinding(base) || isDeterministicSecretFinding(base) {
 		return decision, "not_applicable"
 	}
-	if findingUsesIntrinsicEvidence(base) {
+	if findingUsesIntrinsicEvidence(base) || isDependencyWeaknessFinding(base) {
 		return tightenIntrinsicVerificationDecisionForCoverage(base, decision, input)
 	}
 	allPositive := decision.ExternalControllability == "proven" &&
@@ -531,6 +531,49 @@ func tightenVerificationDecisionForCoverage(base FindingInput, decision findingV
 	decision.VerificationReason = "完整本地源码范围内仍未建立外部输入到危险调用的连续变量传播，且未指出跨仓库、外部服务、反射目标或运行时配置缺口，按未证明候选驳回。"
 	decision.MissingEvidence = nil
 	return decision, "local_unproven_rejected"
+}
+
+func isAgentDependencyLockfilePath(filePath string) bool {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(filePath, "\\", "/"))
+	if trimmed == "" {
+		return false
+	}
+	switch strings.ToLower(path.Base(trimmed)) {
+	case "package-lock.json",
+		"npm-shrinkwrap.json",
+		"yarn.lock",
+		"pnpm-lock.yaml",
+		"composer.lock",
+		"cargo.lock",
+		"poetry.lock",
+		"pipfile.lock",
+		"go.sum",
+		"gemfile.lock",
+		"gradle.lockfile",
+		"packages.lock.json",
+		"bun.lockb",
+		"bun.lock":
+		return true
+	default:
+		return false
+	}
+}
+
+func isDependencyWeaknessFinding(f FindingInput) bool {
+	cweLower := strings.ToLower(strings.TrimSpace(f.CWE))
+	if containsCWEToken(cweLower, "cwe-1104") || containsCWEToken(cweLower, "cwe-1395") {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(f.ToolFindingType), "dependency") {
+		return true
+	}
+	if isAgentDependencyLockfilePath(f.FilePath) {
+		toolType := strings.ToLower(strings.TrimSpace(f.ToolFindingType))
+		if toolType == "" || toolType == "dependency" {
+			return true
+		}
+	}
+	return false
 }
 
 // Intrinsic weaknesses are proven by the local primitive or configuration

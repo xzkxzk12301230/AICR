@@ -138,6 +138,9 @@ type FindingInput struct {
 	EvidenceScanners        []string               `json:"evidence_scanners,omitempty"`
 	ToolRuleID              string                 `json:"tool_rule_id,omitempty"`
 	ToolFindingType         string                 `json:"tool_finding_type,omitempty"`
+	ToolPackageName         string                 `json:"tool_package_name,omitempty"`
+	ToolInstalledVersion    string                 `json:"tool_installed_version,omitempty"`
+	ToolFixedVersion        string                 `json:"tool_fixed_version,omitempty"`
 	Confidence              float64                `json:"confidence,omitempty"`
 	Status                  string                 `json:"status,omitempty"`
 	VerificationStatus      string                 `json:"verification_status,omitempty"`

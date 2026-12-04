@@ -964,7 +964,17 @@ func restoreAgentCheckpoint(db *gorm.DB, taskID string, sourceScopes ...string) 
 	}
 	result := make([]models.Finding, 0, len(state.Snapshot))
 	for _, item := range state.Snapshot {
-		evidenceJSON := restoredToolEvidenceJSONWithType(item.Scanner, item.ToolFindingType, item.ToolRuleID, item.Title, item.Description, item.Suggestion)
+		evidenceJSON := restoredToolEvidenceJSONWithPackage(
+			item.Scanner,
+			item.ToolFindingType,
+			item.ToolRuleID,
+			item.ToolPackageName,
+			item.ToolInstalledVersion,
+			item.ToolFixedVersion,
+			item.Title,
+			item.Description,
+			item.Suggestion,
+		)
 		evidenceJSON = withEvidenceScanners(evidenceJSON, item.EvidenceScanners)
 		result = append(result, models.Finding{
 			ScanTaskID: task.ID, ProjectID: task.ProjectID,
@@ -1063,7 +1073,17 @@ func compactAgentCheckpointSnapshot(snapshot []ai.FindingInput) []ai.FindingInpu
 	}
 	result := make([]ai.FindingInput, len(snapshot))
 	for i := range snapshot {
-		result[i] = ai.CompactFindingForBudget(snapshot[i], perFinding)
+		compacted := ai.CompactFindingForBudget(snapshot[i], perFinding)
+		if compacted.ToolPackageName == "" {
+			compacted.ToolPackageName = snapshot[i].ToolPackageName
+		}
+		if compacted.ToolInstalledVersion == "" {
+			compacted.ToolInstalledVersion = snapshot[i].ToolInstalledVersion
+		}
+		if compacted.ToolFixedVersion == "" {
+			compacted.ToolFixedVersion = snapshot[i].ToolFixedVersion
+		}
+		result[i] = compacted
 	}
 	return result
 }

@@ -7,9 +7,12 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/aicr/platform/internal/models"
 	"gorm.io/gorm"
@@ -119,6 +122,7 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 		}
 		finding.ConfidenceTier = computeFindingConfidenceTier(finding)
 		finding = stampFindingPromptVersion(finding, task)
+		finding = compactFindingPersistencePayloads(finding)
 		prepared = append(prepared, finding)
 	}
 	if invalidAICandidates > 0 {
@@ -145,6 +149,7 @@ func saveFinalFindings(db *gorm.DB, task *models.ScanTask, findings []models.Fin
 	if len(prepared) == 0 {
 		return nil, nil
 	}
+	prepared = deduplicatePreparedFindings(prepared)
 	taskID := ""
 	ctx := context.Background()
 	if task != nil {
@@ -502,4 +507,362 @@ func benchmarkCaseLearningExpectation(item models.BenchmarkCase) string {
 	default:
 		return "report"
 	}
+}
+
+const (
+	maxFindingCodeContextBytes     = 16 * 1024
+	maxFindingCodeContextLines     = 120
+	findingCodeContextWindowRadius = 30
+	maxRemediationSourceCodeBytes  = 16 * 1024
+	maxChainNodeFunctionCodeBytes  = 8 * 1024
+)
+
+var numberedCodeContextLinePattern = regexp.MustCompile(`^\s*(?:Line\s+)?(\d+)\s*\|`)
+
+func isPersistenceLockfileOrManifestPath(filePath string) bool {
+	base := strings.ToLower(filepath.Base(strings.TrimSpace(filePath)))
+	switch base {
+	case "package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml",
+		"composer.lock", "cargo.lock", "poetry.lock", "pipfile.lock", "go.sum",
+		"gemfile.lock", "gradle.lockfile", "packages.lock.json", "bun.lock", "bun.lockb",
+		"package.json", "composer.json", "pom.xml":
+		return true
+	}
+	return strings.HasSuffix(base, ".lock")
+}
+
+func truncateUTF8Bytes(value string, maxBytes int) string {
+	if maxBytes <= 0 || len(value) <= maxBytes {
+		return value
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.ValidString(value[:cut]) {
+		cut--
+	}
+	if cut <= 0 {
+		return strings.ToValidUTF8(value[:maxBytes], "")
+	}
+	return value[:cut]
+}
+
+func windowCodeAroundTargetLine(code string, startLine, targetLine, radius, maxBytes int) (windowed string, newStart, newEnd int, truncated bool) {
+	normalized := strings.ReplaceAll(code, "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+	if len(lines) == 0 {
+		return "", startLine, startLine, false
+	}
+	if startLine < 1 {
+		startLine = 1
+	}
+	if targetLine < 1 {
+		targetLine = startLine
+	}
+
+	if m := numberedCodeContextLinePattern.FindStringSubmatch(lines[0]); len(m) == 2 {
+		anchorIdx := -1
+		for idx, line := range lines {
+			if sub := numberedCodeContextLinePattern.FindStringSubmatch(line); len(sub) == 2 {
+				if num, err := strconv.Atoi(sub[1]); err == nil && num == targetLine {
+					anchorIdx = idx
+					break
+				}
+			}
+		}
+		if anchorIdx < 0 {
+			anchorIdx = min(max(0, targetLine-1), len(lines)-1)
+		}
+		lo := max(0, anchorIdx-radius)
+		hi := min(len(lines), anchorIdx+radius+1)
+		windowed = truncateUTF8Bytes(strings.Join(lines[lo:hi], "\n"), maxBytes)
+		return windowed, startLine + lo, startLine + hi - 1, lo > 0 || hi < len(lines) || len(windowed) < len(normalized)
+	}
+
+	effectiveStart := startLine
+	if targetLine < effectiveStart || targetLine > effectiveStart+len(lines)-1 {
+		effectiveStart = 1
+	}
+	anchorIdx := targetLine - effectiveStart
+	if anchorIdx < 0 {
+		anchorIdx = 0
+	} else if anchorIdx >= len(lines) {
+		anchorIdx = len(lines) - 1
+	}
+
+	lo := max(0, anchorIdx-radius)
+	hi := min(len(lines), anchorIdx+radius+1)
+	joined := strings.Join(lines[lo:hi], "\n")
+	for len(joined) > maxBytes && hi-lo > 1 {
+		if anchorIdx-lo >= hi-1-anchorIdx && lo < anchorIdx {
+			lo++
+		} else if hi-1 > anchorIdx {
+			hi--
+		} else {
+			break
+		}
+		joined = strings.Join(lines[lo:hi], "\n")
+	}
+	if len(joined) > maxBytes {
+		joined = truncateUTF8Bytes(joined, maxBytes)
+	}
+	newStart = effectiveStart + lo
+	newEnd = effectiveStart + hi - 1
+	truncated = lo > 0 || hi < len(lines) || len(joined) < len(normalized)
+	return joined, newStart, newEnd, truncated
+}
+
+func jsonIntWithFallback(value interface{}, fallback int) int {
+	switch typed := value.(type) {
+	case float64:
+		if int(typed) > 0 {
+			return int(typed)
+		}
+	case json.Number:
+		if n, err := typed.Int64(); err == nil && n > 0 {
+			return int(n)
+		}
+	case int:
+		if typed > 0 {
+			return typed
+		}
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(typed)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
+}
+
+func compactChainNodesJSONField(raw string, fallbackLine, maxBytes int) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || len(trimmed) <= maxBytes/2 {
+		return raw
+	}
+	var nodes []map[string]interface{}
+	if err := json.Unmarshal([]byte(trimmed), &nodes); err != nil || len(nodes) == 0 {
+		return raw
+	}
+	modified := false
+	for i := range nodes {
+		fc, ok := nodes[i]["function_code"].(string)
+		if !ok || len(fc) <= maxBytes {
+			continue
+		}
+		nodeLine := jsonIntWithFallback(nodes[i]["line"], jsonIntWithFallback(nodes[i]["line_number"], fallbackLine))
+		nodeStart := jsonIntWithFallback(nodes[i]["function_start_line"], 1)
+		windowed, newStart, newEnd, _ := windowCodeAroundTargetLine(fc, nodeStart, nodeLine, findingCodeContextWindowRadius, maxBytes)
+		nodes[i]["function_code"] = windowed
+		if _, hasStart := nodes[i]["function_start_line"]; hasStart || newStart > 1 {
+			nodes[i]["function_start_line"] = newStart
+			nodes[i]["function_end_line"] = newEnd
+		}
+		modified = true
+	}
+	if !modified {
+		return raw
+	}
+	encoded, err := json.Marshal(nodes)
+	if err != nil {
+		return raw
+	}
+	return string(encoded)
+}
+
+func compactFindingPersistencePayloads(finding models.Finding) models.Finding {
+	isLockOrManifest := isPersistenceLockfileOrManifestPath(finding.FilePath)
+	targetLine := max(1, finding.LineNumber)
+
+	if finding.CodeContext != "" {
+		lineCount := strings.Count(finding.CodeContext, "\n") + 1
+		if len(finding.CodeContext) > maxFindingCodeContextBytes || lineCount > maxFindingCodeContextLines || (isLockOrManifest && lineCount > 2*findingCodeContextWindowRadius+1) {
+			windowed, _, _, _ := windowCodeAroundTargetLine(finding.CodeContext, max(1, finding.FunctionStartLine), targetLine, findingCodeContextWindowRadius, maxFindingCodeContextBytes)
+			finding.CodeContext = windowed
+		}
+	}
+
+	if finding.FunctionCode != "" {
+		fnLines := strings.Count(finding.FunctionCode, "\n") + 1
+		if len(finding.FunctionCode) > maxFindingCodeContextBytes && (isLockOrManifest || fnLines > 500 || finding.FunctionName == "完整配置文件" || finding.FunctionName == "模块顶层（完整文件）") {
+			windowed, newStart, newEnd, truncated := windowCodeAroundTargetLine(finding.FunctionCode, max(1, finding.FunctionStartLine), targetLine, findingCodeContextWindowRadius, maxFindingCodeContextBytes)
+			finding.FunctionCode = windowed
+			finding.FunctionStartLine = newStart
+			finding.FunctionEndLine = newEnd
+			if truncated && finding.FunctionSourceStatus == "complete" {
+				finding.FunctionSourceStatus = "windowed"
+			}
+		}
+	}
+
+	finding.ChainNodes = compactChainNodesJSONField(finding.ChainNodes, targetLine, maxChainNodeFunctionCodeBytes)
+	finding.DataFlowPath = compactChainNodesJSONField(finding.DataFlowPath, targetLine, maxChainNodeFunctionCodeBytes)
+
+	if len(finding.FindingMetadata) > 1024 {
+		var meta map[string]interface{}
+		if err := json.Unmarshal([]byte(finding.FindingMetadata), &meta); err == nil && meta != nil {
+			metaModified := false
+			if rs, ok := meta["remediation_source"].(map[string]interface{}); ok {
+				if code, ok := rs["code"].(string); ok && code != "" {
+					codeLines := strings.Count(code, "\n") + 1
+					if len(code) > maxRemediationSourceCodeBytes || ((isLockOrManifest || codeLines > 500) && codeLines > 2*findingCodeContextWindowRadius+1) {
+						rsStart := jsonIntWithFallback(rs["line"], 1)
+						windowed, newStart, newEnd, truncated := windowCodeAroundTargetLine(code, rsStart, targetLine, findingCodeContextWindowRadius, maxRemediationSourceCodeBytes)
+						rs["code"] = windowed
+						rs["line"] = newStart
+						rs["end_line"] = newEnd
+						if truncated {
+							rs["complete"] = false
+						}
+						metaModified = true
+					}
+				}
+			}
+			if fs, ok := meta["function_sources"].(map[string]interface{}); ok {
+				if mainMap, ok := fs["main"].(map[string]interface{}); ok {
+					if code, ok := mainMap["code"].(string); ok && len(code) > maxRemediationSourceCodeBytes {
+						codeLines := strings.Count(code, "\n") + 1
+						if isLockOrManifest || codeLines > 500 {
+							mainStart := jsonIntWithFallback(mainMap["start_line"], 1)
+							windowed, newStart, newEnd, truncated := windowCodeAroundTargetLine(code, mainStart, targetLine, findingCodeContextWindowRadius, maxRemediationSourceCodeBytes)
+							mainMap["code"] = windowed
+							mainMap["start_line"] = newStart
+							mainMap["end_line"] = newEnd
+							if truncated {
+								mainMap["status"] = "windowed"
+							}
+							metaModified = true
+						}
+					}
+				}
+				if nodesSlice, ok := fs["nodes"].([]interface{}); ok {
+					for _, rawNode := range nodesSlice {
+						nodeMap, ok := rawNode.(map[string]interface{})
+						if !ok {
+							continue
+						}
+						if fc, ok := nodeMap["function_code"].(string); ok && len(fc) > maxChainNodeFunctionCodeBytes {
+							nodeLine := jsonIntWithFallback(nodeMap["line_number"], targetLine)
+							nodeStart := jsonIntWithFallback(nodeMap["function_start_line"], 1)
+							windowed, newStart, newEnd, truncated := windowCodeAroundTargetLine(fc, nodeStart, nodeLine, findingCodeContextWindowRadius, maxChainNodeFunctionCodeBytes)
+							nodeMap["function_code"] = windowed
+							nodeMap["function_start_line"] = newStart
+							nodeMap["function_end_line"] = newEnd
+							if truncated {
+								nodeMap["function_source_status"] = "windowed"
+							}
+							metaModified = true
+						}
+					}
+				}
+			}
+			if metaModified {
+				if encoded, err := json.Marshal(meta); err == nil {
+					finding.FindingMetadata = string(encoded)
+				}
+			}
+		}
+	}
+
+	return finding
+}
+
+func persistenceFindingStrengthScore(f models.Finding) (verdictRank, tierRank, sevRank, verifiedRank int, conf float64, detailLen int) {
+	status := strings.ToLower(strings.TrimSpace(f.Status))
+	verif := normalizeAgentVerificationStatus(f.VerificationStatus)
+	switch {
+	case status == "confirmed" || verif == "confirmed":
+		verdictRank = 4
+	case verif == "needs_review":
+		verdictRank = 3
+	case status == "false_positive" || status == "ignored" || verif == "rejected":
+		verdictRank = 1
+	default:
+		verdictRank = 2
+	}
+	switch strings.ToLower(strings.TrimSpace(f.ConfidenceTier)) {
+	case "confirmed":
+		tierRank = 5
+	case "likely":
+		tierRank = 4
+	case "needs_review":
+		tierRank = 3
+	case "informational":
+		tierRank = 2
+	default:
+		tierRank = 1
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Severity)) {
+	case "critical":
+		sevRank = 5
+	case "high":
+		sevRank = 4
+	case "medium":
+		sevRank = 3
+	case "low":
+		sevRank = 2
+	default:
+		sevRank = 1
+	}
+	if f.IsVerified {
+		verifiedRank = 1
+	}
+	conf = f.Confidence
+	detailLen = len(f.VerificationReason) + len(f.FixCode) + len(f.ChainNodes) + len(f.EvidenceJSON)
+	return
+}
+
+func mergeDuplicatePreparedFinding(existing, candidate models.Finding) models.Finding {
+	ev, et, es, exVer, exConf, exLen := persistenceFindingStrengthScore(existing)
+	cv, ct, cs, caVer, caConf, caLen := persistenceFindingStrengthScore(candidate)
+	candidateStronger := false
+	switch {
+	case cv != ev:
+		candidateStronger = cv > ev
+	case ct != et:
+		candidateStronger = ct > et
+	case cs != es:
+		candidateStronger = cs > es
+	case caVer != exVer:
+		candidateStronger = caVer > exVer
+	case caConf != exConf:
+		candidateStronger = caConf > exConf
+	case caLen != exLen:
+		candidateStronger = caLen > exLen
+	}
+	winner, loser := existing, candidate
+	if candidateStronger {
+		winner, loser = candidate, existing
+	}
+	winner.CVE = firstNonEmpty(winner.CVE, loser.CVE)
+	winner.CWE = firstNonEmpty(winner.CWE, loser.CWE)
+	winner.FixCode = firstNonEmpty(winner.FixCode, loser.FixCode)
+	winner.FixDescription = firstNonEmpty(winner.FixDescription, loser.FixDescription)
+	winner.Suggestion = firstNonEmpty(winner.Suggestion, loser.Suggestion)
+	winner.VerificationReason = firstNonEmpty(winner.VerificationReason, loser.VerificationReason)
+	winner.DataFlow = firstNonEmpty(winner.DataFlow, loser.DataFlow)
+	winner.CodeSnippet = firstNonEmpty(winner.CodeSnippet, loser.CodeSnippet)
+	winner.CodeContext = firstNonEmpty(winner.CodeContext, loser.CodeContext)
+	winner.MatchedRuleCode = firstNonEmpty(winner.MatchedRuleCode, loser.MatchedRuleCode)
+	return winner
+}
+
+func deduplicatePreparedFindings(prepared []models.Finding) []models.Finding {
+	if len(prepared) <= 1 {
+		return prepared
+	}
+	deduped := make([]models.Finding, 0, len(prepared))
+	indexByKey := make(map[string]int, len(prepared))
+	for _, finding := range prepared {
+		fp := strings.TrimSpace(finding.Fingerprint)
+		if fp == "" {
+			deduped = append(deduped, finding)
+			continue
+		}
+		key := strings.TrimSpace(finding.ScanTaskID) + "\x00" + fp
+		if idx, exists := indexByKey[key]; exists {
+			deduped[idx] = mergeDuplicatePreparedFinding(deduped[idx], finding)
+			continue
+		}
+		indexByKey[key] = len(deduped)
+		deduped = append(deduped, finding)
+	}
+	return deduped
 }

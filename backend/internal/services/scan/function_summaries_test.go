@@ -73,15 +73,20 @@ func TestFunctionScopedVerdictFingerprint(t *testing.T) {
 	task := &models.ScanTask{SnapshotJSON: `{"source":{"fingerprint":"` + strings.Repeat("a", 64) + `"}}`}
 	finding := models.Finding{FilePath: "src/Dao.java", LineNumber: 5, Title: "SQL 注入", CWE: "CWE-89", FunctionSourceStatus: "complete",
 		FunctionCode: "void find(String q) {\n  stmt.executeQuery(\"select \" + q);\n}"}
-	t.Setenv(VerdictCacheScopeEnv, "")
+	t.Setenv(VerdictCacheScopeEnv, "source")
 	commit, _, _, ok := exactAutomatedVerdictIdentity(task, finding)
 	if !ok || commit != strings.Repeat("a", 64) {
-		t.Fatalf("default scope uses the commit fingerprint: %q", commit)
+		t.Fatalf("explicit source scope uses the commit fingerprint: %q", commit)
 	}
-	t.Setenv(VerdictCacheScopeEnv, "function")
+	t.Setenv(VerdictCacheScopeEnv, "")
 	scoped, _, _, ok := exactAutomatedVerdictIdentity(task, finding)
 	if !ok || scoped == commit || len(scoped) != 64 {
-		t.Fatalf("function scope must key on the function source: %q", scoped)
+		t.Fatalf("default unset scope must key on the function source: %q", scoped)
+	}
+	t.Setenv(VerdictCacheScopeEnv, "function")
+	explicitFn, _, _, ok := exactAutomatedVerdictIdentity(task, finding)
+	if !ok || explicitFn != scoped {
+		t.Fatalf("explicit function scope must match default function scope: %q vs %q", explicitFn, scoped)
 	}
 	otherCommit := &models.ScanTask{SnapshotJSON: `{"source":{"fingerprint":"` + strings.Repeat("b", 64) + `"}}`}
 	if again, _, _, _ := exactAutomatedVerdictIdentity(otherCommit, finding); again != scoped {

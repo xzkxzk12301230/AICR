@@ -461,8 +461,8 @@ func (m *Monitor) executeRematch(ctx context.Context, trigger string) (*models.C
 	if len(scanIDs) > 0 {
 		var scanFindings []models.Finding
 		if err := db.WithContext(ctx).
-			Select("id, scan_task_id, project_id, cve, matched_rule_code, status, verification_status, confidence_tier, evidence_json, finding_metadata, track_id").
-			Where("scan_task_id IN ? AND deleted_at IS NULL", scanIDs).
+			Select("id, scan_task_id, project_id, cve, matched_rule_code, status, verification_status, confidence_tier, evidence_json, track_id").
+			Where("scan_task_id IN ?", scanIDs).
 			Find(&scanFindings).Error; err != nil {
 			return failRun(fmt.Errorf("load scan findings: %w", err))
 		}

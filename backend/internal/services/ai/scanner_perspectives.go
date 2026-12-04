@@ -175,10 +175,29 @@ func perspectivePassWrapped(ctx context.Context) bool {
 }
 
 type scannerPerspectiveUnit struct {
-	input       string
-	perspective scannerPerspective
-	sample      int
-	fingerprint string
+	input            string
+	inputFingerprint string
+	perspective      scannerPerspective
+	sample           int
+	fingerprint      string
+}
+
+func perspectiveGroupKey(unit scannerPerspectiveUnit) string {
+	inFP := strings.TrimSpace(unit.inputFingerprint)
+	if inFP == "" {
+		inFP = scannerInputFingerprint(unit.input)
+	}
+	return unit.perspective.ID + "|" + inFP
+}
+
+func isPerspectiveTransientFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isTransientLLMError(err) || isTransientStreamTransportError(err) || IsRetryableGatewayError(err) || isProviderRequestTimeout(err) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "perspective response truncated")
 }
 
 // perspectiveUnitFingerprint identifies a completed perspective request in
@@ -214,7 +233,7 @@ func planScannerPerspectiveUnits(input AgentInput, plan ScannerPerspectivePlan) 
 					continue
 				}
 				units = append(units, scannerPerspectiveUnit{
-					input: fileInput, perspective: perspective, sample: sample,
+					input: fileInput, inputFingerprint: planned.Fingerprint, perspective: perspective, sample: sample,
 					fingerprint: perspectiveUnitFingerprint(planned.Fingerprint, perspective.ID, sample),
 				})
 			}
@@ -303,10 +322,12 @@ func (a *ScannerAgent) executeWithPerspectives(ctx context.Context, input AgentI
 	}
 	units, dropped := planScannerPerspectiveUnits(input, plan)
 	pending := make([]scannerPerspectiveUnit, 0, len(units))
+	groupSucceeded := make(map[string]int, len(units))
 	resumed := 0
 	for _, unit := range units {
 		if input.ScannerCompletedInputs[unit.fingerprint] {
 			resumed++
+			groupSucceeded[perspectiveGroupKey(unit)]++
 			continue
 		}
 		pending = append(pending, unit)
@@ -383,16 +404,23 @@ func (a *ScannerAgent) executeWithPerspectives(ctx context.Context, input AgentI
 	newCandidates := map[string]string{} // identity -> first family that found it
 	votes := map[string]map[int]bool{}
 	var errorsSample []string
+	failedGroups := make(map[string]bool)
+	allFailuresTransient := true
 	for _, result := range results {
 		if result.err != nil {
 			if IsFatalLLMProviderError(result.err) {
 				return nil, fmt.Errorf("扫描 Agent 专项视角检测到 LLM 认证或授权失败，已终止扫描：%w", result.err)
+			}
+			failedGroups[perspectiveGroupKey(result.unit)] = true
+			if !isPerspectiveTransientFailure(result.err) {
+				allFailuresTransient = false
 			}
 			if len(errorsSample) < 5 {
 				errorsSample = append(errorsSample, fmt.Sprintf("%s#%d：%v", result.unit.perspective.ID, result.unit.sample+1, result.err))
 			}
 			continue
 		}
+		groupSucceeded[perspectiveGroupKey(result.unit)]++
 		for _, finding := range result.findings {
 			identity := agentFindingIdentity(finding)
 			if votes[identity] == nil {
@@ -427,16 +455,32 @@ func (a *ScannerAgent) executeWithPerspectives(ctx context.Context, input AgentI
 	}
 	output.Metadata["perspective_passes"] = stats
 	if failed > 0 {
-		_, prior := agentOutputPartial(output)
-		reasons := agentOutputPartialReasons(output)
-		output.Metadata["partial"] = true
-		output.Metadata["failed_batches"] = prior + failed
-		reason := fmt.Sprintf("专项视角补扫 %d/%d 个请求失败", failed, len(pending))
-		if len(errorsSample) > 0 {
-			reason += "（" + strings.Join(errorsSample, "；") + "）"
+		priorPartial, prior := agentOutputPartial(output)
+		primaryComplete := !priorPartial
+		if cov, ok := output.Metadata["coverage_complete"].(bool); ok && !cov {
+			primaryComplete = false
 		}
-		output.Metadata["partial_reasons"] = append(reasons, reason)
-		output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求（失败 %d），新增候选 %d", completed, len(pending), failed, added)
+		everyFailedGroupCovered := len(failedGroups) > 0
+		for groupKey := range failedGroups {
+			if groupSucceeded[groupKey] <= 0 {
+				everyFailedGroupCovered = false
+				break
+			}
+		}
+		if primaryComplete && plan.Samples >= 2 && allFailuresTransient && everyFailedGroupCovered {
+			stats["degraded_redundant_samples"] = failed
+			output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求（冗余采样瞬态降级 %d），新增候选 %d", completed, len(pending), failed, added)
+		} else {
+			reasons := agentOutputPartialReasons(output)
+			output.Metadata["partial"] = true
+			output.Metadata["failed_batches"] = prior + failed
+			reason := fmt.Sprintf("专项视角补扫 %d/%d 个请求失败", failed, len(pending))
+			if len(errorsSample) > 0 {
+				reason += "（" + strings.Join(errorsSample, "；") + "）"
+			}
+			output.Metadata["partial_reasons"] = append(reasons, reason)
+			output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求（失败 %d），新增候选 %d", completed, len(pending), failed, added)
+		}
 	} else {
 		output.Summary += fmt.Sprintf("；专项视角补扫 %d/%d 个请求，新增候选 %d", completed, len(pending), added)
 	}

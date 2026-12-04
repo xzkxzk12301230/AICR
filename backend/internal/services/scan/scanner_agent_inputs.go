@@ -442,6 +442,9 @@ func aiAgentAuditableInputCoverage(rootPath string, files, uncappedInputs, selec
 func aiAgentAuditableInputCoverageReport(rootPath string, files, uncappedInputs, selectedInputs []string, buildReport aiAgentInputBuildReport) aiAgentSourceCoverageReport {
 	eligible := make(map[string]bool)
 	for _, entry := range logicSourceInventory(rootPath, files) {
+		if isDependencyLockfilePath(entry.rel) {
+			continue
+		}
 		if key := normalizedAIAgentPath(entry.rel); key != "" {
 			eligible[key] = true
 		}
@@ -537,6 +540,33 @@ func buildAgentFileInputs(rootPath string, files []string, chunkTokenLimit int) 
 	return inputs
 }
 
+func isDependencyLockfilePath(relPath string) bool {
+	trimmed := strings.TrimSpace(relPath)
+	if trimmed == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(filepath.FromSlash(trimmed)))
+	switch base {
+	case "package-lock.json",
+		"npm-shrinkwrap.json",
+		"yarn.lock",
+		"pnpm-lock.yaml",
+		"composer.lock",
+		"cargo.lock",
+		"poetry.lock",
+		"pipfile.lock",
+		"go.sum",
+		"gemfile.lock",
+		"gradle.lockfile",
+		"packages.lock.json",
+		"bun.lockb",
+		"bun.lock":
+		return true
+	default:
+		return false
+	}
+}
+
 func buildAgentFileInputsWithReport(rootPath string, files []string, chunkTokenLimit int, indexes ...*repositorySemanticIndex) ([]string, aiAgentInputBuildReport) {
 	maxAgentInputBytes := maxAIAgentSourceBytes()
 	if chunkTokenLimit <= 0 {
@@ -546,8 +576,9 @@ func buildAgentFileInputsWithReport(rootPath string, files []string, chunkTokenL
 	report := aiAgentInputBuildReport{EmptyFiles: make(map[string]bool), SkipReasons: make(map[string]string)}
 	var totalBytes int64
 	for _, file := range files {
-		key := normalizedAIAgentPath(relativeDisplayPath(rootPath, file))
-		if isGeneratedOrBundledSourcePath(relativeDisplayPath(rootPath, file)) {
+		relPath := relativeDisplayPath(rootPath, file)
+		key := normalizedAIAgentPath(relPath)
+		if isGeneratedOrBundledSourcePath(relPath) || isDependencyLockfilePath(relPath) {
 			report.SkipReasons[key] = "generated_or_bundled_source"
 			continue
 		}
@@ -568,7 +599,6 @@ func buildAgentFileInputsWithReport(rootPath string, files []string, chunkTokenL
 			continue
 		}
 		totalBytes += int64(len(content))
-		relPath := relativeDisplayPath(rootPath, file)
 		chunks := splitAgentSourceByTokens(string(content), chunkTokenLimit, chunkTokenLimit/12)
 		for part, chunk := range chunks {
 			partPath := relPath

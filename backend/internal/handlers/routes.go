@@ -124,6 +124,8 @@ func (h *Handler) registerAuthenticatedRoutes(r *gin.Engine) {
 		authed.POST("/projects/:id/scan", canWrite, projectWrite, h.StartProjectScan)
 		authed.GET("/projects/:id/rules", h.GetProjectRules)
 		authed.PUT("/projects/:id/rules", canWrite, projectWrite, h.UpdateProjectRules)
+		authed.GET("/projects/:id/business-invariants", h.GetProjectBusinessInvariants)
+		authed.POST("/projects/:id/business-invariants", canWrite, projectWrite, h.UpdateProjectBusinessInvariants)
 		authed.GET("/projects/:id/repositories", h.ListProjectRepositories)
 		authed.GET("/projects/:id/members", h.ListProjectMembers)
 		authed.POST("/projects/:id/members", canWrite, projectWrite, h.AddProjectMember)

@@ -150,3 +150,85 @@ func TestEvalGateOperationalHealthCLIFlags(t *testing.T) {
 		t.Fatalf("relaxed operational flags must pass, got exit=%d out=%s stderr=%s", code, out.String(), errOut.String())
 	}
 }
+
+func TestEvalGateHealthAlertsAndSecretContractCLIFlags(t *testing.T) {
+	dir := t.TempDir()
+	labels := writeFile(t, dir, "expected.csv", "# test name, category, real vulnerability, cwe\nBenchmarkTest00001,sqli,true,89\n")
+	prefix := "src/main/java/org/owasp/benchmark/testcode/"
+	cleanFindingsRaw, _ := json.Marshal([]map[string]interface{}{
+		{"file_path": prefix + "BenchmarkTest00001.java", "line_number": 40, "cwe": "CWE-89", "title": "SQL 注入", "verification_status": "confirmed"},
+	})
+	cleanFindingsPath := writeFile(t, dir, "clean_findings.json", string(cleanFindingsRaw))
+
+	cleanQM, _ := json.Marshal(map[string]interface{}{
+		"scan_health": map[string]interface{}{
+			"business_chains": map[string]interface{}{"total": 40, "closure_rate": 1.0, "execution_failed": 0},
+			"alerts": []map[string]interface{}{
+				{"level": "info", "kind": "chain_external_evidence", "title": "2 个业务链检查依赖外部或部署证据"},
+			},
+		},
+	})
+	cleanTaskDoc, _ := json.Marshal(map[string]interface{}{"id": "task-clean", "quality_metrics_json": string(cleanQM)})
+	cleanTaskPath := writeFile(t, dir, "task_clean.json", string(cleanTaskDoc))
+	baselinePath := filepath.Join(dir, "baseline.json")
+
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-labels", labels, "-findings", cleanFindingsPath, "-task", cleanTaskPath, "-out", baselinePath}, &out, &errOut); code != 0 {
+		t.Fatalf("baseline run exit=%d stderr=%s", code, errOut.String())
+	}
+
+	// Clean run passes strict 0-alert and 0-secret-misapplication gates.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{
+		"-labels", labels, "-findings", cleanFindingsPath, "-task", cleanTaskPath, "-baseline", baselinePath,
+		"-max-high-health-alerts", "0",
+		"-max-medium-health-alerts", "0",
+		"-max-secret-contract-misapplications", "0",
+	}, &out, &errOut); code != 0 {
+		t.Fatalf("clean run must pass strict 1204 gates, exit=%d out=%s stderr=%s", code, out.String(), errOut.String())
+	}
+
+	// Run with high/medium health alerts and a CWE-840 finding rejected by secret contract fails all 3 new flags.
+	misappliedFindingsRaw, _ := json.Marshal([]map[string]interface{}{
+		{"file_path": prefix + "BenchmarkTest00001.java", "line_number": 40, "cwe": "CWE-89", "title": "SQL 注入", "verification_status": "confirmed"},
+		{
+			"file_path":           "backend/src/controllers/payment.js",
+			"line_number":         29,
+			"cwe":                 "CWE-840",
+			"title":               "业务逻辑缺陷",
+			"status":              "false_positive",
+			"verification_status": "rejected",
+			"verification_reason": "仅发现运行时敏感键名读取，未发现硬编码凭据或将敏感值输出到外部的泄露点",
+		},
+	})
+	misappliedFindingsPath := writeFile(t, dir, "misapplied_findings.json", string(misappliedFindingsRaw))
+
+	noisyQM, _ := json.Marshal(map[string]interface{}{
+		"scan_health": map[string]interface{}{
+			"business_chains": map[string]interface{}{"total": 40, "closure_rate": 1.0, "execution_failed": 0},
+			"alerts": []map[string]interface{}{
+				{"level": "high", "kind": "verdict_drift", "title": "与上次扫描相比，结论分布明显变化"},
+				{"level": "medium", "kind": "open_gap_surge", "title": "类别突增"},
+			},
+		},
+	})
+	noisyTaskDoc, _ := json.Marshal(map[string]interface{}{"id": "task-noisy", "quality_metrics_json": string(noisyQM)})
+	noisyTaskPath := writeFile(t, dir, "task_noisy.json", string(noisyTaskDoc))
+
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{
+		"-labels", labels, "-findings", misappliedFindingsPath, "-task", noisyTaskPath, "-baseline", baselinePath,
+		"-max-high-health-alerts", "0",
+		"-max-medium-health-alerts", "0",
+		"-max-secret-contract-misapplications", "0",
+	}, &out, &errOut); code != 1 {
+		t.Fatalf("expected gate failure (exit 1), got %d: %s", code, out.String())
+	}
+	for _, want := range []string{"自检高危告警数", "自检中危告警数", "非密钥漏洞误套密钥合同数"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("expected violation %q in output, got: %s", want, out.String())
+		}
+	}
+}

@@ -52,6 +52,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	minChainClosureRate := flags.Float64("min-chain-closure-rate", defaults.MinChainClosureRate, "minimum business chain closure rate when chains exist (0 disables; needs -task with scan_health)")
 	maxChainExecFailed := flags.Int("max-chain-execution-failed", defaults.MaxChainExecutionFailed, "maximum allowed business chain execution failures (-1 disables; needs -task with scan_health)")
 	maxUnfinishedRecovery := flags.Int("max-unfinished-recovery", defaults.MaxUnfinishedRecovery, "maximum allowed unfinished evidence recovery items (-1 disables; needs -task with scan_health)")
+	maxHighHealthAlerts := flags.Int("max-high-health-alerts", defaults.MaxHighHealthAlerts, "maximum allowed high-level scan health alerts (-1 disables; needs -task with scan_health)")
+	maxMediumHealthAlerts := flags.Int("max-medium-health-alerts", defaults.MaxMediumHealthAlerts, "maximum allowed medium-level scan health alerts (-1 disables; needs -task with scan_health)")
+	maxSecretMisapplications := flags.Int("max-secret-contract-misapplications", defaults.MaxSecretContractMisapplications, "maximum allowed non-secret CWE findings misapplied to hardcoded-secret contract (-1 disables)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -124,6 +127,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		MaxPendingRateIncrease: *maxPendingIncrease, AllowDatasetChange: *allowDatasetChange,
 		MinStabilityJaccard: *minStability, MaxStabilityDrop: *maxStabilityDrop, MaxTokensPerTPIncrease: *maxCostIncrease,
 		MinChainClosureRate: *minChainClosureRate, MaxChainExecutionFailed: *maxChainExecFailed, MaxUnfinishedRecovery: *maxUnfinishedRecovery,
+		MaxHighHealthAlerts: *maxHighHealthAlerts, MaxMediumHealthAlerts: *maxMediumHealthAlerts, MaxSecretContractMisapplications: *maxSecretMisapplications,
 	})
 	for _, item := range gate.Improvements {
 		fmt.Fprintf(stdout, "improved: %s\n", item)
@@ -163,9 +167,10 @@ func printSummary(w io.Writer, imported scan.BenchmarkImportResult, findings int
 			funnel["positive_stages"], funnel["negative_stages"])
 	}
 	if opHealth, ok := metrics["operational_health"].(map[string]interface{}); ok {
-		fmt.Fprintf(w, "operational_health: chain_closure_rate=%s chain_total=%v chain_execution_failed=%v recovery_incomplete=%v\n",
+		fmt.Fprintf(w, "operational_health: chain_closure_rate=%s chain_total=%v chain_execution_failed=%v recovery_incomplete=%v high_alerts=%v medium_alerts=%v secret_contract_misapplications=%v\n",
 			percent("business_chain_closure_rate", opHealth), opHealth["business_chain_total"],
-			opHealth["business_chain_execution_failed"], opHealth["recovery_incomplete_count"])
+			opHealth["business_chain_execution_failed"], opHealth["recovery_incomplete_count"],
+			opHealth["high_health_alerts"], opHealth["medium_health_alerts"], opHealth["secret_contract_misapplications"])
 	}
 }
 

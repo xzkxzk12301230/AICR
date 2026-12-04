@@ -3,6 +3,7 @@ package ai
 import (
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 )
 
@@ -45,9 +46,9 @@ func legacyLogicEvidence(finding FindingInput) bool {
 		strings.Join(finding.Tags, " "),
 	}, " "))
 	return textContainsAnyAgent(text,
-		"cwe-639", "cwe-840", "cwe-841", "cwe-837", "cwe-799", "cwe-662", "cwe-472", "cwe-862", "cwe-863", "cwe-915", "cwe-362", "cwe-367",
+		"cwe-639", "cwe-840", "cwe-841", "cwe-837", "cwe-799", "cwe-662", "cwe-472", "cwe-602", "cwe-862", "cwe-863", "cwe-915", "cwe-362", "cwe-367",
 		"business_logic", "logic:", "idor", "bola", "workflow", "mass assignment", "toctou",
-		"对象级授权", "业务流程", "单次业务", "金额或价格篡改", "交易金额或数量完整性", "业务状态流转", "幂等防重放", "事务边界与原子性", "商户数据隔离", "批量赋值", "竞态条件", "权限字段越权",
+		"对象级授权", "业务流程", "单次业务", "金额或价格篡改", "业务逻辑与金额完整性", "交易金额或数量完整性", "业务状态流转", "幂等防重放", "业务操作频率与幂等", "事务边界与原子性", "并发同步与事务边界", "客户端可控安全关键参数", "商户数据隔离", "批量赋值", "竞态条件", "权限字段越权",
 	)
 }
 
@@ -407,8 +408,11 @@ func LocalizedCWEIdentity(value, language string) string {
 		"190":  {"Integer overflow", "整数溢出"},
 		"191":  {"Integer underflow", "整数下溢"},
 		"200":  {"Exposure of sensitive information", "敏感信息泄露"},
+		"203":  {"Observable discrepancy", "可观测响应差异导致账户枚举"},
+		"204":  {"Observable response discrepancy", "可观测响应差异导致账户枚举"},
 		"209":  {"Information exposure through an error message", "通过错误消息泄露信息"},
 		"215":  {"Information exposure through debug information", "通过调试信息泄露敏感数据"},
+		"259":  {"Use of hard-coded password", "使用硬编码密码"},
 		"266":  {"Incorrect privilege assignment", "权限分配错误"},
 		"269":  {"Improper privilege management", "权限管理不当"},
 		"276":  {"Incorrect default permissions", "默认权限设置不当"},
@@ -437,6 +441,7 @@ func LocalizedCWEIdentity(value, language string) string {
 		"347":  {"Improper verification of cryptographic signature", "加密签名验证不当"},
 		"352":  {"Cross-site request forgery (CSRF)", "跨站请求伪造（CSRF）"},
 		"354":  {"Improper validation of integrity check value", "数据完整性校验不足"},
+		"359":  {"Exposure of private personal information to an unauthorized actor", "未授权敏感配置或信息暴露"},
 		"362":  {"Race condition", "竞态条件"},
 		"367":  {"Time-of-check time-of-use race condition", "检查时与使用时竞态条件（TOCTOU）"},
 		"377":  {"Insecure temporary file", "临时文件使用不安全"},
@@ -447,10 +452,11 @@ func LocalizedCWEIdentity(value, language string) string {
 		"426":  {"Untrusted search path", "使用不可信搜索路径"},
 		"427":  {"Uncontrolled search path element", "搜索路径元素未受控制"},
 		"434":  {"Unrestricted upload of dangerous file", "危险文件上传限制不当"},
+		"460":  {"Improper cleanup on thrown exception", "异常清理或空值解引用处理不当"},
 		"462":  {"Duplicate key in associative list", "关联列表重复键风险"},
-		"472":  {"External control of assumed-immutable web parameter", "不可变业务参数受外部篡改"},
-		"476":  {"NULL pointer dereference", "空指针解引用"},
-		"494":  {"Download of code without integrity check", "下载代码时缺少完整性校验"},
+		"472":  {"External control of assumed-immutable web parameter", "客户端可控安全关键参数"},
+		"476":  {"NULL pointer dereference", "异常清理或空值解引用处理不当"},
+		"494":  {"Download of code without integrity check", "不可信外部组件或工作流引用风险"},
 		"497":  {"Exposure of sensitive system information", "敏感系统信息泄露"},
 		"502":  {"Deserialization of untrusted data", "不安全反序列化"},
 		"521":  {"Weak password requirements", "密码强度要求不足"},
@@ -458,16 +464,19 @@ func LocalizedCWEIdentity(value, language string) string {
 		"532":  {"Insertion of sensitive information into log file", "日志中写入敏感信息"},
 		"538":  {"Insertion of sensitive information into externally accessible file", "敏感信息写入外部可访问文件"},
 		"601":  {"Open redirect", "开放重定向"},
-		"602":  {"Client-side enforcement of server-side security", "服务端安全校验依赖客户端控制"},
+		"602":  {"Client-side enforcement of server-side security", "客户端可控安全关键参数"},
 		"611":  {"XML external entity injection (XXE)", "XML 外部实体注入（XXE）"},
-		"613":  {"Insufficient session expiration", "会话过期控制不足"},
+		"613":  {"Insufficient session expiration", "会话与凭证生命周期控制不当"},
 		"614":  {"Sensitive cookie without Secure attribute", "敏感 Cookie 缺少 Secure 属性"},
+		"620":  {"Unverified password change", "会话与凭证生命周期控制不当"},
 		"639":  {"Insecure direct object reference (IDOR)", "不安全的直接对象引用（IDOR）"},
+		"640":  {"Weak password recovery mechanism for forgotten password", "会话与凭证生命周期控制不当"},
 		"643":  {"XPath injection", "XPath 注入"},
 		"662":  {"Improper synchronization", "并发同步与事务边界控制不当"},
 		"668":  {"Exposure of resource to wrong sphere", "资源暴露范围不当"},
 		"732":  {"Incorrect permission assignment for critical resource", "关键资源权限分配不当"},
-		"754":  {"Improper check for unusual or exceptional conditions", "异常条件检查不当"},
+		"754":  {"Improper check for unusual or exceptional conditions", "异常清理或空值解引用处理不当"},
+		"755":  {"Improper handling of exceptional conditions", "异常清理或空值解引用处理不当"},
 		"770":  {"Allocation of resources without limits or throttling", "资源分配缺少限制"},
 		"772":  {"Missing release of resource after effective lifetime", "资源使用后未及时释放"},
 		"780":  {"Use of RSA algorithm without OAEP", "RSA 加密未使用 OAEP 填充"},
@@ -475,10 +484,10 @@ func LocalizedCWEIdentity(value, language string) string {
 		"778":  {"Insufficient logging", "安全日志记录不足"},
 		"787":  {"Out-of-bounds write", "越界写入"},
 		"798":  {"Hard-coded credentials", "硬编码凭据"},
-		"799":  {"Improper control of interaction frequency", "业务交互频率与幂等控制不当"},
-		"829":  {"Inclusion of functionality from untrusted control sphere", "引入不可信来源的功能"},
+		"799":  {"Improper control of interaction frequency", "业务操作频率与幂等控制不当"},
+		"829":  {"Inclusion of functionality from untrusted control sphere", "不可信外部组件或工作流引用风险"},
 		"837":  {"Improper enforcement of a single, unique action", "单次唯一操作约束执行不当"},
-		"840":  {"Business logic errors", "业务逻辑安全缺陷"},
+		"840":  {"Business logic errors", "业务逻辑与金额完整性校验缺陷"},
 		"841":  {"Improper enforcement of behavioral workflow", "业务行为工作流约束执行不当"},
 		"862":  {"Missing authorization", "缺少授权检查"},
 		"863":  {"Incorrect authorization", "授权检查错误"},
@@ -489,9 +498,11 @@ func LocalizedCWEIdentity(value, language string) string {
 		"942":  {"Permissive cross-domain policy with untrusted domains", "跨域资源共享配置过宽（CORS）"},
 		"943":  {"Improper neutralization in data query logic", "数据查询注入"},
 		"1004": {"Sensitive cookie without HttpOnly flag", "敏感 Cookie 缺少 HttpOnly 属性"},
+		"1104": {"Use of unmaintained third-party components", "第三方依赖组件安全风险"},
 		"1275": {"Sensitive cookie with improper SameSite attribute", "敏感 Cookie 的 SameSite 属性设置不当"},
 		"1333": {"Inefficient regular expression complexity", "低效正则表达式导致拒绝服务（ReDoS）"},
 		"1336": {"Improper neutralization of special elements used in a template engine", "服务端模板注入（SSTI）"},
+		"1395": {"Dependency on vulnerable third-party component", "第三方依赖组件安全风险"},
 	}
 	for _, match := range regexp.MustCompile(`(?i)\bCWE[-_ ]?(\d+)\b`).FindAllStringSubmatch(value, -1) {
 		item, ok := identities[match[1]]
@@ -502,6 +513,23 @@ func LocalizedCWEIdentity(value, language string) string {
 			return item.en
 		}
 		return item.zh
+	}
+	trimmed := strings.TrimSpace(value)
+	if trimmed != "" {
+		keys := make([]string, 0, len(identities))
+		for k := range identities {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			item := identities[k]
+			if strings.EqualFold(trimmed, item.zh) || strings.EqualFold(trimmed, item.en) {
+				if strings.EqualFold(strings.TrimSpace(language), "en-US") {
+					return item.en
+				}
+				return item.zh
+			}
+		}
 	}
 	return ""
 }
@@ -537,8 +565,14 @@ func inferredFindingIdentity(finding FindingInput, input AgentInput) string {
 		{[]string{"cwe-798", "hard-coded credential", "hardcoded credential", "硬编码凭据", "硬编码密码"}, identity{"Hard-coded credentials", "硬编码凭据"}},
 		{[]string{"cwe-862", "cwe-863", "cwe-639", "broken access control", "missing authorization", "improper authorization", "越权", "权限校验", "访问控制"}, identity{"Broken access control", "访问控制缺陷"}},
 		{[]string{"cwe-840", "cwe-841", "amount_integrity", "金额篡改", "价格篡改", "状态流转", "状态机绕过"}, identity{"Business logic workflow or integrity flaw", "业务逻辑与状态完整性缺陷"}},
-		{[]string{"cwe-799", "cwe-837", "idempotency", "幂等", "重复提交", "重放"}, identity{"Improper idempotency enforcement", "重复提交与幂等防重放控制缺失"}},
-		{[]string{"cwe-662", "cwe-362", "cwe-367", "transaction_boundary", "竞态条件", "事务边界"}, identity{"Race condition or transaction boundary flaw", "并发竞态与事务边界缺陷"}},
+		{[]string{"cwe-799", "cwe-837", "idempotency", "幂等", "重复提交", "重放"}, identity{"Improper idempotency enforcement", "业务操作频率与幂等控制不当"}},
+		{[]string{"cwe-662", "cwe-362", "cwe-367", "transaction_boundary", "竞态条件", "事务边界"}, identity{"Race condition or transaction boundary flaw", "并发同步与事务边界控制不当"}},
+		{[]string{"cwe-613", "cwe-620", "cwe-640", "会话过期", "凭证生命周期"}, identity{"Improper credential or session lifecycle control", "会话与凭证生命周期控制不当"}},
+		{[]string{"cwe-203", "cwe-204", "user enumeration", "账户枚举"}, identity{"Observable discrepancy user enumeration", "可观测响应差异导致账户枚举"}},
+		{[]string{"cwe-829", "cwe-494", "untrusted control sphere", "不可信外部组件"}, identity{"Untrusted external component or workflow inclusion", "不可信外部组件或工作流引用风险"}},
+		{[]string{"cwe-1104", "cwe-1395", "unmaintained", "第三方依赖组件"}, identity{"Vulnerable or unmaintained third-party dependency", "第三方依赖组件安全风险"}},
+		{[]string{"cwe-460", "cwe-476", "cwe-754", "cwe-755", "null pointer", "空指针解引用", "异常清理"}, identity{"Improper exception cleanup or null dereference", "异常清理或空值解引用处理不当"}},
+		{[]string{"cwe-472", "cwe-602", "客户端可控安全关键参数"}, identity{"Client-controlled security-critical parameter", "客户端可控安全关键参数"}},
 	}
 	for _, check := range checks {
 		for _, needle := range check.needles {

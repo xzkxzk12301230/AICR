@@ -3,6 +3,7 @@ package scan
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -23,7 +24,12 @@ func EvaluateBenchmarkOffline(task *models.ScanTask, cases []models.BenchmarkCas
 		}
 	}
 	_, metrics := evaluateBenchmarkCases(task, cases, findings)
-	if opHealth := extractBenchmarkOperationalHealth(task); opHealth != nil {
+	secretMisapps := countSecretContractMisapplications(findings)
+	metrics["secret_contract_misapplications"] = secretMisapps
+	if opHealth := extractBenchmarkOperationalHealth(task, secretMisapps); opHealth != nil {
+		if opSecret, ok := opHealth["secret_contract_misapplications"].(int); ok && opSecret > secretMisapps {
+			metrics["secret_contract_misapplications"] = opSecret
+		}
 		metrics["operational_health"] = opHealth
 	}
 	// Round-trip through JSON so the offline result has exactly the shape a
@@ -34,7 +40,54 @@ func EvaluateBenchmarkOffline(task *models.ScanTask, cases []models.BenchmarkCas
 	return normalized
 }
 
-func extractBenchmarkOperationalHealth(task *models.ScanTask) map[string]interface{} {
+var explicitCWENumberPattern = regexp.MustCompile(`(?i)CWE-0*([0-9]+)`)
+
+func countSecretContractMisapplications(findings []models.Finding) int {
+	count := 0
+	for _, f := range findings {
+		if isSecretContractMisapplication(f) {
+			count++
+		}
+	}
+	return count
+}
+
+func isSecretContractMisapplication(f models.Finding) bool {
+	if dedicatedSecretScanner(f.Scanner) || strings.Contains(strings.ToLower(strings.TrimSpace(f.Scanner)), "硬编码密钥") {
+		return false
+	}
+	matches := explicitCWENumberPattern.FindAllStringSubmatch(f.CWE, -1)
+	if len(matches) == 0 {
+		return false
+	}
+	for _, m := range matches {
+		switch m[1] {
+		case "798", "321", "259", "522":
+			return false
+		}
+	}
+	_, contractReason, contractMissing := findingEvidenceContractSummary(f)
+	combinedReason := strings.ToLower(strings.Join([]string{contractReason, f.VerificationReason, f.Description}, "\n"))
+	if textContainsAny(combinedReason,
+		"仅发现运行时敏感键名读取",
+		"未发现硬编码凭据或将敏感值输出到外部的泄露点",
+		"secret-like evidence is a sample, placeholder",
+		"secret finding lacks extracted secret context",
+		"敏感信息工具未证明凭据值位于报告行",
+	) {
+		return true
+	}
+	allMissing := append(parseFindingStringList(f.MissingEvidence), contractMissing...)
+	for _, item := range allMissing {
+		trimmed := strings.ToLower(strings.TrimSpace(item))
+		if trimmed == "硬编码敏感值或明确的敏感信息泄露点" || trimmed == "secret context" || trimmed == "报告行上的真实敏感值" {
+			return true
+		}
+	}
+	return false
+}
+
+func extractBenchmarkOperationalHealth(task *models.ScanTask, findingsSecretMisapps int) map[string]interface{} {
 	if task == nil || strings.TrimSpace(task.QualityMetricsJSON) == "" {
 		return nil
 	}
@@ -68,11 +121,33 @@ func extractBenchmarkOperationalHealth(task *models.ScanTask) map[string]interfa
 	if explicit, ok := rawMap["recovery_incomplete_count"]; ok {
 		recoveryIncomplete = max(recoveryIncomplete, int(benchmarkNumber(explicit)))
 	}
+	highAlerts, mediumAlerts := 0, 0
+	for _, alert := range report.Alerts {
+		switch strings.ToLower(strings.TrimSpace(alert.Level)) {
+		case "high":
+			highAlerts++
+		case "medium":
+			mediumAlerts++
+		}
+	}
+	if explicit, ok := rawMap["high_health_alerts"]; ok {
+		highAlerts = max(highAlerts, int(benchmarkNumber(explicit)))
+	}
+	if explicit, ok := rawMap["medium_health_alerts"]; ok {
+		mediumAlerts = max(mediumAlerts, int(benchmarkNumber(explicit)))
+	}
+	secretMisapps := findingsSecretMisapps
+	if explicit, ok := rawMap["secret_contract_misapplications"]; ok {
+		secretMisapps = max(secretMisapps, int(benchmarkNumber(explicit)))
+	}
 	return map[string]interface{}{
 		"business_chain_closure_rate":     closureRate,
 		"business_chain_total":            report.Chains.Total,
 		"business_chain_execution_failed": report.Chains.ExecutionFailed,
 		"recovery_incomplete_count":       recoveryIncomplete,
+		"high_health_alerts":              highAlerts,
+		"medium_health_alerts":            mediumAlerts,
+		"secret_contract_misapplications": secretMisapps,
 	}
 }
 
@@ -95,9 +170,12 @@ type BenchmarkGateThresholds struct {
 	MaxTokensPerTPIncrease float64 `json:"max_tokens_per_tp_increase"`
 	// Operational health gates apply only when current carries operational_health
 	// extracted from task.QualityMetricsJSON.scan_health.
-	MinChainClosureRate     float64 `json:"min_chain_closure_rate"`
-	MaxChainExecutionFailed int     `json:"max_chain_execution_failed"`
-	MaxUnfinishedRecovery   int     `json:"max_unfinished_recovery"`
+	MinChainClosureRate              float64 `json:"min_chain_closure_rate"`
+	MaxChainExecutionFailed          int     `json:"max_chain_execution_failed"`
+	MaxUnfinishedRecovery            int     `json:"max_unfinished_recovery"`
+	MaxHighHealthAlerts              int     `json:"max_high_health_alerts"`
+	MaxMediumHealthAlerts            int     `json:"max_medium_health_alerts"`
+	MaxSecretContractMisapplications int     `json:"max_secret_contract_misapplications"`
 }
 
 func DefaultBenchmarkGateThresholds() BenchmarkGateThresholds {
@@ -106,6 +184,7 @@ func DefaultBenchmarkGateThresholds() BenchmarkGateThresholds {
 		MaxTaxonomyRecallDrop: 0.05, MinTaxonomyCases: 5, MaxNewConfirmedNegatives: 0,
 		MaxPendingRateIncrease: 0.05, MaxStabilityDrop: 0.05,
 		MinChainClosureRate: 0.95, MaxChainExecutionFailed: 0, MaxUnfinishedRecovery: 0,
+		MaxHighHealthAlerts: -1, MaxMediumHealthAlerts: -1, MaxSecretContractMisapplications: -1,
 	}
 }
 
@@ -213,13 +292,23 @@ func EvaluateBenchmarkGate(current, baseline map[string]interface{}, thresholds 
 }
 
 func evaluateOperationalHealthGate(current, baseline map[string]interface{}, thresholds BenchmarkGateThresholds, result *BenchmarkGateResult) {
-	op, ok := current["operational_health"].(map[string]interface{})
-	if !ok || len(op) == 0 {
+	secretMisapps := int(benchmarkNumber(current["secret_contract_misapplications"]))
+	op, hasOp := current["operational_health"].(map[string]interface{})
+	if hasOp {
+		secretMisapps = max(secretMisapps, int(benchmarkNumber(op["secret_contract_misapplications"])))
+	}
+	result.Summary["secret_contract_misapplications"] = secretMisapps
+	if thresholds.MaxSecretContractMisapplications >= 0 && secretMisapps > thresholds.MaxSecretContractMisapplications {
+		result.Violations = append(result.Violations, fmt.Sprintf("非密钥漏洞误套密钥合同数 %d 超过门禁上限 %d", secretMisapps, thresholds.MaxSecretContractMisapplications))
+	}
+	if !hasOp || len(op) == 0 {
 		return
 	}
 	chainTotal := int(benchmarkNumber(op["business_chain_total"]))
 	execFailed := int(benchmarkNumber(op["business_chain_execution_failed"]))
 	recoveryIncomplete := int(benchmarkNumber(op["recovery_incomplete_count"]))
+	highAlerts := int(benchmarkNumber(op["high_health_alerts"]))
+	mediumAlerts := int(benchmarkNumber(op["medium_health_alerts"]))
 	closureRate, hasClosure := op["business_chain_closure_rate"].(float64)
 	if closureRate > 1.0 {
 		closureRate /= 100.0
@@ -229,6 +318,9 @@ func evaluateOperationalHealthGate(current, baseline map[string]interface{}, thr
 		"business_chain_closure_rate":     closureRate,
 		"business_chain_execution_failed": execFailed,
 		"recovery_incomplete_count":       recoveryIncomplete,
+		"high_health_alerts":              highAlerts,
+		"medium_health_alerts":            mediumAlerts,
+		"secret_contract_misapplications": secretMisapps,
 	}
 	if baseOp, ok := baseline["operational_health"].(map[string]interface{}); ok && len(baseOp) > 0 {
 		if baseClosure, ok := baseOp["business_chain_closure_rate"].(float64); ok && hasClosure {
@@ -255,6 +347,12 @@ func evaluateOperationalHealthGate(current, baseline map[string]interface{}, thr
 	}
 	if thresholds.MaxUnfinishedRecovery >= 0 && recoveryIncomplete > thresholds.MaxUnfinishedRecovery {
 		result.Violations = append(result.Violations, fmt.Sprintf("自动补证未完成数 %d 超过门禁上限 %d", recoveryIncomplete, thresholds.MaxUnfinishedRecovery))
+	}
+	if thresholds.MaxHighHealthAlerts >= 0 && highAlerts > thresholds.MaxHighHealthAlerts {
+		result.Violations = append(result.Violations, fmt.Sprintf("自检高危告警数 %d 超过门禁上限 %d", highAlerts, thresholds.MaxHighHealthAlerts))
+	}
+	if thresholds.MaxMediumHealthAlerts >= 0 && mediumAlerts > thresholds.MaxMediumHealthAlerts {
+		result.Violations = append(result.Violations, fmt.Sprintf("自检中危告警数 %d 超过门禁上限 %d", mediumAlerts, thresholds.MaxMediumHealthAlerts))
 	}
 }
 

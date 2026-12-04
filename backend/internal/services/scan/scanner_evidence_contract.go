@@ -15,10 +15,11 @@ import (
 )
 
 type findingEvidenceDecision struct {
-	Action        string
-	Reason        string
-	Missing       []string
-	ConfidenceCap float64
+	Action           string
+	Reason           string
+	Missing          []string
+	ConfidenceCap    float64
+	ContractOverride bool
 }
 
 type findingEvidencePolicy struct {
@@ -160,7 +161,11 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 		// candidate normalization pass. Rebuild exact, source-backed chain nodes
 		// at the final evidence boundary so a later truncated JSON node cannot
 		// overturn an Analyzer/Confirmer verdict.
+		priorChainNodes := findings[i].ChainNodes
 		findings[i].ChainNodes = ensureFindingChainNodes(findings[i])
+		if normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "confirmed" {
+			findings[i].ChainNodes = preserveSourceVerifiedChainNodes(priorChainNodes, findings[i].ChainNodes, findings[i])
+		}
 		findings[i].DataFlowPath = findings[i].ChainNodes
 		candidatePolicy := policy
 		candidatePolicy.AutoRejectUnproven = policy.autoRejectUnprovenForFinding(findings[i])
@@ -200,6 +205,15 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 			decision.Reason,
 			decision.Missing,
 		)
+		if decision.ContractOverride {
+			meta := parseFindingObject(findings[i].FindingMetadata)
+			meta["contract_override"] = true
+			if ec, ok := meta["evidence_contract"].(map[string]interface{}); ok {
+				ec["contract_override"] = true
+				meta["evidence_contract"] = ec
+			}
+			findings[i].FindingMetadata = marshalFindingObject(meta)
+		}
 		if decision.Action == "" || decision.Action == "pass" {
 			continue
 		}
@@ -346,11 +360,56 @@ func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy fi
 				ConfidenceCap: 0.55,
 			}
 		}
-		if !hasTool && !storageWrite && !findingSecretHasConcreteExposureEvidence(finding) {
+		if findingEligibleForHardcodedSecretGate(finding) && !hasTool && !storageWrite && !findingSecretHasConcreteExposureEvidence(finding) {
 			return findingEvidenceDecision{
 				Action:        "false_positive",
 				Reason:        "仅发现运行时敏感键名读取，未发现硬编码凭据或将敏感值输出到外部的泄露点",
 				Missing:       []string{"硬编码敏感值或明确的敏感信息泄露点"},
+				ConfidenceCap: 0.35,
+			}
+		}
+		return findingEvidenceDecision{Action: "pass"}
+	}
+
+	if findingUsesDirectCodeSnippetContract(key) {
+		if findingHasNegativeIdentity(finding) || findingHasExplicitNegativeVerdict(finding) {
+			return findingEvidenceDecision{
+				Action:        "false_positive",
+				Reason:        "AI 验证理由明确否定该漏洞，不能同时按已确认漏洞落库",
+				ConfidenceCap: 0.35,
+			}
+		}
+		missing := make([]string, 0, 3)
+		if !hasFile {
+			missing = append(missing, "file")
+		}
+		if !hasLine {
+			missing = append(missing, "line")
+		}
+		if !hasSnippet {
+			missing = append(missing, "code snippet")
+		}
+		if len(missing) > 0 {
+			action := "review"
+			confidenceCap := 0.55
+			if policy.AutoRejectUnproven && !findingHasExternalEvidenceGap(finding) {
+				action = "false_positive"
+				confidenceCap = 0.35
+			}
+			return findingEvidenceDecision{
+				Action:        action,
+				Reason:        "intrinsic or lifecycle weakness lacks file, line, or source snippet evidence",
+				Missing:       missing,
+				ConfidenceCap: confidenceCap,
+			}
+		}
+		verification := normalizeAgentVerificationStatus(finding.VerificationStatus)
+		if policy.AutoRejectUnproven && (verification == "" || verification == "unverified" || verification == "needs_review") &&
+			!findingHasExternalEvidenceGap(finding) {
+			return findingEvidenceDecision{
+				Action:        "false_positive",
+				Reason:        "完整自动审查后 Analyzer/Confirmer 仍未建立可落库的本地漏洞证据",
+				Missing:       []string{"可验证的本地漏洞证据"},
 				ConfidenceCap: 0.35,
 			}
 		}
@@ -412,6 +471,7 @@ func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy fi
 			action := "review"
 			reason := "logic vulnerability lacks a complete invariant and counterexample evidence contract"
 			confidenceCap := 0.68
+			contractOverride := false
 			if policy.AutoRejectUnproven && !findingHasExternalEvidenceGap(finding) &&
 				!strings.Contains(finding.MissingEvidence, "local_security_invariant_unresolved") &&
 				containsAnyString(missing, "file", "line", "code snippet", "business entry/object-or-state/sensitive-effect chain") {
@@ -419,11 +479,18 @@ func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy fi
 				reason = "完整自动审查后仍未证明业务入口、受保护对象/状态与敏感操作构成可利用逻辑链"
 				confidenceCap = 0.35
 			}
+			if action == "false_positive" && findingConfirmedVerdictGuardApplies(finding, false) {
+				action = "review"
+				reason = "已确认结论具备至少 2 个源码绑定调用链节点且无确定性反证，证据合同仅降级为待复核：" + reason
+				confidenceCap = 0.65
+				contractOverride = true
+			}
 			return findingEvidenceDecision{
-				Action:        action,
-				Reason:        reason,
-				Missing:       missing,
-				ConfidenceCap: confidenceCap,
+				Action:           action,
+				Reason:           reason,
+				Missing:          missing,
+				ConfidenceCap:    confidenceCap,
+				ContractOverride: contractOverride,
 			}
 		}
 		return findingEvidenceDecision{Action: "pass"}
@@ -451,6 +518,7 @@ func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy fi
 			action := "review"
 			reason := "code-level vulnerability lacks enough reproducible evidence"
 			confidenceCap := 0.55
+			contractOverride := false
 			scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
 			if hasSnippet && !findingHasCategorySinkEvidence(finding, key) {
 				action = "false_positive"
@@ -469,11 +537,18 @@ func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy fi
 				reason = "完整自动审查后仍未证明外部输入传播到对应危险函数"
 				confidenceCap = 0.35
 			}
+			if action == "false_positive" && findingConfirmedVerdictGuardApplies(finding, taintState.Defended) {
+				action = "review"
+				reason = "已确认结论具备至少 2 个源码绑定调用链节点且无确定性防御反证，证据合同仅降级为待复核：" + reason
+				confidenceCap = 0.65
+				contractOverride = true
+			}
 			return findingEvidenceDecision{
-				Action:        action,
-				Reason:        reason,
-				Missing:       missing,
-				ConfidenceCap: confidenceCap,
+				Action:           action,
+				Reason:           reason,
+				Missing:          missing,
+				ConfidenceCap:    confidenceCap,
+				ContractOverride: contractOverride,
 			}
 		}
 		if taintState.Defended {
@@ -859,4 +934,140 @@ func findingEvidenceText(finding models.Finding) string {
 		ToolRuleIDFromEvidence(finding.EvidenceJSON),
 		finding.FilePath,
 	}, " "))
+}
+
+func findingEligibleForHardcodedSecretGate(finding models.Finding) bool {
+	if findingHasExactCWE(finding, "200", "203", "204", "359", "460", "472", "476", "494", "602", "613", "620", "640", "662", "754", "755", "799", "829", "840", "1104", "1395") {
+		return false
+	}
+	if findingHasExactCWE(finding, "798", "321", "259", "522") {
+		return true
+	}
+	scannerLower := strings.ToLower(strings.TrimSpace(finding.Scanner))
+	if dedicatedSecretScanner(finding.Scanner) || strings.Contains(scannerLower, "硬编码密钥") {
+		return true
+	}
+	return strings.TrimSpace(finding.CWE) == ""
+}
+
+func findingUsesDirectCodeSnippetContract(key string) bool {
+	switch key {
+	case "class:credential_lifecycle", "class:user_enumeration", "class:supply_chain_untrusted_inclusion":
+		return true
+	default:
+		return false
+	}
+}
+
+func findingConfirmedVerdictGuardApplies(finding models.Finding, hasDeterministicCounterproof bool) bool {
+	if hasDeterministicCounterproof || isChangeRiskTestPath(finding.FilePath) {
+		return false
+	}
+	if normalizeAgentVerificationStatus(finding.VerificationStatus) != "confirmed" {
+		return false
+	}
+	if findingHasNegativeIdentity(finding) || findingHasExplicitNegativeVerdict(finding) {
+		return false
+	}
+	return countSourceVerifiedChainNodes(finding) >= 2
+}
+
+func countSourceVerifiedChainNodes(finding models.Finding) int {
+	nodes := modelChainNodesToAgent(firstNonEmpty(finding.ChainNodes, finding.DataFlowPath))
+	if len(nodes) < 2 {
+		return 0
+	}
+	repoEvidence := repositoryEvidenceFromMetadata(finding.FindingMetadata)
+	findingPath := normalizeRelativePath(finding.FilePath)
+	count := 0
+	for _, node := range nodes {
+		evidence := strings.TrimSpace(node.Evidence)
+		if evidence == "" || nonExecutableEvidenceLine(evidence) {
+			continue
+		}
+		matched := false
+		if strings.TrimSpace(node.FunctionCode) != "" && flowEvidenceMatchesSource(evidence, node.FunctionCode) {
+			matched = true
+		}
+		nodePath := normalizeRelativePath(node.FilePath)
+		if !matched && (nodePath == "" || nodePath == findingPath) {
+			for _, candidateSrc := range []string{finding.FunctionCode, finding.CodeSnippet, finding.CodeContext} {
+				if strings.TrimSpace(candidateSrc) != "" && flowEvidenceMatchesSource(evidence, candidateSrc) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched && repoEvidence != nil {
+			for _, ref := range repoEvidence.References {
+				if (nodePath == "" || normalizeRelativePath(ref.FilePath) == nodePath) &&
+					strings.TrimSpace(ref.Code) != "" && flowEvidenceMatchesSource(evidence, ref.Code) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			count++
+		}
+	}
+	return count
+}
+
+func preserveSourceVerifiedChainNodes(priorRaw, rebuiltRaw string, finding models.Finding) string {
+	priorNodes := modelChainNodesToAgent(priorRaw)
+	if len(priorNodes) == 0 {
+		return rebuiltRaw
+	}
+	rebuiltNodes := modelChainNodesToAgent(rebuiltRaw)
+	seen := make(map[string]bool, len(rebuiltNodes))
+	for _, n := range rebuiltNodes {
+		key := strings.ToLower(strings.TrimSpace(n.Role)) + "|" + normalizeRelativePath(n.FilePath) + "|" + normalizeSourceText(n.Evidence)
+		seen[key] = true
+	}
+	repoEvidence := repositoryEvidenceFromMetadata(finding.FindingMetadata)
+	findingPath := normalizeRelativePath(finding.FilePath)
+	changed := false
+	for _, node := range priorNodes {
+		evidence := strings.TrimSpace(node.Evidence)
+		if evidence == "" || nonExecutableEvidenceLine(evidence) {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(node.Role)) + "|" + normalizeRelativePath(firstNonEmpty(node.FilePath, finding.FilePath)) + "|" + normalizeSourceText(evidence)
+		if seen[key] {
+			continue
+		}
+		matched := false
+		if strings.TrimSpace(node.FunctionCode) != "" && flowEvidenceMatchesSource(evidence, node.FunctionCode) {
+			matched = true
+		}
+		nodePath := normalizeRelativePath(node.FilePath)
+		if !matched && (nodePath == "" || nodePath == findingPath) {
+			for _, candidateSrc := range []string{finding.FunctionCode, finding.CodeSnippet, finding.CodeContext} {
+				if strings.TrimSpace(candidateSrc) != "" && flowEvidenceMatchesSource(evidence, candidateSrc) {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched && repoEvidence != nil {
+			for _, ref := range repoEvidence.References {
+				if (nodePath == "" || normalizeRelativePath(ref.FilePath) == nodePath) &&
+					strings.TrimSpace(ref.Code) != "" && flowEvidenceMatchesSource(evidence, ref.Code) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			node.FilePath = firstNonEmpty(node.FilePath, finding.FilePath)
+			rebuiltNodes = append(rebuiltNodes, node)
+			seen[key] = true
+			changed = true
+		}
+	}
+	if !changed {
+		return rebuiltRaw
+	}
+	return agentChainNodesJSON(rebuiltNodes)
 }

@@ -11,18 +11,34 @@ import (
 	"gorm.io/gorm"
 )
 
+// scanEvaluationFindingColumns projects all lightweight Finding columns read by
+// updateAgentQualityMetrics, recordScanHealth, and runBenchmarkRegressionWithFindings,
+// omitting multi-hundred-KB TOAST columns (code_context, function_code, poc,
+// poc_code, fix_code, data_flow, chain_nodes).
+var scanEvaluationFindingColumns = []string{
+	"id", "created_at", "updated_at", "project_id", "scan_task_id",
+	"file_path", "line_number", "end_line",
+	"function_name", "function_start_line", "function_end_line", "class_name",
+	"severity", "dimension", "scanner", "cwe", "cve", "category", "title",
+	"vulnerability_type", "description", "source", "sink", "source_variable", "code_snippet",
+	"status", "verification_status", "verification_reason", "verification_method",
+	"confidence", "confidence_tier", "evidence_grade", "is_verified",
+	"matched_rule_code", "fingerprint", "missing_evidence", "finding_metadata",
+	"evidence_json", "tags",
+}
+
 func finalizeScanEvaluation(db *gorm.DB, task *models.ScanTask) {
 	if db == nil || task == nil {
 		return
 	}
 	var findings []models.Finding
-	if err := db.Where("project_id = ? AND scan_task_id = ?", task.ProjectID, task.ID).Find(&findings).Error; err != nil {
+	if err := db.Select(scanEvaluationFindingColumns).Where("project_id = ? AND scan_task_id = ?", task.ProjectID, task.ID).Find(&findings).Error; err != nil {
 		log.Printf("[Scan %s] load findings for evaluation failed: %v", task.ID, err)
 		return
 	}
 	updateAgentQualityMetrics(db, task, findings)
 	recordScanHealth(db, task, findings)
-	if _, metrics, err := runBenchmarkRegressionWithFindings(db, task, findings); err != nil {
+	if _, metrics, err := runBenchmarkRegressionInternal(db, task, findings, true, true); err != nil {
 		recordScanWarning(db, task, fmt.Sprintf("基准回归失败：%v", err))
 	} else {
 		recordBenchmarkRegressionEvent(db, task, metrics)
@@ -30,14 +46,14 @@ func finalizeScanEvaluation(db *gorm.DB, task *models.ScanTask) {
 }
 
 func RunBenchmarkRegression(db *gorm.DB, task *models.ScanTask) (*models.BenchmarkRun, map[string]interface{}, error) {
-	return runBenchmarkRegressionInternal(db, task, nil, false)
+	return runBenchmarkRegressionInternal(db, task, nil, false, false)
 }
 
 func runBenchmarkRegressionWithFindings(db *gorm.DB, task *models.ScanTask, findings []models.Finding) (*models.BenchmarkRun, map[string]interface{}, error) {
-	return runBenchmarkRegressionInternal(db, task, findings, true)
+	return runBenchmarkRegressionInternal(db, task, findings, true, false)
 }
 
-func runBenchmarkRegressionInternal(db *gorm.DB, task *models.ScanTask, findings []models.Finding, findingsLoaded bool) (*models.BenchmarkRun, map[string]interface{}, error) {
+func runBenchmarkRegressionInternal(db *gorm.DB, task *models.ScanTask, findings []models.Finding, findingsLoaded, narrowProjection bool) (*models.BenchmarkRun, map[string]interface{}, error) {
 	if db == nil || task == nil || strings.TrimSpace(task.ProjectID) == "" {
 		return nil, nil, nil
 	}
@@ -54,9 +70,13 @@ func runBenchmarkRegressionInternal(db *gorm.DB, task *models.ScanTask, findings
 		return nil, nil, err
 	}
 	if !findingsLoaded {
-		if err := db.Where("project_id = ? AND scan_task_id = ?", task.ProjectID, task.ID).Find(&findings).Error; err != nil {
+		if err := db.Select(scanEvaluationFindingColumns).Where("project_id = ? AND scan_task_id = ?", task.ProjectID, task.ID).Find(&findings).Error; err != nil {
 			return nil, nil, err
 		}
+		narrowProjection = true
+	}
+	if narrowProjection {
+		hydrateBenchmarkAnchorFunctionCode(db, task, cases, findings)
 	}
 	// A metering gap must not become zero cost or prevent quality evaluation.
 	costErr := loadBenchmarkTokenUsage(db, task)
@@ -463,4 +483,53 @@ func recordBenchmarkRegressionEvent(db *gorm.DB, task *models.ScanTask, metrics 
 	falsePositives := fmt.Sprintf("%v", metrics["false_positives"])
 	recordAgentEvent(db, task.ID, "benchmark", "evaluator", "Benchmark Evaluator", "reporting", "", "completed",
 		"基准回归已完成：候选召回率="+candidateRecall+"，正式召回率="+confirmedRecall+"，已知负例误报数="+falsePositives+fmt.Sprintf("，基线外待核验=%v，不适用样本=%v", metrics["unlabeled_findings"], metrics["inapplicable_cases"]), metrics)
+}
+
+// hydrateBenchmarkAnchorFunctionCode loads function_code only for the handful of
+// findings whose file matches a benchmark case with EntryAnchor/EffectAnchor, so
+// normal scans with 0 anchor cases read zero function_code TOAST rows.
+func hydrateBenchmarkAnchorFunctionCode(db *gorm.DB, task *models.ScanTask, cases []models.BenchmarkCase, findings []models.Finding) {
+	if db == nil || task == nil || len(cases) == 0 || len(findings) == 0 {
+		return
+	}
+	var anchorCases []models.BenchmarkCase
+	for _, c := range cases {
+		if strings.TrimSpace(c.EntryAnchor) != "" || strings.TrimSpace(c.EffectAnchor) != "" {
+			anchorCases = append(anchorCases, c)
+		}
+	}
+	if len(anchorCases) == 0 {
+		return
+	}
+	var ids []string
+	indexByID := map[string][]int{}
+	for i := range findings {
+		if findings[i].ID == "" || findings[i].FunctionCode != "" {
+			continue
+		}
+		for _, c := range anchorCases {
+			if c.FilePath == "" || benchmarkPathMatches(c.FilePath, findings[i].FilePath) {
+				if _, seen := indexByID[findings[i].ID]; !seen {
+					ids = append(ids, findings[i].ID)
+				}
+				indexByID[findings[i].ID] = append(indexByID[findings[i].ID], i)
+				break
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	var rows []struct {
+		ID           string `gorm:"column:id"`
+		FunctionCode string `gorm:"column:function_code"`
+	}
+	if db.Model(&models.Finding{}).Select("id", "function_code").Where("scan_task_id = ? AND id IN ?", task.ID, ids).Scan(&rows).Error != nil {
+		return
+	}
+	for _, row := range rows {
+		for _, idx := range indexByID[row.ID] {
+			findings[idx].FunctionCode = row.FunctionCode
+		}
+	}
 }

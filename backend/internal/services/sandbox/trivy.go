@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -196,7 +198,9 @@ func localizeTrivyDependencyFinding(finding *ToolFinding) {
 			fixLocation = fmt.Sprintf("%s 第 %d 行的依赖声明", target, finding.LineNumber)
 		}
 	}
-	if fixed := strings.TrimSpace(finding.FixedVersion); fixed != "" {
+	fixed := selectApplicableFixedVersions(finding.InstalledVersion, finding.FixedVersion)
+	finding.FixedVersion = fixed
+	if fixed != "" {
 		finding.Suggestion = fmt.Sprintf(
 			"请修改 %s，将 %s 从 %s 升级到 Trivy 给出的已修复版本 %s（或经兼容性验证的更高版本），随后重新生成依赖锁定文件、执行回归测试并运行 Trivy 复扫。",
 			fixLocation,
@@ -211,6 +215,175 @@ func localizeTrivyDependencyFinding(finding *ToolFinding) {
 			advisory,
 		)
 	}
+}
+
+type trivySemVer struct {
+	nums       [4]int
+	prerelease string
+	raw        string
+}
+
+var (
+	trivyDistroMetaPattern = regexp.MustCompile(`(?i)(?:ubuntu|deb|el\d|amzn|fc\d|alpine|apk)`)
+	trivyDistroPrePattern  = regexp.MustCompile(`(?i)(?:ubuntu|deb|el\d|amzn|fc\d|alpine|^r\d+$|^\d+$)`)
+)
+
+func parseComparableTrivySemVer(raw string) (trivySemVer, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.ContainsAny(trimmed, ": <>~^*=|") {
+		return trivySemVer{}, false
+	}
+	normalized := trimmed
+	if (normalized[0] == 'v' || normalized[0] == 'V') && len(normalized) > 1 && normalized[1] >= '0' && normalized[1] <= '9' {
+		normalized = normalized[1:]
+	}
+	beforeBuild, buildMeta, hasBuild := strings.Cut(normalized, "+")
+	if hasBuild && (buildMeta == "" || trivyDistroMetaPattern.MatchString(buildMeta)) {
+		return trivySemVer{}, false
+	}
+	core, prerelease, hasPre := strings.Cut(beforeBuild, "-")
+	if hasPre && (prerelease == "" || trivyDistroPrePattern.MatchString(prerelease)) {
+		return trivySemVer{}, false
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) >= 3 {
+		switch strings.ToLower(parts[len(parts)-1]) {
+		case "release", "final", "ga":
+			parts = parts[:len(parts)-1]
+		}
+	}
+	if len(parts) < 2 || len(parts) > 4 {
+		return trivySemVer{}, false
+	}
+	var parsed trivySemVer
+	parsed.raw = trimmed
+	parsed.prerelease = prerelease
+	for i, part := range parts {
+		if part == "" {
+			return trivySemVer{}, false
+		}
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return trivySemVer{}, false
+			}
+		}
+		val, err := strconv.Atoi(part)
+		if err != nil || val < 0 {
+			return trivySemVer{}, false
+		}
+		parsed.nums[i] = val
+	}
+	return parsed, true
+}
+
+func compareTrivySemVer(left, right trivySemVer) int {
+	for i := 0; i < len(left.nums); i++ {
+		if left.nums[i] < right.nums[i] {
+			return -1
+		}
+		if left.nums[i] > right.nums[i] {
+			return 1
+		}
+	}
+	if left.prerelease == right.prerelease {
+		return 0
+	}
+	if left.prerelease == "" {
+		return 1
+	}
+	if right.prerelease == "" {
+		return -1
+	}
+	leftIDs := strings.Split(left.prerelease, ".")
+	rightIDs := strings.Split(right.prerelease, ".")
+	limit := minTrivyInt(len(leftIDs), len(rightIDs))
+	for i := 0; i < limit; i++ {
+		if leftIDs[i] == rightIDs[i] {
+			continue
+		}
+		lNum, lErr := strconv.Atoi(leftIDs[i])
+		rNum, rErr := strconv.Atoi(rightIDs[i])
+		switch {
+		case lErr == nil && rErr == nil:
+			if lNum < rNum {
+				return -1
+			}
+			return 1
+		case lErr == nil && rErr != nil:
+			return -1
+		case lErr != nil && rErr == nil:
+			return 1
+		default:
+			if leftIDs[i] < rightIDs[i] {
+				return -1
+			}
+			return 1
+		}
+	}
+	if len(leftIDs) < len(rightIDs) {
+		return -1
+	}
+	if len(leftIDs) > len(rightIDs) {
+		return 1
+	}
+	return 0
+}
+
+func selectApplicableFixedVersions(installedVersion, fixedVersionCSV string) string {
+	trimmedFixed := strings.TrimSpace(fixedVersionCSV)
+	if trimmedFixed == "" {
+		return ""
+	}
+	if strings.TrimSpace(installedVersion) == "" {
+		return trimmedFixed
+	}
+	installed, ok := parseComparableTrivySemVer(installedVersion)
+	if !ok {
+		return trimmedFixed
+	}
+	rawParts := strings.Split(trimmedFixed, ",")
+	candidates := make([]trivySemVer, 0, len(rawParts))
+	for _, part := range rawParts {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		cand, valid := parseComparableTrivySemVer(token)
+		if !valid {
+			return trimmedFixed
+		}
+		candidates = append(candidates, cand)
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	applicable := make([]trivySemVer, 0, len(candidates))
+	for _, cand := range candidates {
+		if compareTrivySemVer(cand, installed) >= 0 {
+			applicable = append(applicable, cand)
+		}
+	}
+	if len(applicable) == 0 {
+		return ""
+	}
+	sort.SliceStable(applicable, func(i, j int) bool {
+		return compareTrivySemVer(applicable[i], applicable[j]) < 0
+	})
+	for _, cand := range applicable {
+		if cand.nums[0] == installed.nums[0] {
+			return cand.raw
+		}
+	}
+	var higher []string
+	seen := map[string]bool{}
+	for _, cand := range applicable {
+		key := strings.ToLower(cand.raw)
+		if !seen[key] {
+			seen[key] = true
+			higher = append(higher, cand.raw)
+		}
+	}
+	return strings.Join(higher, ", ")
 }
 
 func trivyDependencyChineseTitle(packageName, advisoryTitle, advisoryID string) string {

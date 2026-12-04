@@ -23,10 +23,13 @@ func findingEvidenceContract(f FindingInput) string {
 		return "authorization"
 	case "CWE-840", "CWE-841", "CWE-837", "CWE-799", "CWE-662", "CWE-472", "CWE-915", "CWE-362", "CWE-367":
 		return "business_state"
-	case "CWE-16", "CWE-256", "CWE-295", "CWE-312", "CWE-319", "CWE-321", "CWE-325", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-347", "CWE-489", "CWE-614", "CWE-759", "CWE-760", "CWE-780", "CWE-798", "CWE-916", "CWE-1004":
+	case "CWE-16", "CWE-256", "CWE-295", "CWE-312", "CWE-319", "CWE-321", "CWE-325", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-347", "CWE-489", "CWE-614", "CWE-759", "CWE-760", "CWE-780", "CWE-798", "CWE-916", "CWE-1004", "CWE-1104", "CWE-1395":
 		return "intrinsic"
 	case "CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-74", "CWE-77", "CWE-78", "CWE-79", "CWE-90", "CWE-91", "CWE-93", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-117", "CWE-434", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-918", "CWE-943", "CWE-1336":
 		return "taint"
+	}
+	if isDependencyWeaknessFinding(f) {
+		return "intrinsic"
 	}
 	text := strings.ToLower(strings.Join([]string{f.CWE, f.Title, f.Category, f.VulnerabilityType}, " "))
 	if textContainsAnyAgent(text, "nosql", "nosql注入", "nosql 注入") {
@@ -61,5 +64,5 @@ func findingUsesIntrinsicEvidence(f FindingInput) bool {
 	// to control that secret. Keep intrinsic facet applicability while the disclosure
 	// contract still requires source and sink.
 	cwe := strings.ToUpper(strings.TrimSpace(f.CWE))
-	return contract == "intrinsic" || (contract == "disclosure" && (cwe == "CWE-532" || cwe == "CWE-598"))
+	return contract == "intrinsic" || isDependencyWeaknessFinding(f) || (contract == "disclosure" && (cwe == "CWE-532" || cwe == "CWE-598"))
 }

@@ -17,9 +17,177 @@ type completionTokensContextKey struct{}
 const CompletionRecoveryPolicy = "sec-completion-recovery-v14-escalate-to-standard-before-no-thinking"
 
 const (
-	completionRecoveryStateLimit = 4096
-	completionRecoveryStateTTL   = 12 * time.Hour
+	completionRecoveryStateLimit     = 4096
+	completionRecoveryStateTTL       = 12 * time.Hour
+	adaptiveThinkingDisableThreshold = 2
 )
+
+type adaptiveThinkingState struct {
+	consecutiveEmpty int
+	updated          time.Time
+}
+
+var adaptiveThinkingStates = struct {
+	sync.Mutex
+	entries map[string]adaptiveThinkingState
+}{entries: make(map[string]adaptiveThinkingState)}
+
+func adaptiveThinkingScope(ctx context.Context, adapter LLMAdapter) string {
+	taskID := strings.TrimSpace(llmTaskID(ctx))
+	stage := strings.TrimSpace(llmRequestMetadata(ctx).Stage)
+	if !supportsCompatibleCompletionRecovery(adapter) || taskID == "" || taskID == "unscoped" || stage == "" {
+		return ""
+	}
+	modelKey := ""
+	if oa := unwrapOpenAIAdapter(adapter); oa != nil && strings.TrimSpace(oa.model) != "" {
+		modelKey = oa.Name() + "|" + strings.TrimSpace(oa.baseURL) + "|" + strings.TrimSpace(oa.model)
+	} else {
+		modelKey = completionRecoveryAdapterIdentity(ctx, adapter)
+	}
+	if modelKey == "" {
+		return ""
+	}
+	raw, _ := json.Marshal([]string{"adaptive-thinking-v1", taskID, stage, modelKey})
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
+}
+
+func adaptiveThinkingConsecutiveCount(scope string) int {
+	if scope == "" {
+		return 0
+	}
+	adaptiveThinkingStates.Lock()
+	defer adaptiveThinkingStates.Unlock()
+	state, ok := adaptiveThinkingStates.entries[scope]
+	if !ok {
+		return 0
+	}
+	if time.Since(state.updated) > completionRecoveryStateTTL {
+		delete(adaptiveThinkingStates.entries, scope)
+		return 0
+	}
+	return state.consecutiveEmpty
+}
+
+func recordAdaptiveThinkingExhaustion(scope string) int {
+	if scope == "" {
+		return 0
+	}
+	adaptiveThinkingStates.Lock()
+	defer adaptiveThinkingStates.Unlock()
+	now := time.Now()
+	for key, entry := range adaptiveThinkingStates.entries {
+		if now.Sub(entry.updated) > completionRecoveryStateTTL {
+			delete(adaptiveThinkingStates.entries, key)
+		}
+	}
+	state := adaptiveThinkingStates.entries[scope]
+	state.consecutiveEmpty++
+	state.updated = now
+	adaptiveThinkingStates.entries[scope] = state
+	if len(adaptiveThinkingStates.entries) > completionRecoveryStateLimit {
+		oldestKey, oldest := "", now
+		for key, entry := range adaptiveThinkingStates.entries {
+			if oldestKey == "" || entry.updated.Before(oldest) {
+				oldestKey, oldest = key, entry.updated
+			}
+		}
+		delete(adaptiveThinkingStates.entries, oldestKey)
+	}
+	return state.consecutiveEmpty
+}
+
+func resetAdaptiveThinkingExhaustion(scope string, force bool) {
+	if scope == "" {
+		return
+	}
+	adaptiveThinkingStates.Lock()
+	defer adaptiveThinkingStates.Unlock()
+	state, ok := adaptiveThinkingStates.entries[scope]
+	if !ok {
+		return
+	}
+	if !force && state.consecutiveEmpty >= adaptiveThinkingDisableThreshold {
+		return
+	}
+	delete(adaptiveThinkingStates.entries, scope)
+}
+
+func shouldAdaptivePreDisableThinking(ctx context.Context, adapter LLMAdapter, adaptiveScope, route string) (bool, int) {
+	if adaptiveScope == "" || !strings.EqualFold(strings.TrimSpace(llmRequestMetadata(ctx).Stage), "business_chain_audit") {
+		return false, 0
+	}
+	if thinkingDisabledRequested(ctx) || adapterRouteThinkingSwitchUnusable(adapter, route) {
+		return false, 0
+	}
+	count := adaptiveThinkingConsecutiveCount(adaptiveScope)
+	return count >= adaptiveThinkingDisableThreshold, count
+}
+
+func isTransientStreamTransportError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	raw := err.Error()
+	if strings.Contains(raw, "checkpoint_write_failed:") || strings.Contains(raw, "gateway_content_reset:") {
+		return false
+	}
+	if IsContextOverflow(err) || IsFatalLLMProviderError(err) {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	for _, marker := range []string{
+		"read tcp",
+		"connection reset",
+		"forcibly closed",
+		"wsarecv",
+		"unexpected eof",
+		"server sent goaway",
+		"client connection lost",
+		"stream error:",
+		"broken pipe",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func callWithMidStreamTransportRetry(ctx context.Context, adapter LLMAdapter, messages []Message, call func(context.Context, LLMAdapter, []Message) (string, error)) (string, error) {
+	response, err := call(ctx, adapter, messages)
+	if err == nil || ctx.Err() != nil || isTransientLLMError(err) || !isTransientStreamTransportError(err) {
+		return response, err
+	}
+	delays := llmTransientRetryDelays
+	for retry := 0; retry < len(delays); retry++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		delay := delays[retry]
+		metadata := llmRequestMetadata(ctx)
+		providerName := "llm"
+		if adapter != nil {
+			providerName = adapter.Name()
+		}
+		log.Printf("[LLM retry] task=%s stage=%s unit=%s provider=%s transient_stream_error=%q attempt=%d/%d delay=%s", llmTaskID(ctx), metadata.Stage, metadata.UnitID, providerName, compactLLMLogError(err), retry+2, len(delays)+1, delay)
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return "", ctx.Err()
+		case <-timer.C:
+		}
+		if observed, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation); ok && observed != nil {
+			observed.truncated = false
+			observed.reasoningChars = 0
+		}
+		response, err = call(ctx, adapter, messages)
+		if err == nil || ctx.Err() != nil || isTransientLLMError(err) || !isTransientStreamTransportError(err) {
+			return response, err
+		}
+	}
+	return response, err
+}
 
 type completionRecoveryState struct {
 	highest    int
@@ -337,7 +505,16 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=budget_inherited output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, inherited)
 		output = inherited
 	}
-	reuseDirect := remembered.directJSON && output >= standard && thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
+	adaptiveScope := adaptiveThinkingScope(ctx, adapter)
+	adaptivePreDisabled, adaptiveCount := false, 0
+	if scope != "" {
+		adaptivePreDisabled, adaptiveCount = shouldAdaptivePreDisableThinking(ctx, adapter, adaptiveScope, route)
+	}
+	reuseDirect := ((remembered.directJSON && output >= standard) || adaptivePreDisabled) &&
+		thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
+	if adaptivePreDisabled && reuseDirect {
+		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=adaptive_thinking_predisabled consecutive=%d output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, adaptiveCount, output)
+	}
 	if _, overridden := requestTemperatureOverride(ctx); remembered.runaway && !overridden {
 		// A new trajectory also gets the largest budget the timeout allows.
 		ctx = withRunawayResample(ctx)
@@ -351,6 +528,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	// thinkingFirstTried: the empty-truncation thinking-disabled retry was
 	// sent; thinkingFirstPending: its reply is the one being handled now.
 	thinkingFirstTried, thinkingFirstPending := false, false
+	attempt1EmptyThinkingFirst := false
 	for attempt := 0; ; attempt++ {
 		requestCtx := ctx
 		if reuseDirect {
@@ -367,7 +545,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 		noteLLMRecoveryAttempt(requestCtx)
 		observedCtx, observation := observeCompletion(requestCtx)
 		callStart := time.Now()
-		response, err := call(observedCtx, adapter, messages)
+		response, err := callWithMidStreamTransportRetry(observedCtx, adapter, messages, call)
 		noteLLMCallFallbackDuration(requestCtx, time.Since(callStart))
 		truncated := observation.truncated || errors.Is(err, errEmptyCompletionTruncated)
 		reasoningSpent := observation.reasoningChars > 0 || observation.reportedReasoningTokens != nil && *observation.reportedReasoningTokens > 0
@@ -400,6 +578,10 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 					markRouteThinkingSwitchUnusable(oa)
 				}
 				markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+			}
+			if adaptivePreDisabled {
+				resetAdaptiveThinkingExhaustion(adaptiveScope, true)
+				adaptivePreDisabled = false
 			}
 			updateCompletionRecovery(scope, func(s *completionRecoveryState) { s.directJSON = false })
 			if err != nil && !completionLimitRejected(err) && !thinkingParameterRejected(err) {
@@ -474,6 +656,13 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 				effectiveReasoning = 0
 			}
 			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning, allDialectsExhausted)
+			recoveredEmptyViaThinkingFirst := err == nil && !truncated && (!reasoningSpent || allowEffortReasoning) &&
+				(structuredCompletionJSON(response) || strings.TrimSpace(response) != "")
+			if attempt1EmptyThinkingFirst && recoveredEmptyViaThinkingFirst && !adapterRouteThinkingSwitchUnusable(adapter, route) {
+				newCount := recordAdaptiveThinkingExhaustion(adaptiveScope)
+				log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=adaptive_thinking_exhaustion_recorded consecutive=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, newCount)
+			}
+			attempt1EmptyThinkingFirst = false
 			if output >= standard && err == nil && !truncated && (!reasoningSpent || allowEffortReasoning) && structuredCompletionJSON(response) {
 				updateCompletionRecovery(scope, func(s *completionRecoveryState) {
 					s.directJSON = true
@@ -559,8 +748,14 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			// Below standard, even reasoning-only exhaustion teaches the stage to
 			// raise its starting budget up to standard (32768) before disabling thinking.
 			recordStageFirstAttempt(stageScope, output, truncated)
+			if !truncated && strings.TrimSpace(response) != "" {
+				resetAdaptiveThinkingExhaustion(adaptiveScope, false)
+			}
 		}
 		if thinkingFirst {
+			if attempt == 0 && strings.TrimSpace(response) == "" {
+				attempt1EmptyThinkingFirst = true
+			}
 			thinkingFirstTried, thinkingFirstPending = true, true
 			ctx = withThinkingDisabled(ctx)
 			prior = response
@@ -739,7 +934,7 @@ func recoveryRequestFailureKind(err error) string {
 	if isProviderRequestTimeout(err) {
 		return "provider_timeout"
 	}
-	if IsRetryableGatewayError(err) || isTransientLLMError(err) {
+	if IsRetryableGatewayError(err) || isTransientLLMError(err) || isTransientStreamTransportError(err) {
 		return "gateway_or_transport"
 	}
 	return "provider_error"

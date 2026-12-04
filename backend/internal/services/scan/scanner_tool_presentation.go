@@ -333,11 +333,16 @@ func ToolFindingTypeFromEvidence(evidenceJSON string) string {
 }
 
 func toolDependencyIdentityFromEvidence(evidenceJSON string) (packageName, version string) {
+	pkg, installed, _ := toolDependencyMetadataFromEvidence(evidenceJSON)
+	return pkg, installed
+}
+
+func toolDependencyMetadataFromEvidence(evidenceJSON string) (packageName, installedVersion, fixedVersion string) {
 	var evidence toolFindingEvidence
 	if json.Unmarshal([]byte(strings.TrimSpace(evidenceJSON)), &evidence) != nil {
-		return "", ""
+		return "", "", ""
 	}
-	return strings.TrimSpace(evidence.PackageName), strings.TrimSpace(evidence.Version)
+	return strings.TrimSpace(evidence.PackageName), strings.TrimSpace(evidence.Version), strings.TrimSpace(evidence.FixedVersion)
 }
 
 func restoredToolEvidenceJSON(scanner, ruleID, title, description, suggestion string) string {
@@ -345,14 +350,21 @@ func restoredToolEvidenceJSON(scanner, ruleID, title, description, suggestion st
 }
 
 func restoredToolEvidenceJSONWithType(scanner, findingType, ruleID, title, description, suggestion string) string {
+	return restoredToolEvidenceJSONWithPackage(scanner, findingType, ruleID, "", "", "", title, description, suggestion)
+}
+
+func restoredToolEvidenceJSONWithPackage(scanner, findingType, ruleID, pkgName, installedVer, fixedVer, title, description, suggestion string) string {
 	if !isImmutableExternalScanner(scanner) {
 		return ""
 	}
 	findingType = inferRestoredToolFindingType(scanner, findingType, ruleID, title)
 	evidence, _ := json.Marshal(toolFindingEvidence{
-		Tool:        strings.TrimSpace(scanner),
-		FindingType: findingType,
-		RuleID:      strings.TrimSpace(ruleID),
+		Tool:         strings.TrimSpace(scanner),
+		FindingType:  findingType,
+		RuleID:       strings.TrimSpace(ruleID),
+		PackageName:  strings.TrimSpace(pkgName),
+		Version:      strings.TrimSpace(installedVer),
+		FixedVersion: strings.TrimSpace(fixedVer),
 		Original: &originalToolPresentation{
 			Title: title, Description: description, Suggestion: suggestion,
 		},

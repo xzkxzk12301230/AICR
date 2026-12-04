@@ -65,9 +65,12 @@ type ScanHealthChange struct {
 }
 
 type ScanHealthStage struct {
-	Name            string  `json:"name"`
-	Minutes         float64 `json:"minutes"`
-	PreviousMinutes float64 `json:"previous_minutes"`
+	Name                string  `json:"name"`
+	Minutes             float64 `json:"minutes"`
+	PreviousMinutes     float64 `json:"previous_minutes"`
+	ActiveMinutes       float64 `json:"active_minutes,omitempty"`
+	UpstreamWaitMinutes float64 `json:"upstream_wait_minutes,omitempty"`
+	SpanMinutes         float64 `json:"span_minutes,omitempty"`
 }
 
 type ScanHealthChains struct {
@@ -120,6 +123,7 @@ type ScanHealthReport struct {
 	OpenGaps                 []ScanHealthCount    `json:"open_gap_categories,omitempty"`
 	IntegrityReopen          ScanHealthCount      `json:"integrity_reopened"`
 	IntegrityClosed          ScanHealthCount      `json:"integrity_later_closed"`
+	ContractOverrides        ScanHealthCount      `json:"contract_overrides"`
 	MultiCategoryCoexistence ScanHealthCount      `json:"multi_category_coexistence"`
 	DeploymentFactsChecklist []ScanHealthFactItem `json:"deployment_facts_checklist,omitempty"`
 	Changes                  []ScanHealthChange   `json:"verdict_changes,omitempty"`
@@ -134,24 +138,31 @@ const (
 	healthChanges  = 40
 )
 
+type scanHealthStageTiming struct {
+	active float64
+	span   float64
+	wait   float64
+}
+
 // scanHealthFacts is one scan reduced to what the report compares.
 type scanHealthFacts struct {
-	verdicts        map[string]map[string]int  // class -> verdict -> count
-	locations       map[string]string          // location|class -> verdict
-	cwes            map[string]map[string]bool // location -> CWEs reported there
-	recovery        map[string]*ScanHealthCount
-	openGaps        map[string]*ScanHealthCount
-	reopened        ScanHealthCount
-	integrityClosed ScanHealthCount
-	coexistence     ScanHealthCount
-	factItems       map[string]*ScanHealthFactItem
-	repeated        ScanHealthCount
-	chains          ScanHealthChains
-	chainGaps       map[string]*ScanHealthCount
-	localChainGaps  map[string]*ScanHealthCount
-	unknownDim      map[string]*ScanHealthCount
-	lookups         map[string]*ScanHealthCount
-	stages          map[string]float64
+	verdicts          map[string]map[string]int  // class -> verdict -> count
+	locations         map[string]string          // location|class -> verdict
+	cwes              map[string]map[string]bool // location -> CWEs reported there
+	recovery          map[string]*ScanHealthCount
+	openGaps          map[string]*ScanHealthCount
+	reopened          ScanHealthCount
+	integrityClosed   ScanHealthCount
+	contractOverrides ScanHealthCount
+	coexistence       ScanHealthCount
+	factItems         map[string]*ScanHealthFactItem
+	repeated          ScanHealthCount
+	chains            ScanHealthChains
+	chainGaps         map[string]*ScanHealthCount
+	localChainGaps    map[string]*ScanHealthCount
+	unknownDim        map[string]*ScanHealthCount
+	lookups           map[string]*ScanHealthCount
+	stages            map[string]scanHealthStageTiming
 }
 
 func healthVerdict(f models.Finding) string {
@@ -302,8 +313,9 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		recovery: map[string]*ScanHealthCount{}, openGaps: map[string]*ScanHealthCount{},
 		factItems: map[string]*ScanHealthFactItem{},
 		chainGaps: map[string]*ScanHealthCount{}, localChainGaps: map[string]*ScanHealthCount{}, unknownDim: map[string]*ScanHealthCount{},
-		lookups: map[string]*ScanHealthCount{}, stages: map[string]float64{},
+		lookups: map[string]*ScanHealthCount{}, stages: map[string]scanHealthStageTiming{},
 	}
+	seenFunctionOpenGap := map[string]bool{}
 	for _, f := range input.Findings {
 		verdict := healthVerdict(f)
 		class := healthClass(f)
@@ -366,11 +378,24 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			countInto(facts.recovery, "verification_incomplete（未完成）", label)
 		}
 		if verdict == "review" {
+			seenCat := map[string]bool{}
 			for _, gap := range parseFindingStringList(f.MissingEvidence) {
 				key := normalizeReviewEvidenceKey(gap)
 				for _, category := range healthOpenGapCategories {
 					if strings.HasPrefix(key, category) {
-						countInto(facts.openGaps, category, label+" "+truncateRunes(gap, 80))
+						if !seenCat[category] {
+							seenCat[category] = true
+							funcGapKey := ""
+							if f.FunctionStartLine > 0 {
+								funcGapKey = fmt.Sprintf("%s|%d|%s", normalizeRelativePath(f.FilePath), f.FunctionStartLine, category)
+							}
+							if funcGapKey == "" || !seenFunctionOpenGap[funcGapKey] {
+								if funcGapKey != "" {
+									seenFunctionOpenGap[funcGapKey] = true
+								}
+								countInto(facts.openGaps, category, label+" "+truncateRunes(gap, 80))
+							}
+						}
 						switch category {
 						case "business_rule", "runtime_configuration", "external_dependency":
 							recordDeploymentFactItem(facts.factItems, category, gap, label)
@@ -382,7 +407,18 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				}
 			}
 		}
-		if integrity, ok := parseFindingObject(f.FindingMetadata)["rejection_integrity"].(map[string]interface{}); ok {
+		metaObj := parseFindingObject(f.FindingMetadata)
+		if hasContractOverrideMetadata(metaObj) {
+			facts.contractOverrides.Count++
+			if len(facts.contractOverrides.Examples) < healthExamples {
+				example := label
+				if reason := strings.TrimSpace(f.VerificationReason); reason != "" {
+					example += "：" + truncateRunes(reason, 120)
+				}
+				facts.contractOverrides.Examples = append(facts.contractOverrides.Examples, example)
+			}
+		}
+		if integrity, ok := metaObj["rejection_integrity"].(map[string]interface{}); ok {
 			entry := &facts.reopened
 			if verdict != "review" {
 				entry = &facts.integrityClosed
@@ -511,28 +547,181 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		facts.chains.ExecutionFailed += residualContractOrTrunc
 	}
 	facts.chains.ClosureRate = ai.BusinessChainClosureRate(facts.chains.Total, facts.chains.Completed, facts.chains.ExternalOnlyIncomplete)
-	first, last := map[string]time.Time{}, map[string]time.Time{}
-	for _, event := range input.Events {
-		name := event.AgentName
+	facts.stages = computeScanStageTimings(input.Events)
+	if input.Task.StartedAt != nil && input.Task.CompletedAt != nil {
+		total := input.Task.CompletedAt.Sub(*input.Task.StartedAt).Minutes()
+		facts.stages["总耗时"] = scanHealthStageTiming{active: total, span: total}
+	} else if input.Task.CompletedAt != nil && !input.Task.CreatedAt.IsZero() {
+		total := input.Task.CompletedAt.Sub(input.Task.CreatedAt).Minutes()
+		facts.stages["总耗时"] = scanHealthStageTiming{active: total, span: total}
+	}
+	return facts
+}
+
+func hasContractOverrideMetadata(meta map[string]interface{}) bool {
+	if len(meta) == 0 {
+		return false
+	}
+	if v, ok := meta["contract_override"].(bool); ok && v {
+		return true
+	}
+	if ec, ok := meta["evidence_contract"].(map[string]interface{}); ok {
+		if v, ok := ec["contract_override"].(bool); ok && v {
+			return true
+		}
+	}
+	return false
+}
+
+const stageIdleGapThreshold = 5 * time.Minute
+
+func isStageEnvelopeEvent(e models.AgentEvent) bool {
+	switch strings.ToLower(strings.TrimSpace(e.EventType)) {
+	case "agent_start", "agent_complete", "agent_error":
+		return true
+	}
+	return false
+}
+
+func isSubUnitStartEvent(e models.AgentEvent) bool {
+	if isStageEnvelopeEvent(e) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Status)) {
+	case "running", "started":
+		return true
+	}
+	return false
+}
+
+func isSubUnitEndEvent(e models.AgentEvent) bool {
+	if isStageEnvelopeEvent(e) {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(e.Status)) {
+	case "completed", "failed", "incomplete", "cancelled":
+		return true
+	}
+	return false
+}
+
+func stageEventSortRank(e models.AgentEvent) int {
+	switch strings.ToLower(strings.TrimSpace(e.EventType)) {
+	case "agent_start":
+		return 0
+	case "agent_complete", "agent_error":
+		return 4
+	}
+	if isSubUnitStartEvent(e) {
+		return 1
+	}
+	if isSubUnitEndEvent(e) {
+		return 3
+	}
+	return 2
+}
+
+// computeScanStageTimings separates active execution time from upstream-stage
+// wait gaps. Streaming stages such as Analyzer Agent start with Scan Agent,
+// finish early batches, sit idle with 0 active sub-batches while Business Chain
+// Audit runs, and resume afterward. Single start+complete pairs (< 4 events)
+// retain full span as active time.
+func computeScanStageTimings(events []models.AgentEvent) map[string]scanHealthStageTiming {
+	out := map[string]scanHealthStageTiming{}
+	byAgent := map[string][]models.AgentEvent{}
+	var allValid []models.AgentEvent
+	for _, event := range events {
+		name := strings.TrimSpace(event.AgentName)
 		if event.CreatedAt.IsZero() || name == "" {
 			continue
 		}
-		if t, ok := first[name]; !ok || event.CreatedAt.Before(t) {
-			first[name] = event.CreatedAt
+		event.AgentName = name
+		byAgent[name] = append(byAgent[name], event)
+		allValid = append(allValid, event)
+	}
+	sort.SliceStable(allValid, func(i, j int) bool {
+		return allValid[i].CreatedAt.Before(allValid[j].CreatedAt)
+	})
+	hasOtherStageBetween := func(agentName string, start, end time.Time) bool {
+		idx := sort.Search(len(allValid), func(i int) bool {
+			return allValid[i].CreatedAt.After(start)
+		})
+		for i := idx; i < len(allValid) && allValid[i].CreatedAt.Before(end); i++ {
+			if allValid[i].AgentName != agentName {
+				return true
+			}
 		}
-		if t, ok := last[name]; !ok || event.CreatedAt.After(t) {
-			last[name] = event.CreatedAt
+		return false
+	}
+	for name, list := range byAgent {
+		sort.SliceStable(list, func(i, j int) bool {
+			if !list[i].CreatedAt.Equal(list[j].CreatedAt) {
+				return list[i].CreatedAt.Before(list[j].CreatedAt)
+			}
+			return stageEventSortRank(list[i]) < stageEventSortRank(list[j])
+		})
+		spanDur := list[len(list)-1].CreatedAt.Sub(list[0].CreatedAt)
+		if spanDur <= 0 {
+			out[name] = scanHealthStageTiming{}
+			continue
 		}
+		if len(list) < 4 {
+			mins := spanDur.Minutes()
+			out[name] = scanHealthStageTiming{active: mins, span: mins}
+			continue
+		}
+		hasSubUnitStart := false
+		for _, ev := range list {
+			if isSubUnitStartEvent(ev) {
+				hasSubUnitStart = true
+				break
+			}
+		}
+		activeSubUnits := 0
+		var activeDur time.Duration
+		for i := 0; i < len(list)-1; i++ {
+			ev := list[i]
+			et := strings.ToLower(strings.TrimSpace(ev.EventType))
+			switch {
+			case et == "agent_complete" || et == "agent_error":
+				activeSubUnits = 0
+			case isSubUnitStartEvent(ev):
+				activeSubUnits++
+			case isSubUnitEndEvent(ev):
+				if activeSubUnits > 0 {
+					activeSubUnits--
+				}
+			}
+			gap := list[i+1].CreatedAt.Sub(ev.CreatedAt)
+			if gap <= 0 {
+				continue
+			}
+			if gap <= stageIdleGapThreshold {
+				activeDur += gap
+				continue
+			}
+			if hasSubUnitStart {
+				if activeSubUnits == 0 {
+					continue
+				}
+				if gap > 25*time.Minute && !isSubUnitEndEvent(list[i+1]) && hasOtherStageBetween(name, ev.CreatedAt, list[i+1].CreatedAt) {
+					activeSubUnits = 0
+					continue
+				}
+				activeDur += gap
+			} else {
+				if hasOtherStageBetween(name, ev.CreatedAt, list[i+1].CreatedAt) || gap > 30*time.Minute {
+					continue
+				}
+				activeDur += gap
+			}
+		}
+		spanMin := spanDur.Minutes()
+		activeMin := min(spanMin, activeDur.Minutes())
+		waitMin := max(0, spanMin-activeMin)
+		out[name] = scanHealthStageTiming{active: activeMin, span: spanMin, wait: waitMin}
 	}
-	for name, start := range first {
-		facts.stages[name] = last[name].Sub(start).Minutes()
-	}
-	if input.Task.StartedAt != nil && input.Task.CompletedAt != nil {
-		facts.stages["总耗时"] = input.Task.CompletedAt.Sub(*input.Task.StartedAt).Minutes()
-	} else if input.Task.CompletedAt != nil && !input.Task.CreatedAt.IsZero() {
-		facts.stages["总耗时"] = input.Task.CompletedAt.Sub(input.Task.CreatedAt).Minutes()
-	}
-	return facts
+	return out
 }
 
 func truncateRunes(value string, limit int) string {
@@ -821,6 +1010,8 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	report.IntegrityReopen.Key, report.IntegrityReopen.Previous = "integrity_reopened", before.reopened.Count
 	report.IntegrityClosed = now.integrityClosed
 	report.IntegrityClosed.Key, report.IntegrityClosed.Previous = "integrity_later_closed", before.integrityClosed.Count
+	report.ContractOverrides = now.contractOverrides
+	report.ContractOverrides.Key, report.ContractOverrides.Previous = "contract_overrides", before.contractOverrides.Count
 	report.MultiCategoryCoexistence = now.coexistence
 	report.MultiCategoryCoexistence.Key, report.MultiCategoryCoexistence.Previous = "multi_category_coexistence", before.coexistence.Count
 	report.DeploymentFactsChecklist = sortedFactItems(now.factItems)
@@ -877,11 +1068,31 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 			crossFamilyCWEChanges = crossFamilyCWEChanges[:healthChanges]
 		}
 	}
+	round1 := func(v float64) float64 { return math.Round(v*10) / 10 }
 	for _, name := range stageOrder {
-		if minutes, ok := now.stages[name]; ok {
-			report.Stages = append(report.Stages, ScanHealthStage{Name: name, Minutes: math.Round(minutes*10) / 10, PreviousMinutes: math.Round(before.stages[name]*10) / 10})
+		if st, ok := now.stages[name]; ok {
+			activeMin := round1(st.active)
+			spanMin := round1(st.span)
+			waitMin := round1(max(0, st.span-st.active))
+			report.Stages = append(report.Stages, ScanHealthStage{
+				Name:                name,
+				Minutes:             activeMin,
+				PreviousMinutes:     round1(before.stages[name].active),
+				ActiveMinutes:       activeMin,
+				UpstreamWaitMinutes: waitMin,
+				SpanMinutes:         spanMin,
+			})
 		}
 	}
+
+	priorClosurePct := healthChainClosurePercent(before.chains)
+	currClosurePct := healthChainClosurePercent(now.chains)
+	incompleteBaseline := previous != nil && (strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings") ||
+		before.chains.ExecutionFailed > 0 ||
+		(before.chains.Total > 0 && priorClosurePct < 95.0))
+	openGapIncompleteBaseline := previous != nil && (strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings") ||
+		before.chains.ExecutionFailed > 0 ||
+		(before.chains.Total > 0 && priorClosurePct < 95.0 && currClosurePct >= 95.0))
 
 	// Alerts, most actionable first.
 	if len(minorDrift) > 0 {
@@ -898,10 +1109,6 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		}
 	}
 	if len(drifted) > 0 {
-		priorClosurePct := healthChainClosurePercent(before.chains)
-		incompleteBaseline := previous != nil && (strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings") ||
-			before.chains.ExecutionFailed > 0 ||
-			(before.chains.Total > 0 && priorClosurePct < 95.0))
 		relocatedCount, cweRelocated := crossClassCWERelocationOffset(driftedRows, now, before)
 		switch {
 		case crossModel:
@@ -955,8 +1162,19 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	// reported against no previous scan at all).
 	for _, entry := range report.OpenGaps {
 		if previous != nil && entry.Count-entry.Previous >= 3 && entry.Count >= 2*max(1, entry.Previous) {
-			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "open_gap_surge", Title: "“无法在源码内判定”类别使用突增：" + entry.Key,
-				Detail: fmt.Sprintf("待复核候选中 %d 个（上次 %d 个）。确认模型没有借此回避本地判断。", entry.Count, entry.Previous), Examples: entry.Examples})
+			level := "medium"
+			detail := fmt.Sprintf("待复核候选中 %d 个（上次 %d 个）。确认模型没有借此回避本地判断。", entry.Count, entry.Previous)
+			if openGapIncompleteBaseline {
+				displayClosurePct := priorClosurePct
+				if before.chains.Total == 0 {
+					displayClosurePct = 0
+				}
+				level = "info"
+				detail = fmt.Sprintf("待复核候选中 %d 个（上次 %d 个）。上次扫描未完整闭合（状态 %s，业务链闭合率 %.1f%%），本次闭合恢复后的缺口类别计数仅作提示参考。",
+					entry.Count, entry.Previous, firstNonEmpty(previous.Task.Status, "unknown"), displayClosurePct)
+			}
+			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: level, Kind: "open_gap_surge", Title: "“无法在源码内判定”类别使用突增：" + entry.Key,
+				Detail: detail, Examples: entry.Examples})
 		}
 	}
 	blocked := 0
@@ -1125,6 +1343,9 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 	writeCounts("检索不变式违例", r.LookupViolations)
 	writeCounts("“无法在源码内判定”类别（待复核候选）", r.OpenGaps)
 	fmt.Fprintf(&b, "\n重复检索 %d 次（上次 %s 次）；驳回被重新打开 %d 个（上次 %s 个）。\n", r.RepeatedLookups.Count, was(r.RepeatedLookups.Previous), r.IntegrityReopen.Count, was(r.IntegrityReopen.Previous))
+	if r.ContractOverrides.Count > 0 {
+		fmt.Fprintf(&b, "\n契约护栏保留待复核（contract_overrides）%d 个（上次 %s 个）。\n", r.ContractOverrides.Count, was(r.ContractOverrides.Previous))
+	}
 	if r.ChangeCount > 0 {
 		fmt.Fprintf(&b, "\n## 结论变化的位置（%d）\n\n| 位置 | 类别 | 上次 | 本次 |\n| --- | --- | --- | --- |\n", r.ChangeCount)
 		for _, c := range r.Changes {
@@ -1138,7 +1359,11 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 			if compared {
 				previous = fmt.Sprintf("%.1f", s.PreviousMinutes)
 			}
-			fmt.Fprintf(&b, "| %s | %.1f | %s |\n", s.Name, s.Minutes, previous)
+			current := fmt.Sprintf("%.1f", s.Minutes)
+			if s.UpstreamWaitMinutes >= 5.0 {
+				current = fmt.Sprintf("%.1f (等待上游 %.1f 分钟)", s.Minutes, s.UpstreamWaitMinutes)
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s |\n", s.Name, current, previous)
 		}
 	}
 	return b.String()
@@ -1303,13 +1528,15 @@ func healthCWEContractFamily(cwe string) string {
 	switch strings.ToUpper(strings.TrimSpace(cwe)) {
 	case "CWE-89":
 		return "sql"
-	case "CWE-200", "CWE-209", "CWE-215", "CWE-532", "CWE-598":
+	case "CWE-1104", "CWE-1395":
+		return "dependency"
+	case "CWE-200", "CWE-209", "CWE-215", "CWE-359", "CWE-532", "CWE-598":
 		return "disclosure"
 	case "CWE-639", "CWE-862", "CWE-863", "CWE-306", "CWE-285", "CWE-284", "CWE-287":
 		return "authorization"
-	case "CWE-840", "CWE-841", "CWE-837", "CWE-799", "CWE-662", "CWE-472", "CWE-915", "CWE-362", "CWE-367":
+	case "CWE-840", "CWE-841", "CWE-837", "CWE-799", "CWE-662", "CWE-472", "CWE-602", "CWE-915", "CWE-362", "CWE-367":
 		return "business_state"
-	case "CWE-16", "CWE-256", "CWE-295", "CWE-312", "CWE-319", "CWE-321", "CWE-325", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-347", "CWE-489", "CWE-614", "CWE-759", "CWE-760", "CWE-780", "CWE-798", "CWE-916", "CWE-1004":
+	case "CWE-16", "CWE-203", "CWE-204", "CWE-256", "CWE-259", "CWE-295", "CWE-312", "CWE-319", "CWE-321", "CWE-325", "CWE-326", "CWE-327", "CWE-328", "CWE-329", "CWE-330", "CWE-331", "CWE-338", "CWE-347", "CWE-460", "CWE-476", "CWE-489", "CWE-494", "CWE-522", "CWE-613", "CWE-614", "CWE-620", "CWE-640", "CWE-754", "CWE-755", "CWE-759", "CWE-760", "CWE-780", "CWE-798", "CWE-829", "CWE-916", "CWE-1004":
 		return "intrinsic"
 	case "CWE-22", "CWE-23", "CWE-36", "CWE-73", "CWE-74", "CWE-77", "CWE-78", "CWE-79", "CWE-90", "CWE-91", "CWE-93", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-117", "CWE-434", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-918", "CWE-943", "CWE-1336":
 		return "taint"

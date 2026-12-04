@@ -484,7 +484,7 @@ func npmPackageFromSpecifier(specifier string) string {
 func dependencyEcosystem(finding models.Finding) string {
 	base := strings.ToLower(filepath.Base(finding.FilePath))
 	switch {
-	case base == "package.json" || base == "package-lock.json" || base == "yarn.lock" || base == "pnpm-lock.yaml" || base == "npm-shrinkwrap.json":
+	case base == "package.json" || base == "package-lock.json" || base == "yarn.lock" || base == "pnpm-lock.yaml" || base == "npm-shrinkwrap.json" || base == "bun.lock" || base == "bun.lockb":
 		return "npm"
 	case base == "pom.xml" || strings.HasPrefix(base, "build.gradle") || base == "gradle.lockfile":
 		return "maven"
@@ -618,12 +618,46 @@ func dependencyReferenceTokens(ecosystem, name string) []string {
 	return tokens
 }
 
+var validDependencyPackagePrefixPattern = regexp.MustCompile(`^(?:@[A-Za-z0-9._-]+/[A-Za-z0-9._-]+|[A-Za-z0-9][A-Za-z0-9._:/-]*)$`)
+
+func extractDependencyPackageFromTitle(title, scanner string) string {
+	idx := strings.Index(title, "：")
+	if idx <= 0 {
+		return ""
+	}
+	candidate := strings.TrimSpace(title[:idx])
+	if candidate == "" {
+		return ""
+	}
+	switch strings.ToLower(candidate) {
+	case "第三方依赖", "未知组件", "trivy", "osv-scanner", "npm-audit", "pip-audit", "govulncheck", "safety", "external_tool":
+		return ""
+	}
+	if scanner != "" && strings.EqualFold(candidate, strings.TrimSpace(scanner)) {
+		return ""
+	}
+	if !validDependencyPackagePrefixPattern.MatchString(candidate) {
+		return ""
+	}
+	return candidate
+}
+
 func dependencyPackageName(finding models.Finding) string {
 	var evidence toolFindingEvidence
-	if json.Unmarshal([]byte(finding.EvidenceJSON), &evidence) == nil && strings.TrimSpace(evidence.PackageName) != "" {
+	parsed := json.Unmarshal([]byte(finding.EvidenceJSON), &evidence) == nil
+	if parsed && strings.TrimSpace(evidence.PackageName) != "" {
 		return strings.TrimSpace(evidence.PackageName)
 	}
-	return ""
+	if ToolFindingTypeFromEvidence(finding.EvidenceJSON) != "dependency" {
+		return ""
+	}
+	scanner := firstNonEmpty(evidence.Tool, finding.Scanner)
+	if parsed && evidence.Original != nil {
+		if pkg := extractDependencyPackageFromTitle(evidence.Original.Title, scanner); pkg != "" {
+			return pkg
+		}
+	}
+	return extractDependencyPackageFromTitle(finding.Title, scanner)
 }
 
 // applyDependencyReachability annotates deterministic dependency advisories.

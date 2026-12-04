@@ -527,12 +527,27 @@ func matchedRuleFromScanner(scanner string) string {
 }
 
 func findingFingerprint(finding models.Finding) string {
+	taxonomyKey, _ := findingTaxonomy(finding)
+	pkgName, _ := toolDependencyIdentityFromEvidence(finding.EvidenceJSON)
+	if pkgName == "" && ToolFindingTypeFromEvidence(finding.EvidenceJSON) == "dependency" {
+		if separator := strings.Index(finding.Title, "："); separator > 0 {
+			candidatePkg := strings.TrimSpace(finding.Title[:separator])
+			if candidatePkg != "" && !strings.Contains(candidatePkg, "第三方依赖") && !strings.Contains(candidatePkg, "未知组件") {
+				pkgName = candidatePkg
+			}
+		}
+	}
 	components := []string{
 		normalizeFindingText(finding.VulnerabilityType),
 		normalizeRelativePath(finding.FilePath),
 		fmt.Sprint(finding.LineNumber),
 		normalizeFindingText(finding.FunctionName),
 		normalizeSourceText(truncateFindingFingerprintText(finding.CodeSnippet, 200)),
+		strings.ToLower(strings.TrimSpace(taxonomyKey)),
+		strings.ToUpper(strings.TrimSpace(normalizeCWEValue(finding.CWE))),
+		strings.ToUpper(strings.TrimSpace(finding.CVE)),
+		strings.ToUpper(strings.TrimSpace(ToolRuleIDFromEvidence(finding.EvidenceJSON))),
+		strings.ToLower(strings.TrimSpace(pkgName)),
 	}
 	sum := sha256.Sum256([]byte(strings.Join(components, "|")))
 	return hex.EncodeToString(sum[:])[:16]
@@ -765,7 +780,7 @@ func mergeSemanticScanFindingsObserved(findings []models.Finding, progress func(
 			progress(candidateIndex + 1)
 		}
 	}
-	return result
+	return clusterSameFunctionBusinessFindings(result)
 }
 
 type semanticMergeBucket struct{ file, taxonomy string }
@@ -981,4 +996,550 @@ func appendUniqueFindingLocationRecord(locations []map[string]interface{}, locat
 		}
 	}
 	return append(locations, location)
+}
+
+func findingEnclosingFunctionKey(finding models.Finding) string {
+	if finding.FunctionStartLine > 0 {
+		if name := normalizeFindingText(finding.FunctionName); name != "" {
+			return fmt.Sprintf("fn:%s@%d", name, finding.FunctionStartLine)
+		}
+		return fmt.Sprintf("fn_line:%d", finding.FunctionStartLine)
+	}
+	if code := normalizeSourceText(finding.FunctionCode); code != "" {
+		sum := sha256.Sum256([]byte(code))
+		if name := normalizeFindingText(finding.FunctionName); name != "" {
+			return fmt.Sprintf("fn:%s#%x", name, sum[:6])
+		}
+		return fmt.Sprintf("fn_body:%x", sum[:6])
+	}
+	if name := normalizeFindingText(finding.FunctionName); name != "" {
+		return "fn:" + name
+	}
+	return fmt.Sprintf("line:%d", finding.LineNumber)
+}
+
+func inferFindingClusterSubFamily(finding models.Finding) string {
+	if isConcurrencyAtomicityFinding(finding, false) {
+		return "concurrency_atomicity"
+	}
+	if findingIsBusinessRuleFamily(finding) {
+		return "business_rule_review"
+	}
+	return ""
+}
+
+func findingRootCauseClusterID(finding models.Finding, subFamily ...string) string {
+	file := normalizeRelativePath(finding.FilePath)
+	if file == "" {
+		file = "unknown"
+	}
+	family := ""
+	if len(subFamily) > 0 {
+		family = strings.TrimSpace(subFamily[0])
+	}
+	if family == "" {
+		family = inferFindingClusterSubFamily(finding)
+	}
+	if family == "" {
+		key, _ := findingTaxonomy(finding)
+		family = firstNonEmpty(key, "general")
+	}
+	return strings.Join([]string{file, findingEnclosingFunctionKey(finding), family}, "|")
+}
+
+func sameEnclosingFunctionForCluster(left, right models.Finding) bool {
+	leftFile := normalizeRelativePath(left.FilePath)
+	rightFile := normalizeRelativePath(right.FilePath)
+	if leftFile == "" || leftFile != rightFile {
+		return false
+	}
+	if left.FunctionStartLine > 0 && right.FunctionStartLine > 0 {
+		return left.FunctionStartLine == right.FunctionStartLine
+	}
+	if left.FunctionStartLine > 0 && left.FunctionEndLine >= left.FunctionStartLine && right.FunctionStartLine == 0 &&
+		right.LineNumber >= left.FunctionStartLine && right.LineNumber <= left.FunctionEndLine {
+		return true
+	}
+	if right.FunctionStartLine > 0 && right.FunctionEndLine >= right.FunctionStartLine && left.FunctionStartLine == 0 &&
+		left.LineNumber >= right.FunctionStartLine && left.LineNumber <= right.FunctionEndLine {
+		return true
+	}
+	leftCode := normalizeSourceText(left.FunctionCode)
+	rightCode := normalizeSourceText(right.FunctionCode)
+	if leftCode != "" && rightCode != "" {
+		return leftCode == rightCode
+	}
+	leftFn := strings.TrimSpace(left.FunctionName)
+	rightFn := strings.TrimSpace(right.FunctionName)
+	if leftFn != "" && rightFn != "" {
+		if !strings.EqualFold(leftFn, rightFn) {
+			return false
+		}
+		if left.LineNumber > 0 && right.LineNumber > 0 {
+			delta := left.LineNumber - right.LineNumber
+			if delta < 0 {
+				delta = -delta
+			}
+			return delta <= 25
+		}
+		return true
+	}
+	return false
+}
+
+func isConcurrencyAtomicityFinding(finding models.Finding, hasSiblingConcurrencyInFn bool) bool {
+	if findingHasExactCWE(finding, "362", "367", "662") {
+		return true
+	}
+	key, _ := findingTaxonomy(finding)
+	if key == "class:race_condition" || key == "class:concurrency_sync" {
+		return true
+	}
+	if findingHasExactCWE(finding, "837") && normalizeAgentVerificationStatus(finding.VerificationStatus) == "confirmed" {
+		if hasSiblingConcurrencyInFn {
+			return true
+		}
+		text := strings.ToLower(strings.Join([]string{
+			finding.Title, finding.Description, finding.VerificationReason,
+			finding.CodeSnippet, finding.FunctionCode, finding.Sink, finding.DataFlow,
+		}, " "))
+		return textContainsAny(text,
+			"并发", "竞态", "原子", "事务", "扣减", "回退", "重复扣", "双花",
+			"race", "concurrent", "atomic", "transaction", "double", "$inc", "findoneandupdate", "updateone",
+		)
+	}
+	return false
+}
+
+func findingIsBusinessRuleFamily(finding models.Finding) bool {
+	if findingHasExactCWE(finding, "840", "841", "837", "799") {
+		return true
+	}
+	key, _ := findingTaxonomy(finding)
+	switch key {
+	case "class:business_logic", "class:price_tampering", "class:workflow", "class:single_use", "class:interaction_frequency":
+		return true
+	default:
+		return false
+	}
+}
+
+func findingHasBusinessRuleOrExternalBoundary(finding models.Finding) bool {
+	if isExternalOrRuleBoundaryOnly(finding, recoveryTraceFromMetadata(finding.FindingMetadata)) {
+		return true
+	}
+	for _, raw := range parseFindingStringList(finding.MissingEvidence) {
+		normalized := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(strings.TrimSpace(raw)))
+		if strings.HasPrefix(normalized, "business_rule:") || normalized == "business_rule" {
+			return true
+		}
+	}
+	return false
+}
+
+func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Finding {
+	if len(findings) <= 1 {
+		return findings
+	}
+	n := len(findings)
+	parent := make([]int, n)
+	for i := range parent {
+		parent[i] = i
+	}
+	var find func(int) int
+	find = func(x int) int {
+		for parent[x] != x {
+			parent[x] = parent[parent[x]]
+			x = parent[x]
+		}
+		return x
+	}
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra == rb {
+			return
+		}
+		if ra < rb {
+			parent[rb] = ra
+		} else {
+			parent[ra] = rb
+		}
+	}
+	for i := 0; i < n; i++ {
+		for j := i + 1; j < n; j++ {
+			if sameEnclosingFunctionForCluster(findings[i], findings[j]) {
+				union(i, j)
+			}
+		}
+	}
+
+	groupOrder := make([]int, 0, n)
+	groups := make(map[int][]int, n)
+	for i := 0; i < n; i++ {
+		r := find(i)
+		if _, exists := groups[r]; !exists {
+			groupOrder = append(groupOrder, r)
+		}
+		groups[r] = append(groups[r], i)
+	}
+
+	consumed := make([]bool, n)
+	replacementAt := make(map[int]models.Finding)
+
+	for _, root := range groupOrder {
+		members := groups[root]
+		if len(members) < 2 {
+			continue
+		}
+		// (a) concurrency_atomicity sub-family
+		hasCoreConcurrency := false
+		for _, idx := range members {
+			if isConcurrencyAtomicityFinding(findings[idx], false) {
+				hasCoreConcurrency = true
+				break
+			}
+		}
+		var atomicityIndices []int
+		for _, idx := range members {
+			if isConcurrencyAtomicityFinding(findings[idx], hasCoreConcurrency) {
+				atomicityIndices = append(atomicityIndices, idx)
+			}
+		}
+		if len(atomicityIndices) >= 2 {
+			merged := mergeConcurrencyAtomicityCluster(findings, atomicityIndices)
+			anchor := atomicityIndices[0]
+			replacementAt[anchor] = merged
+			for _, idx := range atomicityIndices[1:] {
+				consumed[idx] = true
+			}
+		}
+
+		// (b) business_rule_review sub-family across remaining CWE-840/841/837/799 findings
+		var activeBizRuleIndices []int
+		allEligibleNeedsReview := true
+		for _, idx := range members {
+			if consumed[idx] {
+				continue
+			}
+			if _, replaced := replacementAt[idx]; replaced {
+				continue
+			}
+			f := findings[idx]
+			if !findingIsBusinessRuleFamily(f) {
+				continue
+			}
+			vStatus := normalizeAgentVerificationStatus(f.VerificationStatus)
+			status := strings.ToLower(strings.TrimSpace(f.Status))
+			if vStatus == "rejected" || status == "false_positive" || status == "ignored" {
+				continue
+			}
+			if vStatus != "needs_review" || !findingHasBusinessRuleOrExternalBoundary(f) {
+				allEligibleNeedsReview = false
+				break
+			}
+			activeBizRuleIndices = append(activeBizRuleIndices, idx)
+		}
+		if allEligibleNeedsReview && len(activeBizRuleIndices) >= 2 {
+			merged := mergeBusinessRuleReviewCluster(findings, activeBizRuleIndices)
+			anchor := activeBizRuleIndices[0]
+			replacementAt[anchor] = merged
+			for _, idx := range activeBizRuleIndices[1:] {
+				consumed[idx] = true
+			}
+		}
+	}
+
+	out := make([]models.Finding, 0, n)
+	for i := 0; i < n; i++ {
+		if consumed[i] {
+			continue
+		}
+		if rep, ok := replacementAt[i]; ok {
+			out = append(out, rep)
+			continue
+		}
+		out = append(out, findings[i])
+	}
+	return out
+}
+
+func concurrencyVerdictPriority(f models.Finding) (int, int, int, float64) {
+	vStatus := normalizeAgentVerificationStatus(f.VerificationStatus)
+	tier := verificationEvidenceTier(f)
+	sev := scanSeverityRank(f.Severity)
+	switch {
+	case vStatus == "confirmed" && tier >= 2:
+		return 4, tier, sev, f.Confidence
+	case vStatus == "needs_review":
+		return 3, tier, sev, f.Confidence
+	case vStatus == "confirmed":
+		return 2, tier, sev, f.Confidence
+	case vStatus == "unverified" || vStatus == "":
+		return 1, tier, sev, f.Confidence
+	default:
+		return 0, tier, sev, f.Confidence
+	}
+}
+
+func mergeConcurrencyAtomicityCluster(all []models.Finding, indices []int) models.Finding {
+	winnerIdx := indices[0]
+	for _, idx := range indices[1:] {
+		pCur, tCur, sCur, cCur := concurrencyVerdictPriority(all[idx])
+		pWin, tWin, sWin, cWin := concurrencyVerdictPriority(all[winnerIdx])
+		if pCur != pWin {
+			if pCur > pWin {
+				winnerIdx = idx
+			}
+			continue
+		}
+		if tCur != tWin {
+			if tCur > tWin {
+				winnerIdx = idx
+			}
+			continue
+		}
+		if sCur != sWin {
+			if sCur > sWin {
+				winnerIdx = idx
+			}
+			continue
+		}
+		if cCur > cWin {
+			winnerIdx = idx
+		}
+	}
+
+	rep := all[winnerIdx]
+	winVerdict := normalizeAgentVerificationStatus(rep.VerificationStatus)
+	winStatus := statusWithVerification(rep.Status, winVerdict)
+	winReason := rep.VerificationReason
+	winMethod := rep.VerificationMethod
+	winMissing := rep.MissingEvidence
+	if winVerdict == "confirmed" || winVerdict == "rejected" {
+		winMissing = "[]"
+	}
+
+	locations := findingMetadataLocations(parseFindingObject(rep.FindingMetadata))
+	locations = appendUniqueFindingLocation(locations, rep)
+	cweSet := map[string]bool{}
+	scanners := map[string]bool{}
+	addCWEs := func(raw string) {
+		for _, match := range findingCWEIDPattern.FindAllStringSubmatch(raw, -1) {
+			if len(match) > 1 {
+				cweSet["CWE-"+match[1]] = true
+			}
+		}
+	}
+	addCWEs(rep.CWE)
+	if strings.TrimSpace(rep.Scanner) != "" {
+		scanners[strings.TrimSpace(rep.Scanner)] = true
+	}
+
+	mergedNodes := modelChainNodesToAgent(firstNonEmpty(rep.ChainNodes, rep.DataFlowPath))
+	seenNodes := map[string]bool{}
+	for _, node := range mergedNodes {
+		seenNodes[strings.ToLower(node.Role)+"|"+normalizeRelativePath(node.FilePath)+"|"+fmt.Sprint(node.Line)+"|"+normalizeSourceText(node.Evidence)] = true
+	}
+
+	for _, idx := range indices {
+		if idx == winnerIdx {
+			continue
+		}
+		other := all[idx]
+		if scanSeverityRank(other.Severity) > scanSeverityRank(rep.Severity) {
+			rep.Severity = other.Severity
+		}
+		if other.Confidence > rep.Confidence && winVerdict != "rejected" {
+			rep.Confidence = other.Confidence
+		}
+		rep.FunctionName = firstNonEmpty(rep.FunctionName, other.FunctionName)
+		if rep.FunctionStartLine == 0 && other.FunctionStartLine > 0 {
+			rep.FunctionStartLine = other.FunctionStartLine
+			rep.FunctionEndLine = other.FunctionEndLine
+		}
+		rep.FunctionCode = longerFindingText(rep.FunctionCode, other.FunctionCode)
+		rep.CodeContext = longerFindingText(rep.CodeContext, other.CodeContext)
+		if winVerdict != "rejected" {
+			rep.Suggestion = longerFindingText(rep.Suggestion, other.Suggestion)
+			rep.FixCode = longerFindingText(rep.FixCode, other.FixCode)
+			rep.POC = longerFindingText(rep.POC, other.POC)
+		}
+		rep.References = mergeFindingStringLists(rep.References, other.References)
+		rep.Tags = mergeFindingStringLists(rep.Tags, other.Tags)
+		rep.EvidenceJSON = mergeEvidenceJSON(rep.EvidenceJSON, other.EvidenceJSON)
+		for _, loc := range findingMetadataLocations(parseFindingObject(other.FindingMetadata)) {
+			locations = appendUniqueFindingLocationRecord(locations, loc)
+		}
+		locations = appendUniqueFindingLocation(locations, other)
+		addCWEs(other.CWE)
+		if strings.TrimSpace(other.Scanner) != "" {
+			scanners[strings.TrimSpace(other.Scanner)] = true
+		}
+		for _, node := range modelChainNodesToAgent(firstNonEmpty(other.ChainNodes, other.DataFlowPath)) {
+			sig := strings.ToLower(node.Role) + "|" + normalizeRelativePath(node.FilePath) + "|" + fmt.Sprint(node.Line) + "|" + normalizeSourceText(node.Evidence)
+			if !seenNodes[sig] {
+				seenNodes[sig] = true
+				mergedNodes = append(mergedNodes, node)
+			}
+		}
+	}
+
+	if len(mergedNodes) > 0 {
+		if raw, err := json.Marshal(mergedNodes); err == nil {
+			rep.ChainNodes = string(raw)
+			rep.DataFlowPath = string(raw)
+		}
+	}
+	rep.VerificationStatus = winVerdict
+	rep.Status = winStatus
+	rep.VerificationReason = winReason
+	rep.VerificationMethod = winMethod
+	rep.MissingEvidence = winMissing
+	rep.EvidenceJSON = withEvidenceScanners(rep.EvidenceJSON, sortedMapKeys(scanners, 0))
+
+	clusterID := findingRootCauseClusterID(rep, "concurrency_atomicity")
+	mergedCWEs := sortedMapKeys(cweSet, 0)
+	for _, cwe := range mergedCWEs {
+		rep.References = ensureFindingReferenceJSON(rep.References, cwe, "")
+	}
+
+	meta := parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "concurrency_atomicity"
+	meta["merged_locations"] = locations
+	meta["merged_cwes"] = mergedCWEs
+	meta["merged_count"] = len(locations)
+	meta["merged_duplicate_count"] = len(locations)
+	rep.FindingMetadata = marshalFindingObject(meta)
+	rep.Fingerprint = ""
+	rep = PrepareFindingForDetail(rep)
+
+	meta = parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "concurrency_atomicity"
+	meta["merged_locations"] = locations
+	meta["merged_cwes"] = mergedCWEs
+	meta["merged_count"] = len(locations)
+	meta["merged_duplicate_count"] = len(locations)
+	rep.FindingMetadata = marshalFindingObject(meta)
+	return rep
+}
+
+func mergeBusinessRuleReviewCluster(all []models.Finding, indices []int) models.Finding {
+	rep := all[indices[0]]
+	locations := findingMetadataLocations(parseFindingObject(rep.FindingMetadata))
+	locations = appendUniqueFindingLocation(locations, rep)
+	missing := parseFindingStringList(rep.MissingEvidence)
+	cweOrder := make([]string, 0, len(indices))
+	cweSeen := map[string]bool{}
+	scanners := map[string]bool{}
+	addCWEs := func(raw string) {
+		for _, match := range findingCWEIDPattern.FindAllStringSubmatch(raw, -1) {
+			if len(match) > 1 {
+				cwe := "CWE-" + match[1]
+				if !cweSeen[cwe] {
+					cweSeen[cwe] = true
+					cweOrder = append(cweOrder, cwe)
+				}
+			}
+		}
+	}
+	addCWEs(rep.CWE)
+	if strings.TrimSpace(rep.Scanner) != "" {
+		scanners[strings.TrimSpace(rep.Scanner)] = true
+	}
+
+	mergedNodes := modelChainNodesToAgent(firstNonEmpty(rep.ChainNodes, rep.DataFlowPath))
+	seenNodes := map[string]bool{}
+	for _, node := range mergedNodes {
+		seenNodes[strings.ToLower(node.Role)+"|"+normalizeRelativePath(node.FilePath)+"|"+fmt.Sprint(node.Line)+"|"+normalizeSourceText(node.Evidence)] = true
+	}
+
+	for _, idx := range indices[1:] {
+		other := all[idx]
+		if scanSeverityRank(other.Severity) > scanSeverityRank(rep.Severity) {
+			rep.Severity = other.Severity
+		}
+		if other.Confidence > rep.Confidence {
+			rep.Confidence = other.Confidence
+		}
+		if other.LineNumber > 0 && (rep.LineNumber == 0 || other.LineNumber < rep.LineNumber) {
+			rep.LineNumber = other.LineNumber
+		}
+		if other.EndLine > rep.EndLine {
+			rep.EndLine = other.EndLine
+		}
+		rep.FunctionName = firstNonEmpty(rep.FunctionName, other.FunctionName)
+		if rep.FunctionStartLine == 0 && other.FunctionStartLine > 0 {
+			rep.FunctionStartLine = other.FunctionStartLine
+			rep.FunctionEndLine = other.FunctionEndLine
+		}
+		rep.FunctionCode = longerFindingText(rep.FunctionCode, other.FunctionCode)
+		rep.CodeContext = longerFindingText(rep.CodeContext, other.CodeContext)
+		rep.Description = appendTextBlock(rep.Description, other.Description)
+		rep.VerificationReason = appendTextBlock(rep.VerificationReason, other.VerificationReason)
+		rep.Suggestion = longerFindingText(rep.Suggestion, other.Suggestion)
+		rep.References = mergeFindingStringLists(rep.References, other.References)
+		rep.Tags = mergeFindingStringLists(rep.Tags, other.Tags)
+		rep.EvidenceJSON = mergeEvidenceJSON(rep.EvidenceJSON, other.EvidenceJSON)
+		for _, item := range parseFindingStringList(other.MissingEvidence) {
+			if strings.TrimSpace(item) != "" {
+				missing = appendUniqueFindingString(missing, item)
+			}
+		}
+		for _, loc := range findingMetadataLocations(parseFindingObject(other.FindingMetadata)) {
+			locations = appendUniqueFindingLocationRecord(locations, loc)
+		}
+		locations = appendUniqueFindingLocation(locations, other)
+		addCWEs(other.CWE)
+		if strings.TrimSpace(other.Scanner) != "" {
+			scanners[strings.TrimSpace(other.Scanner)] = true
+		}
+		for _, node := range modelChainNodesToAgent(firstNonEmpty(other.ChainNodes, other.DataFlowPath)) {
+			sig := strings.ToLower(node.Role) + "|" + normalizeRelativePath(node.FilePath) + "|" + fmt.Sprint(node.Line) + "|" + normalizeSourceText(node.Evidence)
+			if !seenNodes[sig] {
+				seenNodes[sig] = true
+				mergedNodes = append(mergedNodes, node)
+			}
+		}
+	}
+
+	if len(cweOrder) > 0 {
+		rep.CWE = strings.Join(cweOrder, ", ")
+	}
+	for _, cwe := range cweOrder {
+		rep.References = ensureFindingReferenceJSON(rep.References, cwe, "")
+	}
+	if len(mergedNodes) > 0 {
+		if raw, err := json.Marshal(mergedNodes); err == nil {
+			rep.ChainNodes = string(raw)
+			rep.DataFlowPath = string(raw)
+		}
+	}
+	rep.VerificationStatus = "needs_review"
+	rep.Status = "open"
+	rep.MissingEvidence = marshalFindingList(missing)
+	rep.EvidenceJSON = withEvidenceScanners(rep.EvidenceJSON, sortedMapKeys(scanners, 0))
+
+	clusterID := findingRootCauseClusterID(rep, "business_rule_review")
+	meta := parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "business_rule_review"
+	meta["merged_locations"] = locations
+	meta["merged_cwes"] = cweOrder
+	meta["merged_count"] = len(locations)
+	meta["merged_duplicate_count"] = len(locations)
+	rep.FindingMetadata = marshalFindingObject(meta)
+	rep.Fingerprint = ""
+	rep = PrepareFindingForDetail(rep)
+
+	meta = parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "business_rule_review"
+	meta["merged_locations"] = locations
+	meta["merged_cwes"] = cweOrder
+	meta["merged_count"] = len(locations)
+	meta["merged_duplicate_count"] = len(locations)
+	rep.FindingMetadata = marshalFindingObject(meta)
+	return rep
 }

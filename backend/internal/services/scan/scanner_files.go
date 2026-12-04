@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aicr/platform/internal/config"
 	"github.com/aicr/platform/internal/models"
@@ -164,8 +166,190 @@ func getFileExtensions(language string) map[string]bool {
 	return all
 }
 
+const (
+	projectBusinessInvariantsCategory = "project_business_invariants"
+	projectBusinessInvariantsPrefix   = "project.business_invariants."
+)
+
+// ProjectBusinessInvariantsSettingKey returns the SystemSetting key storing a project's persistent business invariants.
+func ProjectBusinessInvariantsSettingKey(projectID string) string {
+	return projectBusinessInvariantsPrefix + strings.TrimSpace(projectID)
+}
+
+// NormalizeProjectBusinessInvariants deduplicates, trims, and bounds business invariants consistently with scan selection.
+func NormalizeProjectBusinessInvariants(values []string) []string {
+	normalized := normalizeBusinessInvariants(values)
+	if normalized == nil {
+		return []string{}
+	}
+	return normalized
+}
+
+// LoadProjectBusinessInvariants loads persisted project-level business invariants from SystemSetting.
+func LoadProjectBusinessInvariants(db *gorm.DB, projectID string) []string {
+	projectID = strings.TrimSpace(projectID)
+	if db == nil || projectID == "" {
+		return []string{}
+	}
+	var setting models.SystemSetting
+	if err := db.First(&setting, "key = ?", ProjectBusinessInvariantsSettingKey(projectID)).Error; err != nil {
+		return []string{}
+	}
+	raw := strings.TrimSpace(setting.Value)
+	if raw == "" {
+		return []string{}
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(raw), &list); err == nil {
+		return NormalizeProjectBusinessInvariants(list)
+	}
+	var obj struct {
+		Invariants         []string `json:"invariants"`
+		BusinessInvariants []string `json:"business_invariants"`
+	}
+	if err := json.Unmarshal([]byte(raw), &obj); err == nil {
+		combined := append(append([]string(nil), obj.Invariants...), obj.BusinessInvariants...)
+		return NormalizeProjectBusinessInvariants(combined)
+	}
+	return []string{}
+}
+
+// SaveProjectBusinessInvariants persists project-level business invariants, merging with existing rules unless replace is true.
+func SaveProjectBusinessInvariants(db *gorm.DB, projectID string, incoming []string, replace bool) ([]string, int, error) {
+	projectID = strings.TrimSpace(projectID)
+	if db == nil || projectID == "" {
+		return []string{}, 0, fmt.Errorf("invalid project or database")
+	}
+	normalized := NormalizeProjectBusinessInvariants(incoming)
+	var next []string
+	added := 0
+	if replace {
+		next = normalized
+		added = len(next)
+	} else {
+		existing := LoadProjectBusinessInvariants(db, projectID)
+		seen := make(map[string]bool, len(existing))
+		for _, item := range existing {
+			seen[item] = true
+		}
+		for _, item := range normalized {
+			if !seen[item] {
+				added++
+				seen[item] = true
+			}
+		}
+		next = NormalizeProjectBusinessInvariants(append(existing, normalized...))
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := db.Save(&models.SystemSetting{
+		Key:       ProjectBusinessInvariantsSettingKey(projectID),
+		Value:     string(raw),
+		Category:  projectBusinessInvariantsCategory,
+		UpdatedAt: time.Now(),
+	}).Error; err != nil {
+		return nil, 0, err
+	}
+	return next, added, nil
+}
+
+// MergeProjectBusinessInvariantsConfig injects saved project-level business_invariants into rawConfig when rawConfig did not override them.
+func MergeProjectBusinessInvariantsConfig(db *gorm.DB, projectID, rawConfig string) string {
+	projectID = strings.TrimSpace(projectID)
+	if db == nil || projectID == "" {
+		return rawConfig
+	}
+	trimmed := strings.TrimSpace(rawConfig)
+	if trimmed == "" {
+		trimmed = "{}"
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return rawConfig
+	}
+	if len(parseScanSelection(trimmed).BusinessInvariants) > 0 {
+		return rawConfig
+	}
+	saved := LoadProjectBusinessInvariants(db, projectID)
+	if len(saved) == 0 {
+		return rawConfig
+	}
+	var payload map[string]interface{}
+	if err := json.Unmarshal([]byte(trimmed), &payload); err != nil || payload == nil {
+		payload = map[string]interface{}{}
+	}
+	payload["business_invariants"] = saved
+	merged, err := json.Marshal(payload)
+	if err != nil {
+		return rawConfig
+	}
+	return string(merged)
+}
+
+var nodeServerImportPattern = regexp.MustCompile(`(?i)(?:from\s+["']|require\s*\(\s*["'])(?:node:)?(?:fs|fs/promises|child_process|express|koa|fastify|hapi|http|https|http2|net|tls|dgram|cluster|worker_threads|mongoose|mongodb|sequelize|prisma|@prisma/client|pg|mysql|mysql2|sqlite3|better-sqlite3|knex|typeorm)(?:["'/])|["']use\s+server["']`)
+
+func isPureBrowserFrontendComponent(relPath, content string) bool {
+	norm := "/" + strings.ToLower(normalizeRelativePath(relPath))
+	if !strings.Contains(norm, "/frontend/src/") && !strings.Contains(norm, "/client/src/") {
+		return false
+	}
+	if strings.Contains(norm, "/pages/api/") || strings.Contains(norm, "/app/api/") || strings.Contains(norm, "/server/") || strings.Contains(norm, ".server.") {
+		return false
+	}
+	switch strings.ToLower(filepath.Ext(norm)) {
+	case ".jsx", ".tsx", ".vue", ".svelte", ".js", ".ts", ".mjs":
+	default:
+		return false
+	}
+	return !nodeServerImportPattern.MatchString(content)
+}
+
+func isServerSideOnlyBuiltinAuditRule(rule models.AuditRule) bool {
+	if !rule.IsBuiltin && strings.TrimSpace(rule.ID) != "" {
+		return false
+	}
+	name := strings.ToLower(strings.TrimSpace(rule.Name))
+	cat := strings.ToLower(strings.TrimSpace(rule.Category))
+	cwe := strings.ToUpper(strings.TrimSpace(rule.CWE))
+	switch {
+	case strings.Contains(name, "路径遍历") || strings.Contains(cat, "路径遍历") || strings.Contains(name, "path traversal") || strings.Contains(cat, "path traversal") || cwe == "CWE-22":
+		return true
+	case name == "ssrf" || cat == "ssrf" || strings.Contains(name, "server-side request forgery") || strings.Contains(cat, "server-side request forgery") || cwe == "CWE-918":
+		return true
+	case strings.Contains(name, "nosql") || strings.Contains(cat, "nosql") || cwe == "CWE-943":
+		return true
+	case strings.Contains(name, "sql 注入") || strings.Contains(name, "sql注入") || strings.Contains(cat, "sql 注入") || strings.Contains(cat, "sql注入") || strings.Contains(name, "sql injection") || strings.Contains(cat, "sql injection") || cwe == "CWE-89":
+		return true
+	default:
+		return false
+	}
+}
+
+func filterRulesForPureBrowserComponent(relPath, content string, rules []models.AuditRule) []models.AuditRule {
+	if len(rules) == 0 || !isPureBrowserFrontendComponent(relPath, content) {
+		return rules
+	}
+	filtered := make([]models.AuditRule, 0, len(rules))
+	for _, rule := range rules {
+		if isServerSideOnlyBuiltinAuditRule(rule) {
+			continue
+		}
+		filtered = append(filtered, rule)
+	}
+	return filtered
+}
+
 // scanFiles 扫描文件（规则匹配 + LLM 分析）
 func scanFiles(db *gorm.DB, task *models.ScanTask, rootPath string, files []string, rules []models.AuditRule) []models.Finding {
+	if db != nil && task != nil && strings.TrimSpace(task.ProjectID) != "" {
+		if merged := MergeProjectBusinessInvariantsConfig(db, task.ProjectID, task.Config); merged != task.Config {
+			task.Config = merged
+			if strings.TrimSpace(task.ID) != "" {
+				_ = db.Model(&models.ScanTask{}).Where("id = ?", task.ID).Update("config", merged).Error
+			}
+		}
+	}
 	var allFindings []models.Finding
 	var mu sync.Mutex
 	workerCount := scanConcurrency()
@@ -201,7 +385,8 @@ func scanFiles(db *gorm.DB, task *models.ScanTask, rootPath string, files []stri
 				continue
 			}
 			displayPath := relativeDisplayPath(rootPath, filePath)
-			findings := scanFileWithRules(displayPath, filePath, string(content), rules)
+			effectiveRules := filterRulesForPureBrowserComponent(displayPath, string(content), rules)
+			findings := scanFileWithRules(displayPath, filePath, string(content), effectiveRules)
 			mu.Lock()
 			for _, finding := range findings {
 				finding.ScanTaskID = task.ID
@@ -256,7 +441,9 @@ func scanFilesWithRules(rootPath string, files []string, rules []models.AuditRul
 		if reason != "" {
 			continue
 		}
-		findings = append(findings, scanFileWithRules(relativeDisplayPath(rootPath, file), file, string(content), rules)...)
+		relPath := relativeDisplayPath(rootPath, file)
+		effectiveRules := filterRulesForPureBrowserComponent(relPath, string(content), rules)
+		findings = append(findings, scanFileWithRules(relPath, file, string(content), effectiveRules)...)
 	}
 	return findings
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/aicr/platform/internal/middleware"
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
+	"github.com/aicr/platform/internal/services/scan"
 	cryptoutil "github.com/aicr/platform/pkg/crypto"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -354,6 +355,7 @@ func (h *Handler) PermanentDeleteProject(c *gin.Context) {
 	if project.RepoType == "upload" {
 		_ = os.RemoveAll(filepath.Join("./uploads", project.ID))
 	}
+	_ = h.DB.Where("key = ?", scan.ProjectBusinessInvariantsSettingKey(id)).Delete(&models.SystemSetting{}).Error
 	if err := h.DB.Unscoped().Delete(&models.Project{}, "id = ?", id).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "delete_error"})
 		return
@@ -361,6 +363,81 @@ func (h *Handler) PermanentDeleteProject(c *gin.Context) {
 	h.syncProjectFindingTracks(id)
 	h.recordAuditLog(middleware.GetUserID(c), "permanent_delete_project", "project", id, c)
 	c.JSON(http.StatusOK, gin.H{"message": "project permanently deleted"})
+}
+
+type projectBusinessInvariantsRequest struct {
+	Invariants         []string `json:"invariants"`
+	BusinessInvariants []string `json:"business_invariants"`
+	Replace            bool     `json:"replace"`
+	Mode               string   `json:"mode"`
+}
+
+// GetProjectBusinessInvariants 获取项目级持久业务不变量规则
+// GET /api/v1/projects/:id/business-invariants
+func (h *Handler) GetProjectBusinessInvariants(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	var project models.Project
+	if err := h.DB.First(&project, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if !h.canAccessProject(c, &project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	invariants := scan.LoadProjectBusinessInvariants(h.DB, project.ID)
+	c.JSON(http.StatusOK, gin.H{
+		"project_id":          project.ID,
+		"invariants":          invariants,
+		"business_invariants": invariants,
+		"total":               len(invariants),
+	})
+}
+
+// UpdateProjectBusinessInvariants 采纳/更新项目级持久业务不变量规则
+// POST /api/v1/projects/:id/business-invariants
+func (h *Handler) UpdateProjectBusinessInvariants(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	var project models.Project
+	if err := h.DB.First(&project, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})
+		return
+	}
+	if !h.canWriteProject(c, &project) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+
+	var req projectBusinessInvariantsRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "message": err.Error()})
+		return
+	}
+
+	combined := make([]string, 0, len(req.Invariants)+len(req.BusinessInvariants))
+	combined = append(combined, req.Invariants...)
+	combined = append(combined, req.BusinessInvariants...)
+	normalized := scan.NormalizeProjectBusinessInvariants(combined)
+	replace := req.Replace || strings.EqualFold(strings.TrimSpace(req.Mode), "replace")
+	if !replace && len(normalized) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request", "message": "invariants must not be empty"})
+		return
+	}
+
+	saved, added, err := scan.SaveProjectBusinessInvariants(h.DB, project.ID, normalized, replace)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "save_error", "message": err.Error()})
+		return
+	}
+
+	h.recordAuditLog(middleware.GetUserID(c), "update_project_business_invariants", "project", project.ID, c)
+	c.JSON(http.StatusOK, gin.H{
+		"project_id":          project.ID,
+		"invariants":          saved,
+		"business_invariants": saved,
+		"added":               added,
+		"total":               len(saved),
+	})
 }
 
 // UploadProjectCode 上传项目源代码（zip/tar.gz 压缩包）

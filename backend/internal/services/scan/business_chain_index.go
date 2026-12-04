@@ -299,11 +299,15 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 		}
 		x.summaries[id] = s
 	}
+	x.annotateUnmountedBackendControllers(ctx, methodIDs, boundEntries, lenientRoutes)
 	x.fingerprint = benchmarkDigest([]interface{}{ai.BusinessChainPolicy, fileHashes, x.summaries, x.gaps})
 	covered := map[string]bool{}
 	for _, id := range x.ordered {
 		if x.summaries[id].Entry {
 			job := x.job(id)
+			if x.isPureFrontendUtilityJob(ctx, job) {
+				continue
+			}
 			x.jobs = append(x.jobs, job)
 			for _, related := range job.FunctionIDs {
 				covered[related] = true
@@ -321,6 +325,9 @@ func buildBusinessChainIndex(ctx context.Context, root string, files []string, s
 		for _, fact := range summary.Facts {
 			if fact.Kind == "sensitive_operation" {
 				job := x.job(id)
+				if x.isPureFrontendUtilityJob(ctx, job) {
+					break
+				}
 				x.jobs = append(x.jobs, job)
 				for _, related := range job.FunctionIDs {
 					covered[related] = true
@@ -364,7 +371,7 @@ func businessChainEntryKind(file string, httpEntry bool) string {
 		return "cli_command"
 	case strings.Contains(p, "/jobs/"):
 		return "background_job"
-	case strings.HasSuffix(p, ".vue") || strings.Contains(p, "/frontend/") || strings.Contains(p, "/resources/js/"):
+	case strings.HasSuffix(p, ".vue") || strings.Contains(p, "/frontend/") || strings.Contains(p, "/client/src/") || strings.Contains(p, "/resources/js/"):
 		return "frontend_component"
 	case !httpEntry && (base == "setup.js" || base == "seed.js" || base == "install.js"):
 		return "initialization"
@@ -605,6 +612,9 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 				packet.RepositoryFacts = append(packet.RepositoryFacts, fact)
 			}
 		}
+		if summaryHasUnmountedEntrypointHint(job.Entry) {
+			packet.RepositoryFacts = append(packet.RepositoryFacts, fmt.Sprintf("%s 主机静态索引核验：后端控制器文件 %s 在全仓选定源码中为 0 处静态路由绑定与 0 处跨文件调用；请直接按未挂载入口闭合本地可达性核验，勿重复检索不存在的路由注册文件。", unmountedEntrypointHint, normalizeRelativePath(job.Entry.FilePath)))
+		}
 		if isVueMixinPath(job.Entry.FilePath) {
 			normEntry := normalizeRelativePath(job.Entry.FilePath)
 			vueImporters := 0
@@ -682,6 +692,9 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 		applicability := "navigation target; inspect actual call binding and guards"
 		if id == job.Entry.ID || s.Entry {
 			applicability = "entry navigation target; inspect actual call binding and guards"
+			if summaryHasUnmountedEntrypointHint(s) {
+				applicability = "entry navigation target " + unmountedEntrypointHint + "; inspect actual call binding and guards"
+			}
 		}
 		add(ai.RepositorySourceReference{Kind: "business_chain_source", Symbol: id, FilePath: s.FilePath, Line: s.Line, EndLine: s.EndLine, Code: code, Truncated: containsString(s.Gaps, "function_excerpt_window"), Applicability: applicability})
 		if containsString(s.Gaps, "function_excerpt_window") {
@@ -870,5 +883,289 @@ func recordBusinessChainProgress(db *gorm.DB, task *models.ScanTask, p ai.Busine
 			checkpointState["source_scope"] = srcScope
 		}
 		recordAgentCheckpoint(db, task.ID, "business_chain_audit", "Independent Business Chain Audit", "business_chain_audit", p.Completed+p.Failed, checkpointState)
+	}
+}
+
+const unmountedEntrypointHint = "[unmounted_entrypoint_in_repo: 0 static route bindings or callers across repository]"
+
+var (
+	frontendInteractionOrSinkPattern = regexp.MustCompile(
+		`(?i)\b(?:fetch|axios|XMLHttpRequest|WebSocket|EventSource|sendBeacon|localStorage|sessionStorage|indexedDB|cookieStore|postMessage|eval)\s*(?:\(|\.)|` +
+			`\b(?:document\.cookie|document\.write|innerHTML|outerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|v-html|window\.open|location\.(?:href|assign|replace))\b|` +
+			`\b(?:request|api|http|client|service|crud|erp)\s*\.\s*(?:get|post|put|patch|delete|head|options|request|create|read|update|list|search|filter|summary|upload|download|login|logout|register)\s*\(|` +
+			`\$\s*\.\s*(?:ajax|get|post|getJSON)\s*\(|` +
+			`\b(?:dispatch|useFetch|useQuery|useMutation|useLazyQuery|useSWR)\s*\(`,
+	)
+	frontendAPITargetPathPattern     = regexp.MustCompile(`(?i)/(?:request|api|redux|store|services?|auth|graphql|http)(?:/|\.|$)`)
+	selfDeclaredControllerRouteRegex = regexp.MustCompile(
+		`@(?:RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|RestController|Controller|Path|Route)\b|` +
+			`#\[\s*Route\b|` +
+			`@(?:app|router|bp)\.(?:route|get|post|put|delete|patch)\s*\(|` +
+			`\b(?:app|router)\s*\.\s*(?:get|post|put|delete|patch|all|use|route)\s*\(`,
+	)
+	dynamicControllerLoaderPattern = regexp.MustCompile(`(?i)\b(?:readdirSync|readdir|glob\.sync|fastGlob)\b[\s\S]{0,240}\b(?:require|import)\s*\(`)
+)
+
+func summaryHasUnmountedEntrypointHint(s ai.FunctionSecuritySummary) bool {
+	for _, f := range s.Facts {
+		if strings.Contains(f.Expression, unmountedEntrypointHint) {
+			return true
+		}
+	}
+	return false
+}
+
+func (x *businessChainIndex) isPureFrontendUtilityJob(ctx context.Context, job ai.BusinessChainJob) bool {
+	if job.Entry.EntryKind != "frontend_component" {
+		return false
+	}
+	var jsGraph map[string][]jsEvidenceEdge
+	if x.resolver != nil {
+		jsGraph = x.resolver.jsEvidenceGraph(ctx)
+	}
+	for _, fnID := range job.FunctionIDs {
+		s, ok := x.summaries[fnID]
+		if !ok {
+			continue
+		}
+		if fn, hasFn := x.functions[fnID]; hasFn {
+			for _, line := range fn.lines {
+				if frontendInteractionOrSinkPattern.MatchString(line.text) {
+					return false
+				}
+			}
+		} else if x.resolver != nil {
+			src := x.resolver.source(s.FilePath)
+			if src.reason == "" {
+				lines := strings.Split(strings.ReplaceAll(src.code, "\r\n", "\n"), "\n")
+				if s.Line >= 1 && s.EndLine <= len(lines) && s.Line <= s.EndLine {
+					if frontendInteractionOrSinkPattern.MatchString(strings.Join(lines[s.Line-1:s.EndLine], "\n")) {
+						return false
+					}
+				}
+			}
+		}
+		if len(jsGraph) > 0 {
+			apiBindings := map[string]bool{}
+			for _, edge := range jsGraph[normalizeRelativePath(s.FilePath)] {
+				if frontendAPITargetPathPattern.MatchString("/" + normalizeRelativePath(edge.target)) {
+					if edge.binding != "" {
+						apiBindings[strings.ToLower(edge.binding)] = true
+					}
+					if edge.imported != "" {
+						apiBindings[strings.ToLower(edge.imported)] = true
+					}
+				}
+			}
+			if len(apiBindings) > 0 {
+				for _, call := range s.Calls {
+					callRoot := strings.ToLower(strings.SplitN(strings.TrimSpace(call.Name), ".", 2)[0])
+					recvRoot := strings.ToLower(strings.SplitN(strings.TrimSpace(call.Receiver), ".", 2)[0])
+					if apiBindings[callRoot] || apiBindings[recvRoot] {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
+func isBackendControllerPath(filePath, entryKind string) bool {
+	switch entryKind {
+	case "frontend_component", "database_migration", "declaration_contract":
+		return false
+	}
+	norm := "/" + strings.ToLower(normalizeRelativePath(filePath))
+	base := path.Base(norm)
+	if strings.Contains(norm, "/test") || strings.Contains(norm, "__tests__") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+		return false
+	}
+	return strings.Contains(norm, "controller")
+}
+
+func isControllerBarrelIndex(filePath, code string) bool {
+	norm := "/" + strings.ToLower(normalizeRelativePath(filePath))
+	if !strings.Contains(norm, "controller") {
+		return false
+	}
+	switch path.Base(norm) {
+	case "index.js", "index.ts", "index.mjs", "index.cjs":
+	default:
+		return false
+	}
+	return !selfDeclaredControllerRouteRegex.MatchString(code) && !strings.Contains(code, "req, res") && !strings.Contains(code, "(req,")
+}
+
+func (x *businessChainIndex) annotateUnmountedBackendControllers(
+	ctx context.Context,
+	methodIDs map[string]string,
+	boundEntries map[string]bool,
+	lenientRoutes map[string]phpRouteRegistration,
+) {
+	if x == nil || x.resolver == nil || len(x.gaps) > 0 || ctx.Err() != nil {
+		return
+	}
+	for p := range x.resolver.allowed {
+		src := x.resolver.source(p)
+		if src.reason != "" {
+			return
+		}
+		lower := "/" + strings.ToLower(normalizeRelativePath(p))
+		if (strings.Contains(lower, "route") || strings.HasSuffix(lower, "/app.js") || strings.HasSuffix(lower, "/server.js")) && dynamicControllerLoaderPattern.MatchString(src.code) {
+			return
+		}
+	}
+
+	hasRouteBinding := map[string]bool{}
+	for targetID := range boundEntries {
+		if sumID := methodIDs[targetID]; sumID != "" {
+			if s, ok := x.summaries[sumID]; ok {
+				hasRouteBinding[s.FilePath] = true
+			}
+		}
+	}
+	for entryID, regs := range x.routeContext {
+		if len(regs) > 0 {
+			if s, ok := x.summaries[entryID]; ok {
+				hasRouteBinding[s.FilePath] = true
+			}
+		}
+	}
+	for _, reg := range lenientRoutes {
+		for _, targetID := range reg.targets {
+			if sumID := methodIDs[targetID]; sumID != "" {
+				if s, ok := x.summaries[sumID]; ok {
+					hasRouteBinding[s.FilePath] = true
+				}
+			}
+		}
+	}
+
+	hasCrossFileCaller := map[string]bool{}
+	for _, caller := range x.summaries {
+		for _, call := range caller.Calls {
+			for _, targetID := range call.Targets {
+				if callee, ok := x.summaries[targetID]; ok && callee.FilePath != caller.FilePath {
+					hasCrossFileCaller[callee.FilePath] = true
+				}
+			}
+		}
+	}
+
+	type jsImporterEdge struct {
+		importer string
+		binding  string
+		imported string
+	}
+	jsGraph := x.resolver.jsEvidenceGraph(ctx)
+	importersByTarget := map[string][]jsImporterEdge{}
+	for importer, edges := range jsGraph {
+		for _, edge := range edges {
+			if edge.target == "" || edge.target == importer {
+				continue
+			}
+			importersByTarget[edge.target] = append(importersByTarget[edge.target], jsImporterEdge{
+				importer: importer,
+				binding:  edge.binding,
+				imported: edge.imported,
+			})
+		}
+	}
+
+	jsHasExternalImporter := func(ctrlFile string) bool {
+		normCtrl := normalizeRelativePath(ctrlFile)
+		stem := strings.TrimSuffix(path.Base(normCtrl), path.Ext(normCtrl))
+		if stem == "index" {
+			stem = path.Base(path.Dir(normCtrl))
+		}
+		for _, imp := range importersByTarget[normCtrl] {
+			impSrc := x.resolver.source(imp.importer)
+			if !isControllerBarrelIndex(imp.importer, impSrc.code) {
+				return true
+			}
+			exportSym := firstNonEmpty(imp.binding, imp.imported, stem)
+			for _, barrelConsumer := range importersByTarget[imp.importer] {
+				if barrelConsumer.importer == normCtrl || barrelConsumer.importer == imp.importer {
+					continue
+				}
+				if exportSym != "" && strings.EqualFold(barrelConsumer.imported, exportSym) {
+					return true
+				}
+				consumerCode := x.resolver.source(barrelConsumer.importer).code
+				if exportSym != "" && jsSourceContainsEvidenceSymbol(consumerCode, exportSym) {
+					return true
+				}
+				if barrelConsumer.binding != "" && exportSym != "" && jsSourceContainsEvidenceSymbol(consumerCode, barrelConsumer.binding+"."+exportSym) {
+					return true
+				}
+			}
+		}
+		dirStem := path.Join(path.Base(path.Dir(normCtrl)), strings.TrimSuffix(path.Base(normCtrl), path.Ext(normCtrl)))
+		for other := range x.resolver.allowed {
+			if other == normCtrl {
+				continue
+			}
+			lowerOther := "/" + strings.ToLower(other)
+			if strings.Contains(lowerOther, "route") || strings.HasSuffix(lowerOther, "/app.js") || strings.HasSuffix(lowerOther, "/server.js") {
+				if dirStem != "" && dirStem != "." && strings.Contains(x.resolver.source(other).code, dirStem) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	nonJSHasExternalReference := func(ctrlFile string) bool {
+		normCtrl := normalizeRelativePath(ctrlFile)
+		stem := strings.TrimSuffix(path.Base(normCtrl), path.Ext(normCtrl))
+		if stem == "" {
+			return true
+		}
+		for other := range x.resolver.allowed {
+			if other == normCtrl {
+				continue
+			}
+			if strings.Contains(x.resolver.source(other).code, stem) {
+				return true
+			}
+		}
+		return false
+	}
+
+	unmountedFile := map[string]bool{}
+	checkedFile := map[string]bool{}
+	for _, id := range x.ordered {
+		s := x.summaries[id]
+		if !isBackendControllerPath(s.FilePath, s.EntryKind) {
+			continue
+		}
+		normFile := normalizeRelativePath(s.FilePath)
+		if !checkedFile[normFile] {
+			checkedFile[normFile] = true
+			src := x.resolver.source(normFile)
+			if src.reason == "" &&
+				!hasRouteBinding[s.FilePath] &&
+				!hasCrossFileCaller[s.FilePath] &&
+				!selfDeclaredControllerRouteRegex.MatchString(src.code) &&
+				!isControllerBarrelIndex(normFile, src.code) &&
+				x.resolver.packageJSONCLIScriptFact(normFile, s.EntryKind) == "" {
+				if jsEvidenceFile(normFile) {
+					unmountedFile[normFile] = !jsHasExternalImporter(normFile)
+				} else {
+					unmountedFile[normFile] = !nonJSHasExternalReference(normFile)
+				}
+			}
+		}
+		if !unmountedFile[normFile] || summaryHasUnmountedEntrypointHint(s) {
+			continue
+		}
+		hint := ai.FunctionSecurityFact{
+			Kind:       "navigation_hint",
+			Line:       s.Line,
+			Expression: unmountedEntrypointHint,
+		}
+		s.Facts = append([]ai.FunctionSecurityFact{hint}, s.Facts...)
+		x.summaries[id] = s
 	}
 }

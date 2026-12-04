@@ -667,6 +667,15 @@ func findingTaxonomy(finding models.Finding) (string, string) {
 	if key, label := findingExactCWETaxonomy(finding); key != "" {
 		return key, label
 	}
+	// When an explicit valid CWE-\d+ is present and did not match the exact CWE
+	// taxonomy table above, derive the taxonomy strictly from the CWE ID rather
+	// than letting free-text keywords ("token", "password", "samesite", "xss")
+	// override it into an unrelated class.
+	if match := findingCWEIDPattern.FindStringSubmatch(finding.CWE); len(match) > 1 {
+		canonicalCWE := "CWE-" + match[1]
+		label := firstNonEmpty(ai.LocalizedCWEIdentity(canonicalCWE, "zh-CN"), canonicalCWE)
+		return "cwe:" + strings.ToLower(canonicalCWE), label
+	}
 	text := strings.ToLower(strings.Join([]string{
 		finding.Title,
 		finding.Category,
@@ -674,7 +683,6 @@ func findingTaxonomy(finding models.Finding) (string, string) {
 		finding.VulnerabilityType,
 		finding.Description,
 		finding.DataFlow,
-		finding.EvidenceJSON,
 		finding.CWE,
 	}, " "))
 
@@ -823,16 +831,42 @@ func findingExactCWETaxonomy(finding models.Finding) (string, string) {
 		return "class:certificate_validation", "证书验证不当"
 	case findingHasExactCWE(finding, "312", "319"):
 		return "class:cleartext_exposure", "敏感信息明文存储或传输"
+	case findingHasExactCWE(finding, "613", "620", "640"):
+		return "class:credential_lifecycle", "会话与凭证生命周期控制不当"
+	case findingHasExactCWE(finding, "203", "204"):
+		return "class:user_enumeration", "可观测响应差异导致账户枚举"
+	case findingHasExactCWE(finding, "200", "359"):
+		return "class:information_exposure", "未授权敏感配置或信息暴露"
 	case findingHasExactCWE(finding, "209", "215"):
 		return "class:information_exposure", "敏感信息泄露"
+	case findingHasExactCWE(finding, "460", "476", "754", "755"):
+		return "class:improper_exception_handling", "异常清理或空值解引用处理不当"
+	case findingHasExactCWE(finding, "829", "494"):
+		return "class:supply_chain_untrusted_inclusion", "不可信外部组件或工作流引用风险"
+	case findingHasExactCWE(finding, "1104", "1395"):
+		return "class:vulnerable_dependency", "第三方依赖组件安全风险"
 	case findingHasExactCWE(finding, "614", "1004", "1275"):
 		return "class:cookie_security", "Cookie 安全属性配置不当"
 	case findingHasExactCWE(finding, "942"):
 		return "class:cors", "跨域资源共享配置过宽（CORS）"
+	case findingHasExactCWE(finding, "840"):
+		titleCat := strings.ToLower(strings.Join([]string{finding.Title, finding.Category, finding.VulnerabilityType}, " "))
+		if strings.Contains(titleCat, "客户端可控金额") || strings.Contains(titleCat, "价格篡改") ||
+			strings.Contains(titleCat, "金额篡改") || strings.Contains(titleCat, "price tampering") ||
+			strings.Contains(titleCat, "amount tampering") {
+			return "class:price_tampering", "客户端可控金额或价格篡改"
+		}
+		return "class:business_logic", "业务逻辑与金额完整性校验缺陷"
 	case findingHasExactCWE(finding, "841"):
 		return "class:workflow", "业务流程状态跳转校验缺失"
 	case findingHasExactCWE(finding, "837"):
 		return "class:single_use", "单次业务操作可被重复执行"
+	case findingHasExactCWE(finding, "662"):
+		return "class:concurrency_sync", "并发同步与事务边界控制不当"
+	case findingHasExactCWE(finding, "799"):
+		return "class:interaction_frequency", "业务操作频率与幂等控制不当"
+	case findingHasExactCWE(finding, "472", "602"):
+		return "class:client_controlled_parameter", "客户端可控安全关键参数"
 	case findingHasExactCWE(finding, "362", "367"):
 		return "class:race_condition", "竞态条件"
 	case findingHasExactCWE(finding, "400", "770", "1333"):
@@ -849,7 +883,7 @@ func findingExactCWETaxonomy(finding models.Finding) (string, string) {
 		return "class:hardcoded_crypto_key", "使用硬编码加密密钥"
 	case findingHasExactCWE(finding, "325", "326", "327", "328", "329", "759", "760", "780", "916"):
 		return "class:cryptography", "弱加密/密码学风险"
-	case findingHasExactCWE(finding, "532", "798"):
+	case findingHasExactCWE(finding, "259", "522", "532", "798"):
 		return "class:secret_exposure", "敏感信息泄露"
 	case findingHasExactCWE(finding, "502"):
 		return "class:deserialization", "反序列化风险"

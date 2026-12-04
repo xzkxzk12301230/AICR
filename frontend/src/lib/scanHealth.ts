@@ -30,6 +30,33 @@ export interface ScanHealthVerdicts {
   previous_compared: boolean
 }
 
+export interface ScanHealthStage {
+  name: string
+  minutes: number
+  previous_minutes: number
+  active_minutes?: number
+  upstream_wait_minutes?: number
+  span_minutes?: number
+}
+
+export interface ScanHealthStageRow {
+  name: string
+  activeMinutes: number
+  previousMinutes: number
+  upstreamWaitMinutes: number
+  spanMinutes: number
+  showUpstreamWait: boolean
+  upstreamWaitLabel: string
+}
+
+export interface ScanHealthFactItem {
+  fact_key: string
+  category: string
+  affected_count: number
+  examples?: string[]
+  suggested_invariant: string
+}
+
 export interface ScanHealthReport {
   version: string
   task_id: string
@@ -43,8 +70,10 @@ export interface ScanHealthReport {
   repeated_lookups?: ScanHealthCount
   open_gap_categories?: ScanHealthCount[]
   integrity_reopened?: ScanHealthCount
+  contract_overrides?: ScanHealthCount
+  deployment_facts_checklist?: ScanHealthFactItem[]
   verdict_change_count?: number
-  stages?: { name: string; minutes: number; previous_minutes: number }[]
+  stages?: ScanHealthStage[]
   markdown?: string
 }
 
@@ -80,4 +109,41 @@ export function scanHealthVerdictRows(report: ScanHealthReport | null, limit = 1
   const total = (row: ScanHealthVerdicts) => row.confirmed + row.rejected + row.review
   rows.sort((a, b) => Number(b.drifted) - Number(a.drifted) || total(b) - total(a) || a.class.localeCompare(b.class))
   return rows.slice(0, limit)
+}
+
+export function scanHealthStageRows(report: ScanHealthReport | null): ScanHealthStageRow[] {
+  return (report?.stages || []).map((stage) => {
+    const activeMinutes = typeof stage.active_minutes === 'number' ? stage.active_minutes : Number(stage.minutes || 0)
+    const upstreamWaitMinutes = Number(stage.upstream_wait_minutes || 0)
+    const previousMinutes = Number(stage.previous_minutes || 0)
+    const spanMinutes = typeof stage.span_minutes === 'number' ? stage.span_minutes : activeMinutes + upstreamWaitMinutes
+    const showUpstreamWait = upstreamWaitMinutes >= 5
+    return {
+      name: stage.name,
+      activeMinutes,
+      previousMinutes,
+      upstreamWaitMinutes,
+      spanMinutes,
+      showUpstreamWait,
+      upstreamWaitLabel: showUpstreamWait ? `等待上游 ${upstreamWaitMinutes.toFixed(1)} 分钟` : '',
+    }
+  })
+}
+
+export function scanHealthContractOverrides(report: ScanHealthReport | null): ScanHealthCount | null {
+  const item = report?.contract_overrides
+  if (!item || Number(item.count || 0) <= 0) return null
+  return item
+}
+
+export function scanHealthChecklistInvariants(report: ScanHealthReport | null, adopted?: ReadonlySet<string>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of report?.deployment_facts_checklist || []) {
+    const text = String(item?.suggested_invariant || '').trim()
+    if (!text || seen.has(text) || adopted?.has(text)) continue
+    seen.add(text)
+    out.push(text)
+  }
+  return out
 }

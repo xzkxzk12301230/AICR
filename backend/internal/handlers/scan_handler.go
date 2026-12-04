@@ -186,6 +186,7 @@ func (h *Handler) CreateScan(c *gin.Context) {
 	if !h.enqueueScanWithCleanup(c, &taskCopy, submissionCtx, nil) {
 		return
 	}
+	task.Config = taskCopy.Config
 	releaseSubmission()
 
 	h.recordAuditLogWithDetail(middleware.GetUserID(c), "start_scan", "scan", task.ID, c, gin.H{
@@ -220,6 +221,13 @@ func (h *Handler) enqueueScanWithCleanup(c *gin.Context, task *models.ScanTask, 
 		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "queue_error", "message": err.Error()})
 		return false
+	}
+	if task != nil && h != nil && h.DB != nil {
+		merged := scan.MergeProjectBusinessInvariantsConfig(h.DB, task.ProjectID, task.Config)
+		if merged != task.Config {
+			task.Config = merged
+			_ = h.DB.Model(&models.ScanTask{}).Where("id = ?", task.ID).Update("config", merged).Error
+		}
 	}
 	return true
 }

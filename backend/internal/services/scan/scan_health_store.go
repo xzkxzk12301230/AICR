@@ -21,7 +21,7 @@ var healthCheckpointAgents = []string{"Independent Business Chain Audit", lookup
 // data_flow, evidence_json, chain_nodes).
 var scanHealthFindingColumns = []string{
 	"id", "project_id", "scan_task_id", "file_path", "line_number", "end_line",
-	"severity", "dimension", "scanner", "cwe", "category", "title",
+	"function_start_line", "severity", "dimension", "scanner", "cwe", "category", "title",
 	"vulnerability_type", "description", "status", "verification_status",
 	"verification_reason", "confidence_tier", "missing_evidence", "finding_metadata",
 }
@@ -31,7 +31,7 @@ func loadScanHealthInput(db *gorm.DB, task models.ScanTask, findings []models.Fi
 	if err := db.Where("task_id = ? AND agent_name IN ?", task.ID, healthCheckpointAgents).Order("created_at ASC").Find(&input.Checkpoints).Error; err != nil {
 		log.Printf("[Scan health] task=%s load checkpoints failed: %v", task.ID, err)
 	}
-	if err := db.Select("agent_name", "created_at").Where("task_id = ?", task.ID).Find(&input.Events).Error; err != nil {
+	if err := db.Select("agent_name", "event_type", "status", "created_at").Where("task_id = ?", task.ID).Find(&input.Events).Error; err != nil {
 		log.Printf("[Scan health] task=%s load events failed: %v", task.ID, err)
 	}
 	return input
