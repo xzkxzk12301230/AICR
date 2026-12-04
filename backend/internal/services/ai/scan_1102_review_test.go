@@ -112,7 +112,10 @@ func TestScan1102Output49KRemainsIndependentAndBounded(t *testing.T) {
 	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "business_chain_audit", 1), a, large, 8192, 49152); got != 49152 {
 		t.Fatal("business_chain_audit initial output budget lost", got)
 	}
-	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "remediation", 1), a, large, 8192, 49152); got != 8192 {
+	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "remediation", 1), a, large, 8192, 49152); got != 49152 {
+		t.Fatal("remediation initial output budget lost", got)
+	}
+	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "reporter", 1), a, large, 8192, 49152); got != 8192 {
 		t.Fatal("unrelated stage changed", got)
 	}
 }

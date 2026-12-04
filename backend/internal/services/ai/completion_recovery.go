@@ -364,8 +364,11 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			sentDialect, _ = currentRouteThinkingDialect(oa)
 		}
 		requestCtx = context.WithValue(requestCtx, completionDiagnosticKey{}, completionDiagnosticContext{ID: diagnostic.ID, Output: output})
+		noteLLMRecoveryAttempt(requestCtx)
 		observedCtx, observation := observeCompletion(requestCtx)
+		callStart := time.Now()
 		response, err := call(observedCtx, adapter, messages)
+		noteLLMCallFallbackDuration(requestCtx, time.Since(callStart))
 		truncated := observation.truncated || errors.Is(err, errEmptyCompletionTruncated)
 		reasoningSpent := observation.reasoningChars > 0 || observation.reportedReasoningTokens != nil && *observation.reportedReasoningTokens > 0
 		diagnostic.Attempts = append(diagnostic.Attempts, completionAttemptDiagnostic{Output: output, Outcome: completionResponseOutcome(response, err, truncated)})
@@ -409,30 +412,60 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			continue // resume the ordinary thinking path for this unit
 		}
 		if thinkingDisabledRequested(ctx) && !thinkingFirstPending {
-			if err == nil && observation.reasoningChars > 0 && (truncated || strings.TrimSpace(response) == "") && multiDialectIgnore {
-				if dialectIgnores < 2 {
-					if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
-						dialectIgnores++
-						continue
+			allDialectsExhausted := !multiDialectIgnore
+			if err == nil && observation.reasoningChars > 0 && multiDialectIgnore {
+				if sentDialect != ThinkingDialectReasoningEffortLow {
+					if truncated || strings.TrimSpace(response) == "" {
+						if dialectIgnores < 2 {
+							if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
+								dialectIgnores++
+								continue
+							}
+						}
+						markRouteThinkingSwitchUnusable(oa)
+						allDialectsExhausted = true
+					} else {
+						if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); !usable {
+							markRouteThinkingSwitchUnusable(oa)
+							allDialectsExhausted = true
+						}
 					}
+				} else if truncated || strings.TrimSpace(response) == "" {
+					advanceRouteThinkingDialect(oa, sentDialect, true)
+					markRouteThinkingSwitchUnusable(oa)
+					allDialectsExhausted = true
 				}
-				markRouteThinkingSwitchUnusable(oa)
 			}
 			effectiveReasoning := observation.reasoningChars
 			if multiDialectIgnore && sentDialect == ThinkingDialectReasoningEffortLow && err == nil && !truncated && strings.TrimSpace(response) != "" {
 				effectiveReasoning = 0
 			}
-			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning)
+			return finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning, allDialectsExhausted)
 		}
 		if thinkingFirstPending {
-			if err == nil && observation.reasoningChars > 0 && (truncated || strings.TrimSpace(response) == "") && multiDialectIgnore {
-				if dialectIgnores < 2 {
-					if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
-						dialectIgnores++
-						continue
+			allDialectsExhausted := !multiDialectIgnore
+			if err == nil && observation.reasoningChars > 0 && multiDialectIgnore {
+				if sentDialect != ThinkingDialectReasoningEffortLow {
+					if truncated || strings.TrimSpace(response) == "" {
+						if dialectIgnores < 2 {
+							if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); usable {
+								dialectIgnores++
+								continue
+							}
+						}
+						markRouteThinkingSwitchUnusable(oa)
+						allDialectsExhausted = true
+					} else {
+						if _, usable := advanceRouteThinkingDialect(oa, sentDialect, true); !usable {
+							markRouteThinkingSwitchUnusable(oa)
+							allDialectsExhausted = true
+						}
 					}
+				} else if truncated || strings.TrimSpace(response) == "" {
+					advanceRouteThinkingDialect(oa, sentDialect, true)
+					markRouteThinkingSwitchUnusable(oa)
+					allDialectsExhausted = true
 				}
-				markRouteThinkingSwitchUnusable(oa)
 			}
 			thinkingFirstPending = false
 			allowEffortReasoning := multiDialectIgnore && sentDialect == ThinkingDialectReasoningEffortLow && err == nil && !truncated && strings.TrimSpace(response) != ""
@@ -440,7 +473,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			if allowEffortReasoning {
 				effectiveReasoning = 0
 			}
-			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning)
+			response, err, truncated = finishThinkingDisabledFallback(ctx, scope, route, prior, response, err, truncated, effectiveReasoning, allDialectsExhausted)
 			if output >= standard && err == nil && !truncated && (!reasoningSpent || allowEffortReasoning) && structuredCompletionJSON(response) {
 				updateCompletionRecovery(scope, func(s *completionRecoveryState) {
 					s.directJSON = true
@@ -487,6 +520,17 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 				}
 				response, err, truncated = "", nil, true
 			}
+		}
+		var finishOther *completionFinishError
+		if err != nil && ctx.Err() == nil && errors.As(err, &finishOther) && finishOther.reason == "other" &&
+			observation.reasoningChars >= 32000 && strings.TrimSpace(response) == "" &&
+			!thinkingFirstTried && thinkingFirstRecoveryEligible(ctx, adapter, scope, route) {
+			reasoningSpent = true
+			if output < standard {
+				output = standard
+			}
+			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=runaway_finish_other output_tokens=%d reasoning_chars=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, observation.reasoningChars)
+			response, err, truncated = "", nil, true
 		}
 		if attempt == 0 && output > initialOutput && completionLimitRejected(err) {
 			// A changed route may now reject an earlier accepted output budget.
@@ -613,8 +657,19 @@ func thinkingFirstRecoveryEligible(ctx context.Context, adapter LLMAdapter, scop
 // Opt-in single-variable experiment, not a new universal default. Keep the
 // model, source and temperature unchanged and honor context/timeout ceilings.
 func verificationInitialOutput(ctx context.Context, adapter LLMAdapter, messages []Message, output, ceiling int) int {
-	stage := llmRequestMetadata(ctx).Stage
-	if !supportsCompatibleCompletionRecovery(adapter) || (stage != string(AgentAnalyzer) && stage != string(AgentConfirmer) && stage != "business_chain_audit") || EstimateMessageTokens(messages) < 2048 {
+	if !supportsCompatibleCompletionRecovery(adapter) {
+		return output
+	}
+	meta := llmRequestMetadata(ctx)
+	tokens := EstimateMessageTokens(messages)
+	eligible := false
+	switch meta.Stage {
+	case string(AgentAnalyzer), string(AgentConfirmer), "business_chain_audit", "remediation":
+		eligible = tokens >= 2048
+	case string(AgentScanner):
+		eligible = meta.InputCount >= 4 || tokens >= 6144
+	}
+	if !eligible {
 		return output
 	}
 	n := verificationInitialOutputSetting()
@@ -627,7 +682,11 @@ func verificationInitialOutput(ctx context.Context, adapter LLMAdapter, messages
 // The thinking-disabled attempt never makes a unit worse: a refused request
 // returns the earlier truncated reply, and a route that refuses or ignores the
 // switch (it still returned thinking text) is not asked again.
-func finishThinkingDisabledFallback(ctx context.Context, scope, route, prior, response string, err error, truncated bool, reasoningChars int) (string, error, bool) {
+func finishThinkingDisabledFallback(ctx context.Context, scope, route, prior, response string, err error, truncated bool, reasoningChars int, dialectsExhausted ...bool) (string, error, bool) {
+	allExhausted := true
+	if len(dialectsExhausted) > 0 {
+		allExhausted = dialectsExhausted[0]
+	}
 	outcome := "answered"
 	switch {
 	case errors.Is(err, errBusinessChainTokenBudget), errors.Is(err, errBusinessChainProviderBudget), err != nil && strings.Contains(err.Error(), "checkpoint_write_failed:"):
@@ -642,8 +701,12 @@ func finishThinkingDisabledFallback(ctx context.Context, scope, route, prior, re
 	case err != nil:
 		outcome = "aborted"
 	case reasoningChars > 0:
-		markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
-		outcome = "switch_ignored"
+		if allExhausted {
+			markRouteLimit(completionRouteLimits.thinkingSwitchUnusable, route)
+			outcome = "switch_ignored"
+		} else {
+			outcome = "switch_ignored_dialect_advanced"
+		}
 	case truncated:
 		outcome = "truncated"
 	}

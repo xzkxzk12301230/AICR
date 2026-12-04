@@ -369,20 +369,27 @@ function_code 返回包含问题的完整函数或方法。
 			SourceTokens: EstimateTextTokens(sourcePayload), PromptPrefixTokens: EstimateTextTokens(prefix),
 			PromptPrefixHash: fmt.Sprintf("%x", prefixHash[:6]),
 		})
+		requestCtx, attemptTiming := withLLMPhysicalAttemptTiming(requestCtx)
 		requestStarted := time.Now()
 		resp, err, truncated := chatWithTransientRetryObserved(requestCtx, a.llm, messages)
 		requestElapsed := time.Since(requestStarted)
-		previousLimit, currentLimit := batchSizer.observe(requestElapsed, err, truncated)
+		effectiveElapsed := requestElapsed
+		if err == nil && !truncated {
+			if lastPhysical := attemptTiming.Get(); lastPhysical > 0 && lastPhysical < 90*time.Second && (attemptTiming.RecoveryAttempts() > 1 || lastPhysical < requestElapsed) {
+				effectiveElapsed = lastPhysical
+			}
+		}
+		previousLimit, currentLimit := batchSizer.observe(effectiveElapsed, err, truncated)
 		if previousLimit != currentLimit {
 			reason := "fast_success"
 			if err != nil {
 				reason = "request_error"
 			} else if truncated {
 				reason = "truncated_response"
-			} else if requestElapsed >= 90*time.Second {
+			} else if effectiveElapsed >= 90*time.Second {
 				reason = "slow_response"
 			}
-			log.Printf("[LLM batch] stage=scanner unit=%s previous_limit=%d new_limit=%d elapsed_ms=%d reason=%s", batchLabel, previousLimit, currentLimit, requestElapsed.Milliseconds(), reason)
+			log.Printf("[LLM batch] stage=scanner unit=%s previous_limit=%d new_limit=%d elapsed_ms=%d reason=%s", batchLabel, previousLimit, currentLimit, effectiveElapsed.Milliseconds(), reason)
 		}
 		if errors.Is(err, errEmptyCompletion) && len(batch) > 1 {
 			forcedBatchSize = max(1, len(batch)/2)
@@ -482,7 +489,7 @@ function_code 返回包含问题的完整函数或方法。
 		// 解析结果
 		batchInput := workingInput
 		batchInput.Files = batch
-		batchFindings := parseValidatedFindings(ctx, a.llm, messages, resp, batchInput)
+		batchFindings := parseValidatedFindings(requestCtx, a.llm, messages, resp, batchInput)
 		findings = append(findings, batchFindings...)
 		for _, fileInput := range batch {
 			fingerprint := scannerInputFingerprint(fileInput)

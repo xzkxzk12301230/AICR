@@ -277,8 +277,9 @@ func (h *Handler) DatabaseImport(c *gin.Context) {
 }
 func (h *Handler) DatabaseClear(c *gin.Context) {
 	var req struct {
-		Confirm string `json:"confirm"`
-		Scope   string `json:"scope"`
+		Confirm        string `json:"confirm"`
+		Scope          string `json:"scope"`
+		ResetKnowledge bool   `json:"reset_knowledge"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
@@ -288,7 +289,10 @@ func (h *Handler) DatabaseClear(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "confirmation_required", "message": "confirm must be CLEAR"})
 		return
 	}
-	scope := req.Scope
+	scope := strings.TrimSpace(req.Scope)
+	if scope == "" {
+		scope = strings.TrimSpace(c.Query("scope"))
+	}
 	if scope == "" {
 		scope = "analysis"
 	}
@@ -296,6 +300,7 @@ func (h *Handler) DatabaseClear(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_scope"})
 		return
 	}
+	resetKnowledge := req.ResetKnowledge || strings.EqualFold(strings.TrimSpace(c.Query("reset_knowledge")), "true")
 	if h.DB == nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database_unavailable", "message": "数据库不可用，尚未清理数据。"})
 		return
@@ -325,7 +330,7 @@ func (h *Handler) DatabaseClear(c *gin.Context) {
 	var clearErr error
 	if err := h.DB.WithContext(transactionCtx).Transaction(func(tx *gorm.DB) error {
 		if scope == "analysis" {
-			clearErr = clearAnalysisDatabase(tx)
+			clearErr = clearAnalysisDatabaseWithOptions(tx, resetKnowledge)
 		} else {
 			clearErr = clearCustomRulesDatabase(tx)
 		}
@@ -340,20 +345,31 @@ func (h *Handler) DatabaseClear(c *gin.Context) {
 		return
 	}
 	message := "数据清理完成。"
+	resp := gin.H{"message": message, "scope": scope}
 	if scope == "analysis" {
-		message = "已取消运行和排队扫描，分析数据清理完成，页面不再展示，原始记录仍保留在数据库中。"
+		if resetKnowledge {
+			message = "已取消运行和排队扫描，分析数据清理完成（含全部复核知识重置），页面不再展示，原始记录仍保留在数据库中。"
+		} else {
+			message = "已取消运行和排队扫描，分析数据清理完成，人工裁决知识已保留，页面不再展示，原始记录仍保留在数据库中。"
+		}
+		resp["message"] = message
+		resp["reset_knowledge"] = resetKnowledge
 	}
-	c.JSON(http.StatusOK, gin.H{"message": message, "scope": scope})
+	c.JSON(http.StatusOK, resp)
 }
 
 func clearAnalysisDatabase(tx *gorm.DB) error {
+	return clearAnalysisDatabaseWithOptions(tx, false)
+}
+
+func clearAnalysisDatabaseWithOptions(tx *gorm.DB, resetKnowledge bool) error {
 	// Clearing hides analysis data from the UI but keeps every row in the
 	// database: each table is soft-deleted (deleted_at is set), so the default
 	// GORM scope used by scan center agent tasks, instant analysis and finding
 	// queries no longer returns them. Rows hidden earlier keep their original
 	// deleted_at. Because nothing is physically removed, links from projects,
-	// schedules and suppression rules stay intact. Credentials, projects, audit
-	// logs and token accounting are outside this scope.
+	// schedules and suppression rules stay intact. Human-adjudicated review
+	// knowledge is preserved by default unless resetKnowledge is true.
 	for _, target := range []struct {
 		name  string
 		model interface{}
@@ -369,7 +385,13 @@ func clearAnalysisDatabase(tx *gorm.DB) error {
 		{"instant_analyses", &models.InstantAnalysis{}},
 		{"scan_tasks", &models.ScanTask{}},
 	} {
-		if err := tx.Where("1 = 1").Delete(target.model).Error; err != nil {
+		var query *gorm.DB
+		if target.name == "finding_review_knowledge" && !resetKnowledge {
+			query = tx.Where("deleted_at IS NULL AND source = ?", "ai_verification")
+		} else {
+			query = tx.Where("deleted_at IS NULL")
+		}
+		if err := query.Delete(target.model).Error; err != nil {
 			return fmt.Errorf("hide %s: %w", target.name, err)
 		}
 	}

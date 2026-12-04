@@ -95,28 +95,38 @@ type ScanHealthChains struct {
 	PreviousCalls                  int               `json:"previous_calls"`
 }
 
+type ScanHealthFactItem struct {
+	FactKey            string   `json:"fact_key"`
+	Category           string   `json:"category"`
+	AffectedCount      int      `json:"affected_count"`
+	Examples           []string `json:"examples,omitempty"`
+	SuggestedInvariant string   `json:"suggested_invariant"`
+}
+
 type ScanHealthReport struct {
-	Version          string               `json:"version"`
-	TaskID           string               `json:"task_id"`
-	PreviousTaskID   string               `json:"previous_task_id,omitempty"`
-	PreviousHidden   bool                 `json:"previous_hidden,omitempty"` // cleared from the UI, rows kept
-	CurrentModel     string               `json:"current_model,omitempty"`
-	PreviousModel    string               `json:"previous_model,omitempty"`
-	Alerts           []ScanHealthAlert    `json:"alerts"`
-	Verdicts         []ScanHealthVerdicts `json:"verdicts"`
-	VerdictFamilies  []ScanHealthVerdicts `json:"verdict_families,omitempty"`
-	Recovery         []ScanHealthCount    `json:"recovery_stops"`
-	Chains           ScanHealthChains     `json:"business_chains"`
-	LookupViolations []ScanHealthCount    `json:"lookup_violations,omitempty"`
-	RepeatedLookups  ScanHealthCount      `json:"repeated_lookups"`
-	OpenGaps         []ScanHealthCount    `json:"open_gap_categories,omitempty"`
-	IntegrityReopen  ScanHealthCount      `json:"integrity_reopened"`
-	IntegrityClosed  ScanHealthCount      `json:"integrity_later_closed"`
-	Changes          []ScanHealthChange   `json:"verdict_changes,omitempty"`
-	ChangeCount      int                  `json:"verdict_change_count"`
-	CWEChanges       []string             `json:"cwe_label_changes,omitempty"`
-	Stages           []ScanHealthStage    `json:"stages,omitempty"`
-	Markdown         string               `json:"markdown"`
+	Version                  string               `json:"version"`
+	TaskID                   string               `json:"task_id"`
+	PreviousTaskID           string               `json:"previous_task_id,omitempty"`
+	PreviousHidden           bool                 `json:"previous_hidden,omitempty"` // cleared from the UI, rows kept
+	CurrentModel             string               `json:"current_model,omitempty"`
+	PreviousModel            string               `json:"previous_model,omitempty"`
+	Alerts                   []ScanHealthAlert    `json:"alerts"`
+	Verdicts                 []ScanHealthVerdicts `json:"verdicts"`
+	VerdictFamilies          []ScanHealthVerdicts `json:"verdict_families,omitempty"`
+	Recovery                 []ScanHealthCount    `json:"recovery_stops"`
+	Chains                   ScanHealthChains     `json:"business_chains"`
+	LookupViolations         []ScanHealthCount    `json:"lookup_violations,omitempty"`
+	RepeatedLookups          ScanHealthCount      `json:"repeated_lookups"`
+	OpenGaps                 []ScanHealthCount    `json:"open_gap_categories,omitempty"`
+	IntegrityReopen          ScanHealthCount      `json:"integrity_reopened"`
+	IntegrityClosed          ScanHealthCount      `json:"integrity_later_closed"`
+	MultiCategoryCoexistence ScanHealthCount      `json:"multi_category_coexistence"`
+	DeploymentFactsChecklist []ScanHealthFactItem `json:"deployment_facts_checklist,omitempty"`
+	Changes                  []ScanHealthChange   `json:"verdict_changes,omitempty"`
+	ChangeCount              int                  `json:"verdict_change_count"`
+	CWEChanges               []string             `json:"cwe_label_changes,omitempty"`
+	Stages                   []ScanHealthStage    `json:"stages,omitempty"`
+	Markdown                 string               `json:"markdown"`
 }
 
 const (
@@ -133,6 +143,8 @@ type scanHealthFacts struct {
 	openGaps        map[string]*ScanHealthCount
 	reopened        ScanHealthCount
 	integrityClosed ScanHealthCount
+	coexistence     ScanHealthCount
+	factItems       map[string]*ScanHealthFactItem
 	repeated        ScanHealthCount
 	chains          ScanHealthChains
 	chainGaps       map[string]*ScanHealthCount
@@ -173,7 +185,90 @@ func healthClass(f models.Finding) string {
 
 // Open-gap categories: the ways a model can say "this cannot be decided from
 // the scanned source". A sudden rise usually means a prompt invited it.
-var healthOpenGapCategories = []string{"business_rule", "runtime_configuration", "cross_repository", "external_service", "source_not_in_scan"}
+var healthOpenGapCategories = []string{"business_rule", "runtime_configuration", "external_dependency", "cross_repository", "external_service", "source_not_in_scan"}
+
+func healthVerdictPrecedence(verdict string) int {
+	switch verdict {
+	case "confirmed":
+		return 3
+	case "review":
+		return 2
+	case "rejected":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func recordDeploymentFactItem(items map[string]*ScanHealthFactItem, category, rawFact, example string) {
+	category = strings.TrimSpace(category)
+	if category == "" {
+		category = "external_or_deployment"
+	}
+	clean := strings.TrimSpace(rawFact)
+	for _, prefix := range []string{"business_rule", "runtime_configuration", "external_dependency", "external_service", "external_or_deployment"} {
+		lower := strings.ToLower(clean)
+		if strings.HasPrefix(lower, prefix) {
+			rest := strings.TrimLeft(clean[len(prefix):], " :：-_")
+			if rest != "" {
+				clean = rest
+			}
+			break
+		}
+	}
+	clean = truncateRunes(clean, 120)
+	if clean == "" {
+		clean = category
+	}
+	normKey := normalizeReviewEvidenceKey(clean)
+	if normKey == "" {
+		normKey = category
+	}
+	factKey := category + ":" + truncateRunes(normKey, 96)
+	entry := items[factKey]
+	if entry == nil {
+		entry = &ScanHealthFactItem{
+			FactKey:            factKey,
+			Category:           category,
+			SuggestedInvariant: buildSuggestedInvariant(category, clean),
+		}
+		items[factKey] = entry
+	}
+	entry.AffectedCount++
+	if example != "" && len(entry.Examples) < healthExamples && !containsAnyString(entry.Examples, example) {
+		entry.Examples = append(entry.Examples, example)
+	}
+}
+
+func buildSuggestedInvariant(category, cleanFact string) string {
+	switch category {
+	case "business_rule":
+		return fmt.Sprintf("业务归属与权限约束（确认后可写入 business_invariants）：%s", cleanFact)
+	case "runtime_configuration":
+		return fmt.Sprintf("运行与部署配置声明（确认后可写入 business_invariants）：生产环境对 %s 的强制配置状态", cleanFact)
+	case "external_dependency":
+		return fmt.Sprintf("外部依赖安全边界声明（确认后可写入 business_invariants）：外部组件/服务对 %s 的防护约定", cleanFact)
+	default:
+		return fmt.Sprintf("外部或网关部署事实（确认后可写入 business_invariants）：%s", cleanFact)
+	}
+}
+
+func sortedFactItems(items map[string]*ScanHealthFactItem) []ScanHealthFactItem {
+	if len(items) == 0 {
+		return nil
+	}
+	out := make([]ScanHealthFactItem, 0, len(items))
+	for _, item := range items {
+		out = append(out, *item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].AffectedCount != out[j].AffectedCount {
+			return out[i].AffectedCount > out[j].AffectedCount
+		}
+		return out[i].FactKey < out[j].FactKey
+	})
+	return out
+}
 
 func countInto(counts map[string]*ScanHealthCount, key, example string) {
 	entry := counts[key]
@@ -205,6 +300,7 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 	facts := scanHealthFacts{
 		verdicts: map[string]map[string]int{}, locations: map[string]string{}, cwes: map[string]map[string]bool{},
 		recovery: map[string]*ScanHealthCount{}, openGaps: map[string]*ScanHealthCount{},
+		factItems: map[string]*ScanHealthFactItem{},
 		chainGaps: map[string]*ScanHealthCount{}, localChainGaps: map[string]*ScanHealthCount{}, unknownDim: map[string]*ScanHealthCount{},
 		lookups: map[string]*ScanHealthCount{}, stages: map[string]float64{},
 	}
@@ -218,7 +314,10 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				facts.verdicts[class] = map[string]int{}
 			}
 			facts.verdicts[class][verdict]++
-			facts.locations[where+"|"+class] = verdict
+			locKey := where + "|" + class
+			if healthVerdictPrecedence(verdict) > healthVerdictPrecedence(facts.locations[locKey]) {
+				facts.locations[locKey] = verdict
+			}
 		}
 		if cwe := strings.ToUpper(strings.TrimSpace(f.CWE)); cwe != "" {
 			if facts.cwes[where] == nil {
@@ -272,6 +371,12 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				for _, category := range healthOpenGapCategories {
 					if strings.HasPrefix(key, category) {
 						countInto(facts.openGaps, category, label+" "+truncateRunes(gap, 80))
+						switch category {
+						case "business_rule", "runtime_configuration", "external_dependency":
+							recordDeploymentFactItem(facts.factItems, category, gap, label)
+						case "external_service":
+							recordDeploymentFactItem(facts.factItems, "external_dependency", gap, label)
+						}
 						break
 					}
 				}
@@ -295,6 +400,7 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			}
 		}
 	}
+	facts.coexistence = computeMultiCategoryCoexistence(facts.locations)
 	latestChain := map[string]ai.BusinessChainResult{}
 	var chainOrder []string
 	lookupTotals := map[string]int{}
@@ -374,9 +480,18 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				}
 			}
 		}
+		externalOnlyChain := chainIsExternalOnlyIncomplete(result)
 		for _, check := range result.Checks {
 			if check.Status == "unknown" {
 				countInto(facts.unknownDim, check.Dimension, "")
+				if strings.EqualFold(strings.TrimSpace(check.GapScope), "external_or_deployment") || strings.TrimSpace(check.MissingFact) != "" || externalOnlyChain {
+					chainExample := fmt.Sprintf("业务链 %s (%s)", truncateRunes(id, 12), firstNonEmpty(check.Dimension, "unknown"))
+					if len(check.Evidence) > 0 && strings.TrimSpace(check.Evidence[0].FilePath) != "" {
+						chainExample = fmt.Sprintf("%s:%d (%s)", normalizeRelativePath(check.Evidence[0].FilePath), check.Evidence[0].Line, firstNonEmpty(check.Dimension, "unknown"))
+					}
+					factText := firstNonEmpty(strings.TrimSpace(check.MissingFact), strings.TrimSpace(check.Reason), strings.TrimSpace(check.Dimension))
+					recordDeploymentFactItem(facts.factItems, "external_or_deployment", factText, chainExample)
+				}
 			}
 		}
 		for _, review := range result.LookupReviews {
@@ -503,6 +618,128 @@ func scanHealthTaskModelIdentity(snapshotJSON string) string {
 	return primary
 }
 
+func computeMultiCategoryCoexistence(locations map[string]string) ScanHealthCount {
+	byWhere := map[string]map[string]string{}
+	for key, verdict := range locations {
+		where, class, ok := strings.Cut(key, "|")
+		if !ok || where == "" || class == "" {
+			continue
+		}
+		if byWhere[where] == nil {
+			byWhere[where] = map[string]string{}
+		}
+		byWhere[where][class] = verdict
+	}
+	wheres := make([]string, 0, len(byWhere))
+	for where := range byWhere {
+		wheres = append(wheres, where)
+	}
+	sort.Strings(wheres)
+	out := ScanHealthCount{Key: "multi_category_coexistence"}
+	for _, where := range wheres {
+		var confirmedClasses, rejectedClasses []string
+		for class, verdict := range byWhere[where] {
+			switch verdict {
+			case "confirmed":
+				confirmedClasses = append(confirmedClasses, class)
+			case "rejected":
+				rejectedClasses = append(rejectedClasses, class)
+			}
+		}
+		if len(confirmedClasses) > 0 && len(rejectedClasses) > 0 {
+			out.Count++
+			if len(out.Examples) < healthExamples {
+				sort.Strings(confirmedClasses)
+				sort.Strings(rejectedClasses)
+				out.Examples = append(out.Examples, fmt.Sprintf("%s：确认[%s] 与 驳回[%s] 并存（同一行不同漏洞维度的独立裁决）", where, strings.Join(confirmedClasses, "、"), strings.Join(rejectedClasses, "、")))
+			}
+		}
+	}
+	return out
+}
+
+func healthChainClosurePercent(chains ScanHealthChains) float64 {
+	if chains.Total <= 0 {
+		return 100.0
+	}
+	if chains.ClosureRate > 1.0 {
+		return chains.ClosureRate
+	}
+	return chains.ClosureRate * 100.0
+}
+
+func crossClassCWERelocationOffset(driftedRows []ScanHealthVerdicts, now, before scanHealthFacts) (int, bool) {
+	if len(driftedRows) == 0 {
+		return 0, false
+	}
+	confirmedByWhere := func(locs map[string]string) map[string]map[string]bool {
+		out := map[string]map[string]bool{}
+		for key, verdict := range locs {
+			if verdict != "confirmed" {
+				continue
+			}
+			where, class, ok := strings.Cut(key, "|")
+			if !ok || where == "" || class == "" {
+				continue
+			}
+			if out[where] == nil {
+				out[where] = map[string]bool{}
+			}
+			out[where][class] = true
+		}
+		return out
+	}
+	beforeConfirmed := confirmedByWhere(before.locations)
+	nowConfirmed := confirmedByWhere(now.locations)
+	relocatedOut := map[string]int{}
+	relocatedIn := map[string]int{}
+	totalRelocated := 0
+	for where, prevClasses := range beforeConfirmed {
+		currClasses := nowConfirmed[where]
+		if len(currClasses) == 0 {
+			continue
+		}
+		var lost, gained []string
+		for c := range prevClasses {
+			if !currClasses[c] {
+				lost = append(lost, c)
+			}
+		}
+		for c := range currClasses {
+			if !prevClasses[c] {
+				gained = append(gained, c)
+			}
+		}
+		if len(lost) == 0 || len(gained) == 0 {
+			continue
+		}
+		sort.Strings(lost)
+		sort.Strings(gained)
+		pairs := min(len(lost), len(gained))
+		for i := 0; i < pairs; i++ {
+			relocatedOut[lost[i]]++
+			relocatedIn[gained[i]]++
+			totalRelocated++
+		}
+	}
+	if totalRelocated == 0 {
+		return 0, false
+	}
+	for _, row := range driftedRows {
+		v := now.verdicts[row.Class]
+		p := before.verdicts[row.Class]
+		adjusted := map[string]int{
+			"confirmed": max(0, v["confirmed"]+relocatedOut[row.Class]-relocatedIn[row.Class]),
+			"rejected":  v["rejected"],
+			"review":    v["review"],
+		}
+		if verdictDrifted(adjusted, p) {
+			return 0, false
+		}
+	}
+	return totalRelocated, true
+}
+
 func isReviewBacklogResolutionDrift(rows []ScanHealthVerdicts) bool {
 	if len(rows) == 0 {
 		return false
@@ -584,6 +821,9 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	report.IntegrityReopen.Key, report.IntegrityReopen.Previous = "integrity_reopened", before.reopened.Count
 	report.IntegrityClosed = now.integrityClosed
 	report.IntegrityClosed.Key, report.IntegrityClosed.Previous = "integrity_later_closed", before.integrityClosed.Count
+	report.MultiCategoryCoexistence = now.coexistence
+	report.MultiCategoryCoexistence.Key, report.MultiCategoryCoexistence.Previous = "multi_category_coexistence", before.coexistence.Count
+	report.DeploymentFactsChecklist = sortedFactItems(now.factItems)
 	report.Chains = now.chains
 	report.Chains.PreviousCompleted = before.chains.Completed
 	report.Chains.PreviousExternalUnknownChecks = before.chains.ExternalUnknownChecks
@@ -658,6 +898,11 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 		}
 	}
 	if len(drifted) > 0 {
+		priorClosurePct := healthChainClosurePercent(before.chains)
+		incompleteBaseline := previous != nil && (strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings") ||
+			before.chains.ExecutionFailed > 0 ||
+			(before.chains.Total > 0 && priorClosurePct < 95.0))
+		relocatedCount, cweRelocated := crossClassCWERelocationOffset(driftedRows, now, before)
 		switch {
 		case crossModel:
 			report.Alerts = append(report.Alerts, ScanHealthAlert{
@@ -665,6 +910,26 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				Kind:     "verdict_drift",
 				Title:    fmt.Sprintf("与上次扫描（跨模型：%s → %s）相比，结论分布变化", prevModel, currModel),
 				Detail:   "本次扫描更换了模型，不同模型的推理边界与待复核收敛能力存在差异；请结合样例核对关键确认项。",
+				Examples: drifted,
+			})
+		case incompleteBaseline:
+			displayClosurePct := priorClosurePct
+			if before.chains.Total == 0 {
+				displayClosurePct = 0
+			}
+			report.Alerts = append(report.Alerts, ScanHealthAlert{
+				Level:    "info",
+				Kind:     "verdict_drift",
+				Title:    fmt.Sprintf("与上次未完整闭合基线（闭合率 %.1f%%）相比，结论分布更新", displayClosurePct),
+				Detail:   fmt.Sprintf("上次基线存在未完整闭合状态（状态 %s，业务链闭合率 %.1f%%，执行异常 %d 条），本次闭合恢复后的分布变化仅作提示参考。", firstNonEmpty(previous.Task.Status, "unknown"), displayClosurePct, before.chains.ExecutionFailed),
+				Examples: drifted,
+			})
+		case cweRelocated:
+			report.Alerts = append(report.Alerts, ScanHealthAlert{
+				Level:    "info",
+				Kind:     "verdict_drift",
+				Title:    "与上次扫描相比，部分确认发现发生跨类别 CWE 归类调整，确认总量稳定",
+				Detail:   fmt.Sprintf("共有 %d 处同位置已确认漏洞发生跨类别 CWE 重标迁移，对冲同位置跨类迁移后各类别确认分布稳定。", relocatedCount),
 				Examples: drifted,
 			})
 		case isReviewBacklogResolutionDrift(driftedRows):

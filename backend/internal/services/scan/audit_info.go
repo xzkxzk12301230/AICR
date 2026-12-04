@@ -374,3 +374,68 @@ func truncateAuditInfoText(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	return truncateUTF8Text(value, limit, "...")
 }
+
+// reviewKnowledgeCWEFamily maps CWEs into tight semantic families so human
+// adjudications survive minor cross-scan CWE relabeling on the same code line.
+func reviewKnowledgeCWEFamily(cwe string) string {
+	upper := strings.ToUpper(strings.TrimSpace(cwe))
+	if !strings.HasPrefix(upper, "CWE-") && upper != "" {
+		upper = "CWE-" + strings.TrimPrefix(strings.ToLower(upper), "cwe_")
+	}
+	switch upper {
+	case "CWE-284", "CWE-285", "CWE-639", "CWE-862", "CWE-863", "CWE-620", "CWE-269":
+		return "authorization_ownership"
+	case "CWE-362", "CWE-367", "CWE-460", "CWE-662", "CWE-799", "CWE-837", "CWE-840", "CWE-841":
+		return "workflow_state_concurrency"
+	case "CWE-287", "CWE-306":
+		return "authentication"
+	case "CWE-79", "CWE-80":
+		return "xss"
+	case "CWE-22", "CWE-23", "CWE-36":
+		return "path_traversal"
+	case "CWE-312", "CWE-319":
+		return "cleartext_exposure"
+	case "CWE-614", "CWE-1004", "CWE-1275":
+		return "cookie_security"
+	default:
+		return ""
+	}
+}
+
+func extractReviewKnowledgeCWEs(values ...string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, value := range values {
+		for _, match := range findingCWEIDPattern.FindAllStringSubmatch(value, -1) {
+			if len(match) > 1 {
+				id := "CWE-" + match[1]
+				if !seen[id] {
+					seen[id] = true
+					out = append(out, id)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func reviewKnowledgeSameCWEFamily(leftValues, rightValues []string) (string, bool) {
+	if len(leftValues) == 0 || len(rightValues) == 0 {
+		return "", false
+	}
+	leftFamilies := map[string]bool{}
+	for _, cwe := range leftValues {
+		if fam := reviewKnowledgeCWEFamily(cwe); fam != "" {
+			leftFamilies[fam] = true
+		}
+	}
+	if len(leftFamilies) == 0 {
+		return "", false
+	}
+	for _, cwe := range rightValues {
+		if fam := reviewKnowledgeCWEFamily(cwe); fam != "" && leftFamilies[fam] {
+			return fam, true
+		}
+	}
+	return "", false
+}

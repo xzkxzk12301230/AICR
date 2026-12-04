@@ -49,6 +49,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	minStability := flags.Float64("min-stability-jaccard", defaults.MinStabilityJaccard, "minimum overlap of confirmed findings between two runs (0 disables; needs -repeat-findings)")
 	maxStabilityDrop := flags.Float64("max-stability-drop", defaults.MaxStabilityDrop, "allowed absolute drop of confirmed-finding overlap versus the baseline")
 	maxCostIncrease := flags.Float64("max-tokens-per-tp-increase", defaults.MaxTokensPerTPIncrease, "allowed relative increase of tokens per confirmed true positive (0 disables)")
+	minChainClosureRate := flags.Float64("min-chain-closure-rate", defaults.MinChainClosureRate, "minimum business chain closure rate when chains exist (0 disables; needs -task with scan_health)")
+	maxChainExecFailed := flags.Int("max-chain-execution-failed", defaults.MaxChainExecutionFailed, "maximum allowed business chain execution failures (-1 disables; needs -task with scan_health)")
+	maxUnfinishedRecovery := flags.Int("max-unfinished-recovery", defaults.MaxUnfinishedRecovery, "maximum allowed unfinished evidence recovery items (-1 disables; needs -task with scan_health)")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -120,6 +123,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		MaxTaxonomyRecallDrop: *maxTaxonomyDrop, MinTaxonomyCases: *minTaxonomyCases, MaxNewConfirmedNegatives: *maxNewNegatives,
 		MaxPendingRateIncrease: *maxPendingIncrease, AllowDatasetChange: *allowDatasetChange,
 		MinStabilityJaccard: *minStability, MaxStabilityDrop: *maxStabilityDrop, MaxTokensPerTPIncrease: *maxCostIncrease,
+		MinChainClosureRate: *minChainClosureRate, MaxChainExecutionFailed: *maxChainExecFailed, MaxUnfinishedRecovery: *maxUnfinishedRecovery,
 	})
 	for _, item := range gate.Improvements {
 		fmt.Fprintf(stdout, "improved: %s\n", item)
@@ -157,6 +161,11 @@ func printSummary(w io.Writer, imported scan.BenchmarkImportResult, findings int
 		fmt.Fprintf(w, "funnel: generation_recall=%s verification_loss=%s pending=%s positive_stages=%v negative_stages=%v\n",
 			percent("generation_recall", funnel), percent("verification_loss_rate", funnel), percent("pending_rate", funnel),
 			funnel["positive_stages"], funnel["negative_stages"])
+	}
+	if opHealth, ok := metrics["operational_health"].(map[string]interface{}); ok {
+		fmt.Fprintf(w, "operational_health: chain_closure_rate=%s chain_total=%v chain_execution_failed=%v recovery_incomplete=%v\n",
+			percent("business_chain_closure_rate", opHealth), opHealth["business_chain_total"],
+			opHealth["business_chain_execution_failed"], opHealth["recovery_incomplete_count"])
 	}
 }
 

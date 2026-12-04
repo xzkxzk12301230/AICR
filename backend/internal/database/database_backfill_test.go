@@ -129,10 +129,22 @@ func TestRunVersionedPostMigrateFixesRerunsWhenVersionBumped(t *testing.T) {
 }
 
 func TestPostMigrateDDLAndBackfillPartitionSafety(t *testing.T) {
-	for _, stmt := range postMigrateDDLFixes() {
+	ddlFixes := postMigrateDDLFixes()
+	for _, stmt := range ddlFixes {
 		upper := strings.ToUpper(strings.TrimSpace(stmt))
 		if strings.HasPrefix(upper, "UPDATE ") || strings.HasPrefix(upper, "DELETE ") || strings.HasPrefix(upper, "WITH ") {
 			t.Fatalf("postMigrateDDLFixes must not contain full-table DML backfill: %s", stmt)
+		}
+	}
+	joinedDDL := strings.Join(ddlFixes, "\n")
+	for _, requiredIndex := range []string{
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_finding_chain_nodes_live_id ON finding_chain_nodes(id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_finding_chain_edges_live_id ON finding_chain_edges(id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_finding_review_knowledge_live_project ON finding_review_knowledge(project_id, id) WHERE deleted_at IS NULL`,
+		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_fix_proposals_live_id ON fix_proposals(id) WHERE deleted_at IS NULL`,
+	} {
+		if !strings.Contains(joinedDDL, requiredIndex) {
+			t.Fatalf("postMigrateDDLFixes missing live partial index %q", requiredIndex)
 		}
 	}
 	backfills := strings.Join(postMigrateDataBackfills(), "\n")
@@ -144,5 +156,38 @@ func TestPostMigrateDDLAndBackfillPartitionSafety(t *testing.T) {
 		if !strings.Contains(backfills, required) {
 			t.Fatalf("postMigrateDataBackfills missing expected historical backfill %q", required)
 		}
+	}
+}
+
+func TestPostMigrateDDLFixesExecuteConcurrentlyOutsideTransactions(t *testing.T) {
+	sqlDB, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	db, err := gorm.Open(postgres.New(postgres.Config{Conn: sqlDB}), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		t.Fatalf("gorm.Open: %v", err)
+	}
+
+	ddlFixes := postMigrateDDLFixes()
+	concurrentCount := 0
+	for _, stmt := range ddlFixes {
+		if strings.Contains(stmt, "CREATE INDEX CONCURRENTLY") {
+			concurrentCount++
+		}
+		// No ExpectBegin / ExpectCommit: sqlmock fails if GORM wraps any
+		// CREATE INDEX CONCURRENTLY statement inside a transaction block.
+		mock.ExpectExec(stmt).WillReturnResult(sqlmock.NewResult(0, 0))
+	}
+	if concurrentCount < 10 {
+		t.Fatalf("expected at least 10 CREATE INDEX CONCURRENTLY statements (6 existing + 4 live partial indexes), got %d", concurrentCount)
+	}
+
+	runVersionedPostMigrateFixes(db, ddlFixes, nil, currentPostMigrateBackfillVersion)
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("expected all postMigrateDDLFixes to run outside transactions cleanly: %v", err)
 	}
 }

@@ -62,8 +62,11 @@ func TestScan1030OutputExperimentIsOptInBoundedAndStageSpecific(t *testing.T) {
 	if got := verificationInitialOutput(ctx, a, large, 8192, 16384); got != 16384 {
 		t.Fatal("context/timeout ceiling bypassed", got)
 	}
-	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "scanner", 1), a, large, 8192, 32768); got != 8192 {
-		t.Fatal("scanner changed", got)
+	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "scanner", 1), a, large, 8192, 32768); got != 32768 {
+		t.Fatal("multi-token scanner did not receive initial 32768", got)
+	}
+	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "reporter", 1), a, large, 8192, 32768); got != 8192 {
+		t.Fatal("reporter changed", got)
 	}
 	if got := verificationInitialOutput(ctx, a, nil, 8192, 32768); got != 8192 {
 		t.Fatal("small input changed", got)

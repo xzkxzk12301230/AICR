@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -182,7 +183,10 @@ func applyFindingReviewKnowledge(db *gorm.DB, task *models.ScanTask, findings []
 		if len(signatures) == 0 {
 			continue
 		}
-		if item, ok := firstKnowledgeMatch(falsePositive, signatures); ok {
+		if item, secondary, ok := matchKnowledgeWithSemanticFallback(findings[i], falsePositive, signatures); ok {
+			if secondary {
+				findings[i] = preserveKnowledgeCWELabels(findings[i], item)
+			}
 			findings[i] = ApplyFindingLearningDecisionMetadata(findings[i], "false_positive", item)
 			findings[i].Status = "false_positive"
 			findings[i].VerificationStatus = "rejected"
@@ -193,7 +197,10 @@ func applyFindingReviewKnowledge(db *gorm.DB, task *models.ScanTask, findings []
 			findings[i].Description = appendTextBlock(findings[i].Description, scanLearningNote("误报", item))
 			continue
 		}
-		if item, ok := firstKnowledgeMatch(ignored, signatures); ok {
+		if item, secondary, ok := matchKnowledgeWithSemanticFallback(findings[i], ignored, signatures); ok {
+			if secondary {
+				findings[i] = preserveKnowledgeCWELabels(findings[i], item)
+			}
 			findings[i] = ApplyFindingLearningDecisionMetadata(findings[i], "ignored", item)
 			findings[i].Status = "ignored"
 			findings[i].VerificationStatus = "rejected"
@@ -205,7 +212,7 @@ func applyFindingReviewKnowledge(db *gorm.DB, task *models.ScanTask, findings []
 			continue
 		}
 		reviewMatched := false
-		if item, ok := firstKnowledgeMatch(review, signatures); ok {
+		if item, _, ok := matchKnowledgeWithSemanticFallback(findings[i], review, signatures); ok {
 			findings[i] = ApplyFindingLearningDecisionMetadata(findings[i], "needs_review", item)
 			reviewMatched = true
 			findings[i].VerificationStatus = "needs_review"
@@ -215,9 +222,12 @@ func applyFindingReviewKnowledge(db *gorm.DB, task *models.ScanTask, findings []
 			}
 			findings[i].Description = appendTextBlock(findings[i].Description, scanLearningNote("待复核", item))
 		}
-		if item, ok := firstKnowledgeMatch(confirmed, signatures); ok {
+		if item, secondary, ok := matchKnowledgeWithSemanticFallback(findings[i], confirmed, signatures); ok {
 			if reviewMatched && item.Source != "人工复核知识库" {
 				continue
+			}
+			if secondary {
+				findings[i] = preserveKnowledgeCWELabels(findings[i], item)
 			}
 			findings[i] = ApplyFindingLearningDecisionMetadata(findings[i], "confirmed", item)
 			findings[i].Status = "confirmed"
@@ -235,7 +245,10 @@ func applyFindingReviewKnowledge(db *gorm.DB, task *models.ScanTask, findings []
 type scanLearningSignal struct {
 	Signature  string
 	Source     string
+	RawSource  string
 	Title      string
+	Category   string
+	CWE        string
 	FilePath   string
 	LineNumber int
 	Content    string
@@ -257,7 +270,7 @@ func loadScanLearningSignals(db *gorm.DB, task *models.ScanTask) (
 	err := retryScanDatabaseOperation(ctx, task.ID, "load_review_knowledge", func() error {
 		knowledge = nil
 		return scanReviewKnowledgeQuery(db.WithContext(ctx), task).
-			Select("id", "signature", "verdict", "title", "file_path", "line_number", "content").
+			Select("id", "signature", "verdict", "title", "category", "cwe", "source", "file_path", "line_number", "content").
 			Where("project_id = ? AND active = ? AND verdict IN ?", task.ProjectID, true, []string{"false_positive", "confirmed", "ignored"}).
 			Order("updated_at DESC, id ASC").
 			Find(&knowledge).Error
@@ -267,10 +280,16 @@ func loadScanLearningSignals(db *gorm.DB, task *models.ScanTask) (
 	}
 	{
 		for _, item := range knowledge {
+			if strings.EqualFold(strings.TrimSpace(item.Source), "ai_verification") {
+				continue
+			}
 			signal := scanLearningSignal{
 				Signature:  item.Signature,
 				Source:     "人工复核知识库",
+				RawSource:  firstNonEmpty(strings.TrimSpace(item.Source), "manual_review"),
 				Title:      item.Title,
+				Category:   item.Category,
+				CWE:        item.CWE,
 				FilePath:   item.FilePath,
 				LineNumber: item.LineNumber,
 				Content:    item.Content,
@@ -343,6 +362,81 @@ func firstKnowledgeMatch(items map[string]scanLearningSignal, signatures []strin
 		}
 	}
 	return scanLearningSignal{}, false
+}
+
+func matchKnowledgeWithSemanticFallback(finding models.Finding, items map[string]scanLearningSignal, signatures []string) (scanLearningSignal, bool, bool) {
+	if item, ok := firstKnowledgeMatch(items, signatures); ok {
+		return item, false, true
+	}
+	findingPath := normalizeRelativePath(finding.FilePath)
+	if findingPath == "" || len(items) == 0 {
+		return scanLearningSignal{}, false, false
+	}
+	findingCWEs := extractReviewKnowledgeCWEs(finding.CWE, finding.Title, finding.Category)
+	if len(findingCWEs) == 0 {
+		return scanLearningSignal{}, false, false
+	}
+	keys := make([]string, 0, len(items))
+	for k := range items {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	bestDist := 999999
+	var best scanLearningSignal
+	found := false
+	for _, k := range keys {
+		item := items[k]
+		if item.Source != "人工复核知识库" || strings.EqualFold(strings.TrimSpace(item.RawSource), "ai_verification") {
+			continue
+		}
+		if !strings.EqualFold(findingPath, normalizeRelativePath(item.FilePath)) {
+			continue
+		}
+		itemCWEs := extractReviewKnowledgeCWEs(item.CWE, item.Signature, item.Title, item.Category)
+		if _, ok := reviewKnowledgeSameCWEFamily(findingCWEs, itemCWEs); !ok {
+			continue
+		}
+		lineClose := finding.LineNumber > 0 && item.LineNumber > 0 && absHealthDelta(finding.LineNumber-item.LineNumber) <= 3
+		textMatches := false
+		if !lineClose {
+			normFindingTitle := normalizeFindingText(finding.Title)
+			normItemTitle := normalizeFindingText(item.Title)
+			if normFindingTitle != "" && normFindingTitle == normItemTitle {
+				textMatches = true
+			} else if snippet := normalizedBenchmarkSource(finding.CodeSnippet); len(snippet) >= 12 && strings.Contains(normalizedBenchmarkSource(item.Content), snippet) {
+				textMatches = true
+			}
+		}
+		if !lineClose && !textMatches {
+			continue
+		}
+		dist := 100
+		if lineClose {
+			dist = absHealthDelta(finding.LineNumber - item.LineNumber)
+		}
+		if !found || dist < bestDist {
+			best = item
+			bestDist = dist
+			found = true
+		}
+	}
+	if !found {
+		return scanLearningSignal{}, false, false
+	}
+	return best, true, true
+}
+
+func preserveKnowledgeCWELabels(finding models.Finding, item scanLearningSignal) models.Finding {
+	allCWEs := extractReviewKnowledgeCWEs(finding.CWE, item.CWE, item.Signature)
+	if len(allCWEs) > 0 {
+		finding.CWE = normalizeCWEValue(strings.Join(allCWEs, ", "))
+		tags := parseFindingStringList(finding.Tags)
+		for _, cwe := range allCWEs {
+			tags = appendUniqueFindingString(tags, cwe)
+		}
+		finding.Tags = marshalFindingList(tags)
+	}
+	return finding
 }
 
 func scanLearningNote(verdictLabel string, item scanLearningSignal) string {

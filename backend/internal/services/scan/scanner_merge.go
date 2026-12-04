@@ -274,12 +274,30 @@ func mergeFinding(base, incoming models.Finding) models.Finding {
 func mergeFindingVerification(base, incoming models.Finding) models.Finding {
 	incomingStatus := normalizeAgentVerificationStatus(incoming.VerificationStatus)
 	baseStatus := normalizeAgentVerificationStatus(base.VerificationStatus)
+	tieredWinnerApplied := false
 	// A rejected result must not silently outrank a confirmed result (and vice
-	// versa). Conflicting independent evidence is explicitly reviewable.
+	// versa). Conflicting independent evidence is explicitly reviewable unless
+	// a Tier 3 blind-reviewed/proven verdict collides with a Tier 1 heuristic.
 	if (baseStatus == "rejected" && incomingStatus == "confirmed") || (baseStatus == "confirmed" && incomingStatus == "rejected") {
-		base.VerificationStatus = "needs_review"
-		base.VerificationReason = "Conflicting verification evidence: confirmed and rejected results were returned by different scanners."
-		base.Status = "open"
+		baseTier := verificationEvidenceTier(base)
+		incomingTier := verificationEvidenceTier(incoming)
+		switch {
+		case baseTier == 3 && incomingTier == 1:
+			base = applyTieredConflictWinner(base, base, baseStatus, incoming, incomingStatus)
+			tieredWinnerApplied = true
+		case incomingTier == 3 && baseTier == 1:
+			base = applyTieredConflictWinner(base, incoming, incomingStatus, base, baseStatus)
+			tieredWinnerApplied = true
+		default:
+			base.VerificationStatus = "needs_review"
+			base.VerificationReason = "Conflicting verification evidence: confirmed and rejected results were returned by different scanners."
+			base.Status = "open"
+			if baseTier >= 2 && incomingTier >= 2 {
+				meta := findingMetadataObject(base.FindingMetadata)
+				meta["conflict_arbitration_required"] = true
+				base.FindingMetadata = marshalFindingObject(meta)
+			}
+		}
 	} else if verificationRank(incomingStatus) > verificationRank(baseStatus) {
 		base.VerificationStatus = incomingStatus
 		base.VerificationReason = incoming.VerificationReason
@@ -294,7 +312,11 @@ func mergeFindingVerification(base, incoming models.Finding) models.Finding {
 	// a merged duplicate whose recovery had not finished.
 	finalStatus := normalizeAgentVerificationStatus(base.VerificationStatus)
 	decided := finalStatus == "confirmed" || finalStatus == "rejected"
-	if strings.TrimSpace(incoming.MissingEvidence) != "" && strings.TrimSpace(incoming.MissingEvidence) != "[]" {
+	if tieredWinnerApplied {
+		if strings.TrimSpace(base.MissingEvidence) == "" {
+			base.MissingEvidence = "[]"
+		}
+	} else if strings.TrimSpace(incoming.MissingEvidence) != "" && strings.TrimSpace(incoming.MissingEvidence) != "[]" {
 		if !decided || incomingStatus == finalStatus {
 			base.MissingEvidence = incoming.MissingEvidence
 		}
@@ -303,6 +325,125 @@ func mergeFindingVerification(base, incoming models.Finding) models.Finding {
 	}
 	base.EvidenceJSON = mergeEvidenceJSON(base.EvidenceJSON, incoming.EvidenceJSON)
 	return base
+}
+
+func applyTieredConflictWinner(base, winner models.Finding, winnerStatus string, loser models.Finding, loserStatus string) models.Finding {
+	base.VerificationStatus = winnerStatus
+	base.VerificationReason = winner.VerificationReason
+	if strings.TrimSpace(winner.VerificationMethod) != "" {
+		base.VerificationMethod = winner.VerificationMethod
+	}
+	switch winnerStatus {
+	case "confirmed":
+		if strings.ToLower(strings.TrimSpace(winner.Status)) == "fixed" {
+			base.Status = "fixed"
+		} else {
+			base.Status = "confirmed"
+		}
+	case "rejected":
+		base.Status = "false_positive"
+	}
+	if strings.TrimSpace(winner.MissingEvidence) != "" {
+		base.MissingEvidence = winner.MissingEvidence
+	} else {
+		base.MissingEvidence = "[]"
+	}
+	meta := findingMetadataObject(base.FindingMetadata)
+	for key, value := range findingMetadataObject(winner.FindingMetadata) {
+		meta[key] = value
+	}
+	meta["superseded_conflict"] = map[string]interface{}{
+		"winning_status":     winnerStatus,
+		"winning_tier":       3,
+		"winning_scanner":    strings.TrimSpace(winner.Scanner),
+		"superseded_status":  loserStatus,
+		"superseded_tier":    1,
+		"superseded_scanner": strings.TrimSpace(loser.Scanner),
+		"superseded_reason":  strings.TrimSpace(loser.VerificationReason),
+	}
+	base.FindingMetadata = marshalFindingObject(meta)
+	return base
+}
+
+func verificationEvidenceTier(f models.Finding) int {
+	metadata := findingMetadataObject(f.FindingMetadata)
+	method := strings.ToLower(strings.TrimSpace(f.VerificationMethod))
+	scanner := strings.ToLower(strings.TrimSpace(f.Scanner))
+	reason := strings.ToLower(strings.TrimSpace(f.VerificationReason))
+	evidenceLower := strings.ToLower(strings.TrimSpace(f.EvidenceJSON))
+	metaLower := strings.ToLower(strings.TrimSpace(f.FindingMetadata))
+
+	hasConcreteSource := chainNodeCount(f.ChainNodes) > 0 ||
+		strings.TrimSpace(f.CodeSnippet) != "" ||
+		strings.TrimSpace(f.FunctionCode) != "" ||
+		strings.TrimSpace(f.DataFlow) != "" ||
+		findingHasDeterministicProof(f, metadata)
+
+	hasChainProof := findingHasDeterministicProof(f, metadata)
+	if !hasChainProof {
+		if cp, ok := metadata["chain_proof"].(map[string]interface{}); ok {
+			if st, _ := cp["status"].(string); strings.EqualFold(strings.TrimSpace(st), proofStatusVerified) {
+				hasChainProof = true
+			}
+		}
+		if strings.Contains(evidenceLower, `"chain_proof"`) && strings.Contains(evidenceLower, `"verified"`) {
+			hasChainProof = true
+		}
+	}
+
+	hasBlindReview := method == strings.ToLower(HumanReviewVerificationMethod) ||
+		strings.Contains(method, "independent_blind_review") ||
+		strings.Contains(method, "blind_review") ||
+		strings.Contains(method, "confirmer") ||
+		strings.Contains(method, "adversarial") ||
+		strings.Contains(method, "second_opinion") ||
+		strings.Contains(evidenceLower, "independent_blind_review") ||
+		strings.Contains(evidenceLower, `"blind_review"`) ||
+		strings.Contains(evidenceLower, `"confirmer"`) ||
+		strings.Contains(metaLower, "independent_blind_review") ||
+		strings.Contains(metaLower, `"blind_review"`)
+	if !hasBlindReview {
+		if trace := recoveryTraceFromMetadata(f.FindingMetadata); trace != nil && strings.EqualFold(strings.TrimSpace(trace.Stage), string(ai.AgentConfirmer)) {
+			hasBlindReview = true
+		}
+		if stage, _ := metadata["verification_stage"].(string); strings.EqualFold(strings.TrimSpace(stage), string(ai.AgentConfirmer)) {
+			hasBlindReview = true
+		}
+	}
+
+	if (hasBlindReview || hasChainProof) && hasConcreteSource {
+		return 3
+	}
+
+	isLowTierHeuristic := strings.Contains(reason, "sink discovery candidate was not proven") ||
+		strings.Contains(reason, "sink discovery produced this as a candidate") ||
+		strings.Contains(method, "heuristic") ||
+		strings.Contains(method, "auto_reject") ||
+		strings.Contains(method, "rule_only") ||
+		strings.Contains(reason, "heuristic")
+	if !isLowTierHeuristic {
+		hasAIMarker := method != "" ||
+			strings.Contains(reason, "analyzer") ||
+			strings.Contains(reason, "confirmer") ||
+			strings.Contains(reason, "blind") ||
+			strings.Contains(evidenceLower, "ai_llm") ||
+			strings.Contains(evidenceLower, "ai_agent") ||
+			strings.Contains(evidenceLower, "logic_semantic") ||
+			strings.Contains(evidenceLower, "business_chain") ||
+			strings.Contains(metaLower, `"evidence_recovery"`)
+		if !hasAIMarker {
+			switch {
+			case scanner == "sink_discovery" || scanner == "rule" || scanner == "regex" || scanner == "candidate" || strings.HasPrefix(scanner, "rule:"):
+				isLowTierHeuristic = true
+			case isExternalToolScanner(scanner) && normalizeAgentVerificationStatus(f.VerificationStatus) != "not_required":
+				isLowTierHeuristic = true
+			}
+		}
+	}
+	if isLowTierHeuristic {
+		return 1
+	}
+	return 2
 }
 
 func mergeEvidenceJSON(base, incoming string) string {
@@ -481,7 +622,7 @@ func statusWithVerification(status, verificationStatus string) string {
 	case "rejected":
 		return "false_positive"
 	case "confirmed":
-		if status == "" || status == "open" {
+		if status == "" || status == "open" || status == "false_positive" {
 			return "confirmed"
 		}
 	case "needs_review", "unverified":

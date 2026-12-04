@@ -866,6 +866,20 @@ func businessChainCoordinateHints(path string, line int, quote string, refs []Re
 	return "; host_source_coordinates (locations only, not verified conclusions): " + string(raw) + "; re-read the located source and choose the relevant statement yourself; return evidence_id/evidence_line only, omitting redundant file_path/line/evidence"
 }
 
+const deadLetterExternalGapGuidance = "DEAD-LETTER SINGLE-DIMENSION DRAIN: All reachable local repository source for this chain has already been supplied (0 unresolved local source continuations). If this dimension depends only on external business ownership rules, multi-role/admin policy intent, database DDL, or runtime deployment configuration not present in local source, do NOT guess local filenames or force a safe verdict: retain status=\"unknown\", cite the local entry source evidence_id and evidence_line, and set gap_scope=\"external_or_deployment\" with a concrete missing_fact (business_rule:<invariant>|runtime_configuration:<fact>|database_constraint:<table DDL>|external_service:<contract>|cross_repository:<locator>)."
+
+func singleDimensionContractErrors(decision businessChainDecision, dim string, refs []RepositorySourceReference) []string {
+	all := businessChainContractErrors(decision, refs)
+	var filtered []string
+	for _, errMsg := range all {
+		if missingDim, ok := strings.CutPrefix(strings.TrimSpace(errMsg), "checks: missing "); ok && strings.TrimSpace(missingDim) != dim {
+			continue
+		}
+		filtered = append(filtered, errMsg)
+	}
+	return filtered
+}
+
 func businessChainMessages(job BusinessChainJob, packet BusinessChainPacket, feedback []string, continuations []EvidenceRequest, repair []string, budget int, finalRound ...bool) []Message {
 	return businessChainMessagesWithLookupReview(job, packet, feedback, continuations, repair, budget, nil, finalRound...)
 }
@@ -888,6 +902,12 @@ func businessChainMessagesWithLookupReview(job BusinessChainJob, packet Business
 		for _, item := range feedback {
 			if strings.Contains(item, "controller_action_absent_in_class") {
 				instruction += "\nCONTROLLER ACTION ABSENT: host inventory_feedback explicitly confirmed controller_action_absent_in_class=true (the complete parsed controller hierarchy lacks that method and __call). Cite the supplied controller class declaration to mark all six checks not_applicable and return evidence_requests:[]."
+				break
+			}
+		}
+		for _, item := range feedback {
+			if item == deadLetterExternalGapGuidance {
+				instruction += "\n" + deadLetterExternalGapGuidance
 				break
 			}
 		}

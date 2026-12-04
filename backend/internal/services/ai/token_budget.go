@@ -382,13 +382,17 @@ type llmPhysicalAttemptTimingKey struct{}
 // single adapter attempt so upstream local queue wait does not hide a sub-second
 // plain-HTTP middlebox/WAF TCP reset.
 type llmPhysicalAttemptTiming struct {
-	mu      sync.Mutex
-	elapsed time.Duration
+	mu               sync.Mutex
+	elapsed          time.Duration
+	recoveryAttempts int
 }
 
 func withLLMPhysicalAttemptTiming(ctx context.Context) (context.Context, *llmPhysicalAttemptTiming) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if existing, ok := ctx.Value(llmPhysicalAttemptTimingKey{}).(*llmPhysicalAttemptTiming); ok && existing != nil {
+		return ctx, existing
 	}
 	timing := &llmPhysicalAttemptTiming{}
 	return context.WithValue(ctx, llmPhysicalAttemptTimingKey{}, timing), timing
@@ -419,6 +423,39 @@ func (t *llmPhysicalAttemptTiming) Get() time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.elapsed
+}
+
+func (t *llmPhysicalAttemptTiming) RecoveryAttempts() int {
+	if t == nil {
+		return 0
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.recoveryAttempts
+}
+
+func noteLLMRecoveryAttempt(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+	if timing, ok := ctx.Value(llmPhysicalAttemptTimingKey{}).(*llmPhysicalAttemptTiming); ok && timing != nil {
+		timing.mu.Lock()
+		timing.recoveryAttempts++
+		timing.mu.Unlock()
+	}
+}
+
+func noteLLMCallFallbackDuration(ctx context.Context, elapsed time.Duration) {
+	if ctx == nil || elapsed <= 0 {
+		return
+	}
+	if timing, ok := ctx.Value(llmPhysicalAttemptTimingKey{}).(*llmPhysicalAttemptTiming); ok && timing != nil {
+		timing.mu.Lock()
+		if timing.elapsed <= 0 {
+			timing.elapsed = elapsed
+		}
+		timing.mu.Unlock()
+	}
 }
 
 func recordLLMPhysicalAttemptDuration(ctx context.Context, elapsed time.Duration) {
@@ -484,6 +521,7 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		// successful transport retry and trigger an unnecessary budget restart.
 		if observed, ok := attemptCtx.Value(completionObservationContextKey{}).(*completionObservation); ok && observed != nil {
 			observed.truncated = false
+			observed.reasoningChars = 0
 		}
 		attemptStart := time.Now()
 		response, err = adapter.Chat(attemptCtx, messages)
@@ -491,6 +529,11 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		networkElapsed := attemptElapsed
 		if physical := physicalTiming.Get(); physical > 0 {
 			networkElapsed = physical
+		} else {
+			physicalTiming.Set(attemptElapsed)
+		}
+		if shouldHandOffRunawayFinishOtherToRecovery(attemptCtx, adapter, response, err) {
+			return response, err
 		}
 		// A successful HTTP/SSE exchange without any assistant content is not a
 		// usable model result. Treat it as transient provider pressure so Scanner,
@@ -539,6 +582,27 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		case <-timer.C:
 		}
 	}
+}
+
+func shouldHandOffRunawayFinishOtherToRecovery(ctx context.Context, adapter LLMAdapter, response string, err error) bool {
+	if err == nil || ctx == nil || ctx.Err() != nil || strings.TrimSpace(response) != "" {
+		return false
+	}
+	var finishErr *completionFinishError
+	if !errors.As(err, &finishErr) || finishErr.reason != "other" {
+		return false
+	}
+	observed, ok := ctx.Value(completionObservationContextKey{}).(*completionObservation)
+	if !ok || observed == nil || observed.reasoningChars < 32000 {
+		return false
+	}
+	if _, inRecovery := ctx.Value(completionDiagnosticKey{}).(completionDiagnosticContext); !inRecovery {
+		return false
+	}
+	budget := AdapterPromptBudget(adapter)
+	scope := completionRecoveryScope(ctx, adapter, budget)
+	route := completionRecoveryAdapterIdentity(ctx, adapter)
+	return thinkingFirstRecoveryEligible(ctx, adapter, scope, route)
 }
 
 func chatWithTransientRetryObserved(ctx context.Context, adapter LLMAdapter, messages []Message) (string, error, bool) {

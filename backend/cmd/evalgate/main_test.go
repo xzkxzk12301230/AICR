@@ -88,3 +88,65 @@ func TestEvalGateStabilityAcrossRepeatedRuns(t *testing.T) {
 		t.Fatalf("overlap below the floor must fail, got %d: %s", code, out.String())
 	}
 }
+
+func TestEvalGateOperationalHealthCLIFlags(t *testing.T) {
+	dir := t.TempDir()
+	labels := writeFile(t, dir, "expected.csv", "# test name, category, real vulnerability, cwe\nBenchmarkTest00001,sqli,true,89\n")
+	prefix := "src/main/java/org/owasp/benchmark/testcode/"
+	findingsRaw, _ := json.Marshal([]map[string]interface{}{
+		{"file_path": prefix + "BenchmarkTest00001.java", "line_number": 40, "cwe": "CWE-89", "title": "SQL 注入", "verification_status": "confirmed"},
+	})
+	findingsPath := writeFile(t, dir, "findings.json", string(findingsRaw))
+
+	writeTaskSummary := func(name string, closure float64, execFailed, recoveryIncomplete int) string {
+		qm, _ := json.Marshal(map[string]interface{}{
+			"scan_health": map[string]interface{}{
+				"business_chains": map[string]interface{}{
+					"total":            40,
+					"closure_rate":     closure,
+					"execution_failed": execFailed,
+				},
+				"recovery_stops": []map[string]interface{}{
+					{"key": "round_limit（未完成）", "count": recoveryIncomplete},
+				},
+			},
+		})
+		taskDoc, _ := json.Marshal(map[string]interface{}{
+			"id":                   name,
+			"quality_metrics_json": string(qm),
+		})
+		return writeFile(t, dir, name+".json", string(taskDoc))
+	}
+
+	healthyTask := writeTaskSummary("task-healthy", 0.9888, 0, 0)
+	baselinePath := filepath.Join(dir, "baseline.json")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"-labels", labels, "-findings", findingsPath, "-task", healthyTask, "-out", baselinePath}, &out, &errOut); code != 0 {
+		t.Fatalf("baseline exit=%d stderr=%s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "operational_health: chain_closure_rate=98.88%") {
+		t.Fatalf("expected operational_health summary output, got: %s", out.String())
+	}
+
+	degradedTask := writeTaskSummary("task-degraded", 0.8295, 1, 2)
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{"-labels", labels, "-findings", findingsPath, "-task", degradedTask, "-baseline", baselinePath}, &out, &errOut); code != 1 {
+		t.Fatalf("degraded operational health must fail gate (exit 1), got %d: %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "闭合率") || !strings.Contains(out.String(), "执行异常数") || !strings.Contains(out.String(), "自动补证未完成数") {
+		t.Fatalf("expected all 3 operational health violations in output, got: %s", out.String())
+	}
+
+	// Relaxing the CLI flags explicitly allows the degraded telemetry through.
+	out.Reset()
+	errOut.Reset()
+	if code := run([]string{
+		"-labels", labels, "-findings", findingsPath, "-task", degradedTask, "-baseline", baselinePath,
+		"-min-chain-closure-rate", "0.80",
+		"-max-chain-execution-failed", "2",
+		"-max-unfinished-recovery", "3",
+	}, &out, &errOut); code != 0 {
+		t.Fatalf("relaxed operational flags must pass, got exit=%d out=%s stderr=%s", code, out.String(), errOut.String())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/aicr/platform/internal/models"
 )
@@ -22,12 +23,57 @@ func EvaluateBenchmarkOffline(task *models.ScanTask, cases []models.BenchmarkCas
 		}
 	}
 	_, metrics := evaluateBenchmarkCases(task, cases, findings)
+	if opHealth := extractBenchmarkOperationalHealth(task); opHealth != nil {
+		metrics["operational_health"] = opHealth
+	}
 	// Round-trip through JSON so the offline result has exactly the shape a
 	// stored baseline file is read back with.
 	raw, _ := json.Marshal(metrics)
 	normalized := map[string]interface{}{}
 	_ = json.Unmarshal(raw, &normalized)
 	return normalized
+}
+
+func extractBenchmarkOperationalHealth(task *models.ScanTask) map[string]interface{} {
+	if task == nil || strings.TrimSpace(task.QualityMetricsJSON) == "" {
+		return nil
+	}
+	var root map[string]json.RawMessage
+	if json.Unmarshal([]byte(task.QualityMetricsJSON), &root) != nil {
+		return nil
+	}
+	rawHealth, ok := root["scan_health"]
+	if !ok || len(rawHealth) == 0 || string(rawHealth) == "null" {
+		return nil
+	}
+	var report ScanHealthReport
+	if json.Unmarshal(rawHealth, &report) != nil {
+		return nil
+	}
+	var rawMap map[string]interface{}
+	_ = json.Unmarshal(rawHealth, &rawMap)
+	if len(rawMap) == 0 {
+		return nil
+	}
+	closureRate := report.Chains.ClosureRate
+	if closureRate > 1.0 {
+		closureRate /= 100.0
+	}
+	recoveryIncomplete := 0
+	for _, entry := range report.Recovery {
+		if strings.HasSuffix(entry.Key, "（未完成）") || strings.HasSuffix(strings.ToLower(entry.Key), "(incomplete)") {
+			recoveryIncomplete += entry.Count
+		}
+	}
+	if explicit, ok := rawMap["recovery_incomplete_count"]; ok {
+		recoveryIncomplete = max(recoveryIncomplete, int(benchmarkNumber(explicit)))
+	}
+	return map[string]interface{}{
+		"business_chain_closure_rate":     closureRate,
+		"business_chain_total":            report.Chains.Total,
+		"business_chain_execution_failed": report.Chains.ExecutionFailed,
+		"recovery_incomplete_count":       recoveryIncomplete,
+	}
 }
 
 // BenchmarkGateThresholds bounds acceptable regressions. Drops are absolute
@@ -47,6 +93,11 @@ type BenchmarkGateThresholds struct {
 	MaxStabilityDrop    float64 `json:"max_stability_drop"`
 	// MaxTokensPerTPIncrease is relative (0.25 = +25%); 0 disables.
 	MaxTokensPerTPIncrease float64 `json:"max_tokens_per_tp_increase"`
+	// Operational health gates apply only when current carries operational_health
+	// extracted from task.QualityMetricsJSON.scan_health.
+	MinChainClosureRate     float64 `json:"min_chain_closure_rate"`
+	MaxChainExecutionFailed int     `json:"max_chain_execution_failed"`
+	MaxUnfinishedRecovery   int     `json:"max_unfinished_recovery"`
 }
 
 func DefaultBenchmarkGateThresholds() BenchmarkGateThresholds {
@@ -54,6 +105,7 @@ func DefaultBenchmarkGateThresholds() BenchmarkGateThresholds {
 		MaxConfirmedRecallDrop: 0.02, MaxCandidateRecallDrop: 0.02, MaxPrecisionDrop: 0.02,
 		MaxTaxonomyRecallDrop: 0.05, MinTaxonomyCases: 5, MaxNewConfirmedNegatives: 0,
 		MaxPendingRateIncrease: 0.05, MaxStabilityDrop: 0.05,
+		MinChainClosureRate: 0.95, MaxChainExecutionFailed: 0, MaxUnfinishedRecovery: 0,
 	}
 }
 
@@ -155,8 +207,55 @@ func EvaluateBenchmarkGate(current, baseline map[string]interface{}, thresholds 
 		}
 	}
 	evaluateStabilityAndCostGate(current, baseline, thresholds, &result)
+	evaluateOperationalHealthGate(current, baseline, thresholds, &result)
 	result.Passed = len(result.Violations) == 0
 	return result
+}
+
+func evaluateOperationalHealthGate(current, baseline map[string]interface{}, thresholds BenchmarkGateThresholds, result *BenchmarkGateResult) {
+	op, ok := current["operational_health"].(map[string]interface{})
+	if !ok || len(op) == 0 {
+		return
+	}
+	chainTotal := int(benchmarkNumber(op["business_chain_total"]))
+	execFailed := int(benchmarkNumber(op["business_chain_execution_failed"]))
+	recoveryIncomplete := int(benchmarkNumber(op["recovery_incomplete_count"]))
+	closureRate, hasClosure := op["business_chain_closure_rate"].(float64)
+	if closureRate > 1.0 {
+		closureRate /= 100.0
+	}
+	summary := map[string]interface{}{
+		"business_chain_total":            chainTotal,
+		"business_chain_closure_rate":     closureRate,
+		"business_chain_execution_failed": execFailed,
+		"recovery_incomplete_count":       recoveryIncomplete,
+	}
+	if baseOp, ok := baseline["operational_health"].(map[string]interface{}); ok && len(baseOp) > 0 {
+		if baseClosure, ok := baseOp["business_chain_closure_rate"].(float64); ok && hasClosure {
+			if baseClosure > 1.0 {
+				baseClosure /= 100.0
+			}
+			summary["baseline_business_chain_closure_rate"] = baseClosure
+			if closureRate-baseClosure > 0.0001 {
+				result.Improvements = append(result.Improvements, fmt.Sprintf("业务链闭合率提升 %.2f 个百分点", (closureRate-baseClosure)*100))
+			}
+		}
+	}
+	result.Summary["operational_health"] = summary
+
+	minClosure := thresholds.MinChainClosureRate
+	if minClosure > 1.0 {
+		minClosure /= 100.0
+	}
+	if minClosure > 0 && chainTotal > 0 && hasClosure && closureRate < minClosure {
+		result.Violations = append(result.Violations, fmt.Sprintf("业务链有效闭合率 %.2f%% 低于门禁下限 %.2f%%（共 %d 条业务链）", closureRate*100, minClosure*100, chainTotal))
+	}
+	if thresholds.MaxChainExecutionFailed >= 0 && execFailed > thresholds.MaxChainExecutionFailed {
+		result.Violations = append(result.Violations, fmt.Sprintf("业务链执行异常数 %d 超过门禁上限 %d", execFailed, thresholds.MaxChainExecutionFailed))
+	}
+	if thresholds.MaxUnfinishedRecovery >= 0 && recoveryIncomplete > thresholds.MaxUnfinishedRecovery {
+		result.Violations = append(result.Violations, fmt.Sprintf("自动补证未完成数 %d 超过门禁上限 %d", recoveryIncomplete, thresholds.MaxUnfinishedRecovery))
+	}
 }
 
 func evaluateStabilityAndCostGate(current, baseline map[string]interface{}, thresholds BenchmarkGateThresholds, result *BenchmarkGateResult) {

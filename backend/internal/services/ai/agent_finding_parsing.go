@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 )
 
@@ -36,10 +37,12 @@ func parseSingleFinding(resp string) (FindingInput, bool) {
 }
 
 func parseValidatedFindings(ctx context.Context, llm LLMAdapter, messages []Message, raw string, input AgentInput) []FindingInput {
-	findings := parseFindings(raw)
-	if len(findings) == 0 {
-		jsonStr := strings.TrimSpace(extractJSON(raw))
-		if jsonStr != "" && jsonStr != "[]" {
+	findings, ok := parseFindingsWithStatus(raw)
+	if ok && len(findings) == 0 {
+		return nil
+	}
+	if !ok {
+		if strings.TrimSpace(extractJSON(raw)) != "" {
 			return repairFindingInputs(ctx, llm, messages, raw, input, []string{"response JSON did not match the expected findings array schema"})
 		}
 		return nil
@@ -115,8 +118,16 @@ func repairFindingInputs(ctx context.Context, llm LLMAdapter, messages []Message
 		Message{Role: "assistant", Content: TruncateTextToTokens(raw, AdapterPromptBudget(llm).MaxInput/4)},
 		Message{Role: "user", Content: buildFindingRepairPrompt(validationErrors, input)},
 	}
-	resp, err := ChatWithOverflowRetry(ctx, llm, repairMessages)
-	if err != nil {
+	resp, err, truncated := chatWithTransientRetryObserved(ctx, llm, repairMessages)
+	if err != nil && IsContextOverflow(err) && !(requestCompletionTokens(ctx, 0) > 0 && completionLimitRejected(err)) {
+		budget := AdapterPromptBudget(llm)
+		compacted := CompactMessagesToBudget(repairMessages, budget.MaxInput*8/10)
+		if EstimateMessageTokens(compacted) < EstimateMessageTokens(repairMessages) {
+			log.Printf("[LLM budget] context overflow; retrying once after compaction old_tokens=%d new_tokens=%d", EstimateMessageTokens(repairMessages), EstimateMessageTokens(compacted))
+			resp, err, truncated = chatWithTransientRetryObserved(ctx, llm, compacted)
+		}
+	}
+	if err != nil || truncated {
 		return nil
 	}
 	repaired := parseFindings(resp)

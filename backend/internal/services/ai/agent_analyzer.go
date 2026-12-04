@@ -497,7 +497,25 @@ var analyzerRecoveryMetadataKeys = []string{
 }
 
 func findingInputHasExternalEvidenceGap(finding FindingInput) bool {
-	return verificationDecisionHasExternalGap(findingVerificationDecision{MissingEvidence: finding.MissingEvidence})
+	return findingDecisionHasExternalGap(finding, findingVerificationDecision{MissingEvidence: finding.MissingEvidence})
+}
+
+func stripAnalyzerBatchMissingMarker(finding FindingInput) FindingInput {
+	if len(finding.MissingEvidence) == 0 {
+		return finding
+	}
+	cleaned := make([]string, 0, len(finding.MissingEvidence))
+	for _, gap := range finding.MissingEvidence {
+		if strings.EqualFold(strings.TrimSpace(gap), "analyzer_output_missing") {
+			continue
+		}
+		cleaned = append(cleaned, gap)
+	}
+	finding.MissingEvidence = cleaned
+	if finding.VerificationReason == "Analyzer 未返回该候选项，或返回了无法使用的验证结果。" {
+		finding.VerificationReason = ""
+	}
+	return finding
 }
 
 func (a *AnalyzerAgent) retryIncompleteBatchFindings(ctx context.Context, input AgentInput, reconciled verificationReconcileResult) ([]FindingInput, map[string]int, error) {
@@ -511,6 +529,7 @@ func (a *AnalyzerAgent) retryIncompleteBatchFindings(ctx context.Context, input 
 	for _, finding := range reconciled.Missing {
 		missingIDs[strings.ToLower(strings.TrimSpace(finding.CandidateID))] = true
 	}
+	var failedMissingIndices []int
 	for index := range result {
 		candidateID := strings.ToLower(strings.TrimSpace(result[index].CandidateID))
 		status := normalizeVerificationStatus(result[index].VerificationStatus)
@@ -523,17 +542,32 @@ func (a *AnalyzerAgent) retryIncompleteBatchFindings(ctx context.Context, input 
 			continue
 		}
 		counts["batch_retry_attempted"]++
+		cleanCandidate := result[index]
+		if missingIDs[candidateID] {
+			cleanCandidate = stripAnalyzerBatchMissingMarker(cleanCandidate)
+		}
 		retryInput := input
-		retryInput.Findings = []FindingInput{result[index]}
-		output, err := a.executeSingleFindingAnalysis(ctx, retryInput, result[index])
+		retryInput.Findings = []FindingInput{cleanCandidate}
+		output, err := a.executeSingleFindingAnalysis(ctx, retryInput, cleanCandidate)
 		if err != nil {
 			return nil, counts, err
 		}
 		if output == nil || len(output.Findings) != 1 {
 			counts["batch_retry_failed"]++
+			if missingIDs[candidateID] {
+				failedMissingIndices = append(failedMissingIndices, index)
+			}
 			continue
 		}
-		result[index] = mergeTrustedVerificationResult(result[index], output.Findings[0])
+		partial, _ := agentOutputPartial(output)
+		result[index] = mergeTrustedVerificationResult(cleanCandidate, output.Findings[0])
+		if partial {
+			counts["batch_retry_failed"]++
+			if missingIDs[candidateID] {
+				failedMissingIndices = append(failedMissingIndices, index)
+			}
+			continue
+		}
 		switch normalizeVerificationStatus(result[index].VerificationStatus) {
 		case "confirmed", "rejected":
 			counts["batch_retry_recovered"]++
@@ -541,10 +575,51 @@ func (a *AnalyzerAgent) retryIncompleteBatchFindings(ctx context.Context, input 
 			if findingInputHasExternalEvidenceGap(result[index]) {
 				counts["batch_retry_external_preserved"]++
 			} else {
-				counts["batch_retry_failed"]++
+				counts["batch_retry_recovered"]++
 			}
 		default:
 			counts["batch_retry_failed"]++
+			if missingIDs[candidateID] {
+				failedMissingIndices = append(failedMissingIndices, index)
+			}
+		}
+	}
+	if counts["batch_contract_missing"] > 0 && len(failedMissingIndices) > 0 && len(failedMissingIndices) <= 3 && ctx.Err() == nil {
+		for _, idx := range failedMissingIndices {
+			if ctx.Err() != nil {
+				break
+			}
+			cleanCandidate := stripAnalyzerBatchMissingMarker(reconciled.Findings[idx])
+			retryInput := input
+			retryInput.Findings = []FindingInput{cleanCandidate}
+			fallbackCtx := ctx
+			if !thinkingDisabledRequested(fallbackCtx) {
+				fallbackCtx = withThinkingDisabled(fallbackCtx)
+			}
+			counts["batch_retry_attempted"]++
+			fallbackOut, err := a.executeSingleFindingAnalysis(fallbackCtx, retryInput, cleanCandidate)
+			if err != nil {
+				return nil, counts, err
+			}
+			if fallbackOut == nil || len(fallbackOut.Findings) != 1 {
+				continue
+			}
+			if partial, _ := agentOutputPartial(fallbackOut); partial {
+				continue
+			}
+			result[idx] = mergeTrustedVerificationResult(cleanCandidate, fallbackOut.Findings[0])
+			switch normalizeVerificationStatus(result[idx].VerificationStatus) {
+			case "confirmed", "rejected":
+				counts["batch_retry_failed"]--
+				counts["batch_retry_recovered"]++
+			case "needs_review":
+				counts["batch_retry_failed"]--
+				if findingInputHasExternalEvidenceGap(result[idx]) {
+					counts["batch_retry_external_preserved"]++
+				} else {
+					counts["batch_retry_recovered"]++
+				}
+			}
 		}
 	}
 	return result, counts, nil

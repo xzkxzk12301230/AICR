@@ -564,9 +564,9 @@ func TestLoadScanLearningSignalsSelectsExplicitColumns(t *testing.T) {
 	db, mock := deletedTaskTestDB(t)
 	task := &models.ScanTask{Base: models.Base{ID: "learn-task"}, ProjectID: "proj-learn"}
 
-	mock.ExpectQuery(`SELECT "id","signature","verdict","title","file_path","line_number","content" FROM "finding_review_knowledge"`).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "signature", "verdict", "title", "file_path", "line_number", "content"}).
-			AddRow("k1", "sig-fp", "false_positive", "误报项", "src/A.java", 12, "confirmed safe"))
+	mock.ExpectQuery(`SELECT "id","signature","verdict","title","category","cwe","source","file_path","line_number","content" FROM "finding_review_knowledge"`).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "signature", "verdict", "title", "category", "cwe", "source", "file_path", "line_number", "content"}).
+			AddRow("k1", "sig-fp", "false_positive", "误报项", "访问控制缺陷", "CWE-639", "manual_review", "src/A.java", 12, "confirmed safe"))
 	mock.ExpectQuery(`SELECT "id","file_path","line_number","severity","category","title","description","expected" FROM "benchmark_cases"`).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "file_path", "line_number", "severity", "category", "title", "description", "expected"}).
 			AddRow("b1", "src/B.java", 20, "high", "SQL 注入", "SQL 注入", "desc", "report"))

@@ -15,6 +15,17 @@ import (
 // (scanner batches, recovery traces) can be large and are not needed.
 var healthCheckpointAgents = []string{"Independent Business Chain Audit", lookupAuditAgent, lookupAuditTotalAgent}
 
+// scanHealthFindingColumns projects only the lightweight Finding columns read
+// by collectScanHealthFacts, findingTaxonomy, and automatedEvidenceUnfinished,
+// avoiding large TOAST columns (code_snippet, function_code, fix_code, poc,
+// data_flow, evidence_json, chain_nodes).
+var scanHealthFindingColumns = []string{
+	"id", "project_id", "scan_task_id", "file_path", "line_number", "end_line",
+	"severity", "dimension", "scanner", "cwe", "category", "title",
+	"vulnerability_type", "description", "status", "verification_status",
+	"verification_reason", "confidence_tier", "missing_evidence", "finding_metadata",
+}
+
 func loadScanHealthInput(db *gorm.DB, task models.ScanTask, findings []models.Finding) ScanHealthInput {
 	input := ScanHealthInput{Task: task, Findings: findings}
 	if err := db.Where("task_id = ? AND agent_name IN ?", task.ID, healthCheckpointAgents).Order("created_at ASC").Find(&input.Checkpoints).Error; err != nil {
@@ -47,7 +58,7 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 		scoped = db.Unscoped().Where("deleted_at IS NULL OR deleted_at >= ?", finished).Session(&gorm.Session{})
 	}
 	var priorFindings []models.Finding
-	if err := scoped.Where("project_id = ? AND scan_task_id = ?", prior.ProjectID, prior.ID).Find(&priorFindings).Error; err != nil {
+	if err := scoped.Select(scanHealthFindingColumns).Where("project_id = ? AND scan_task_id = ?", prior.ProjectID, prior.ID).Find(&priorFindings).Error; err != nil {
 		log.Printf("[Scan health] task=%s load previous findings failed: %v", task.ID, err)
 		return nil
 	}

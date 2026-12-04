@@ -41,6 +41,32 @@ func newRepositoryEvidenceResolver(root string, files []string, index *repositor
 	}
 	return r
 }
+
+func (r *repositoryEvidenceResolver) resolveAllowedPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	if _, ok := r.allowed[path]; ok {
+		return path
+	}
+	for _, ext := range []string{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", "/index.js", "/index.ts", "/index.jsx", "/index.tsx"} {
+		if _, exists := r.allowed[path+ext]; exists {
+			return path + ext
+		}
+	}
+	for _, scriptExt := range []string{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"} {
+		if len(path) > len(scriptExt) && strings.EqualFold(path[len(path)-len(scriptExt):], scriptExt) {
+			stem := strings.TrimSuffix(path[:len(path)-len(scriptExt)], "/")
+			for _, idx := range []string{"/index.js", "/index.ts", "/index.jsx", "/index.tsx"} {
+				if _, exists := r.allowed[stem+idx]; exists {
+					return stem + idx
+				}
+			}
+			break
+		}
+	}
+	return path
+}
 func (r *repositoryEvidenceResolver) source(path string) lookupSource {
 	if source := r.index.sources[path]; source != nil {
 		return lookupSource{code: source.code}
@@ -710,18 +736,7 @@ func (r *repositoryEvidenceResolver) resolveRaw(ctx context.Context, f ai.Findin
 			continue
 		}
 		if path != "" {
-			if _, ok := r.allowed[path]; !ok {
-				resolvedPath := ""
-				for _, ext := range []string{".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", "/index.js", "/index.ts"} {
-					if _, exists := r.allowed[path+ext]; exists {
-						resolvedPath = path + ext
-						break
-					}
-				}
-				if resolvedPath != "" {
-					path = resolvedPath
-				}
-			}
+			path = r.resolveAllowedPath(path)
 			if isLockFile(path) && request.Line == 0 && request.EndLine == 0 {
 				if treeJSON, _, ok := r.lockFileDependencyTree(path, request.Symbol); ok {
 					add(ai.RepositorySourceReference{

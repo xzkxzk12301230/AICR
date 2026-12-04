@@ -503,6 +503,10 @@ func (a *ScannerAgent) drainDeadLetterBusinessChain(ctx context.Context, input A
 		UnitID:     job.ID,
 		InputCount: len(packet.References),
 	})))
+	drainFeedback := withFailedLookupFeedback(state.Feedback, state.FailedLookups)
+	if len(state.Continuations) == 0 && !hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) {
+		drainFeedback = append(append([]string(nil), drainFeedback...), deadLetterExternalGapGuidance)
+	}
 	chargedLogicalCall := false
 	for _, dim := range append([]string(nil), pendingBusinessDimensions(working)...) {
 		if ctx.Err() != nil || result.ProviderCalls >= callAdapter.effectiveLimits().MaxProviderCalls {
@@ -512,7 +516,7 @@ func (a *ScannerAgent) drainDeadLetterBusinessChain(ctx context.Context, input A
 		messages := businessChainMessagesWithLookupReview(
 			job,
 			packet,
-			withFailedLookupFeedback(state.Feedback, state.FailedLookups),
+			drainFeedback,
 			state.Continuations,
 			nil,
 			callAdapter.remainingInputBudget(),
@@ -540,18 +544,60 @@ func (a *ScannerAgent) drainDeadLetterBusinessChain(ctx context.Context, input A
 				parsed = true
 			}
 		}
-		if !parsed {
-			continue
+		var dimIssues []string
+		if parsed {
+			normalizeBusinessChainDecision(&decision, packet.References)
+			retainBusinessChainCandidates(&result, decision, packet)
+			working = mergeValidBusinessChecks(working, decision, packet.References)
+			result.Checks = append([]BusinessChainCheck(nil), working.Checks...)
+			retainBusinessChainCandidates(&result, working, packet)
+			if containsChainString(pendingBusinessDimensions(working), dim) {
+				dimIssues = singleDimensionContractErrors(decision, dim, packet.References)
+			}
+		} else {
+			invalidMsg := "invalid_chain_response: return exactly one JSON object with the exact job_id and requested_dimensions check"
+			if decodeReason != "" {
+				invalidMsg = fmt.Sprintf("invalid_chain_response: %s; return exactly one JSON object with the exact job_id and requested_dimensions check", decodeReason)
+			}
+			dimIssues = []string{invalidMsg}
 		}
-		normalizeBusinessChainDecision(&decision, packet.References)
-		retainBusinessChainCandidates(&result, decision, packet)
-		working = mergeValidBusinessChecks(working, decision, packet.References)
-		result.Checks = append([]BusinessChainCheck(nil), working.Checks...)
-		retainBusinessChainCandidates(&result, working, packet)
+		if len(dimIssues) > 0 && ctx.Err() == nil && result.ProviderCalls < callAdapter.effectiveLimits().MaxProviderCalls {
+			repairMsgs := businessChainMessagesWithLookupReview(
+				job,
+				packet,
+				drainFeedback,
+				state.Continuations,
+				dimIssues[:min(12, len(dimIssues))],
+				callAdapter.remainingInputBudget(),
+				lookupReview,
+				true,
+			)
+			if EstimateMessageTokens(repairMsgs) <= callAdapter.remainingInputBudget() {
+				result.Repairs++
+				repairResp, repairErr, repairTrunc := chatBusinessChainObserved(drainCtx, callAdapter, repairMsgs)
+				if repairErr == nil && !repairTrunc {
+					repairDecision, repairParsed, repairDecodeReason := decodeBusinessChainDecisionWithReason(repairResp, job.ID)
+					if !repairParsed && repairDecodeReason == "job_id_mismatch" {
+						if rebound, ok := rebindSingleJobDecisionIfSourceBound(repairResp, job.ID, packet.References); ok {
+							repairDecision = rebound
+							repairParsed = true
+						}
+					}
+					if repairParsed {
+						normalizeBusinessChainDecision(&repairDecision, packet.References)
+						retainBusinessChainCandidates(&result, repairDecision, packet)
+						working = mergeValidBusinessChecks(working, repairDecision, packet.References)
+						result.Checks = append([]BusinessChainCheck(nil), working.Checks...)
+						retainBusinessChainCandidates(&result, working, packet)
+					}
+				}
+			}
+		}
 	}
 
 	issues := businessChainContractErrors(working, packet.References)
 	if len(issues) == 0 {
+		working.Requests = deduplicateSuppliedCompleteFileRequests(working.Requests, packet, state.Continuations, result.RecoverySteps)
 		state.DecisionReady = true
 		result.Checks = append([]BusinessChainCheck(nil), working.Checks...)
 		result.ExternalUnknownChecks = validatedBusinessChainExternalUnknowns(result.Checks, packet.References)
@@ -1064,6 +1110,11 @@ func (a *ScannerAgent) auditBusinessChainWithState(ctx context.Context, input Ag
 				}
 			}
 		}
+		if parsed && !truncated && len(issues) == 0 {
+			decision.Requests = deduplicateSuppliedCompleteFileRequests(decision.Requests, packet, continuations, result.RecoverySteps)
+			working.Requests = deduplicateSuppliedCompleteFileRequests(working.Requests, packet, continuations, result.RecoverySteps)
+			result.RemainingRequests = append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
+		}
 		externalOnly := func(checks []BusinessChainCheck) bool {
 			return len(decision.Requests) == 0 && len(continuations) == 0 &&
 				!hasBlockingExternalPacketGaps(packet.Gaps, packet.References...) &&
@@ -1099,6 +1150,11 @@ func (a *ScannerAgent) auditBusinessChainWithState(ctx context.Context, input Ag
 				return result, finalState
 			}
 			decision, parsed, issues = evaluate(response, truncated)
+			if parsed && !truncated && len(issues) == 0 {
+				decision.Requests = deduplicateSuppliedCompleteFileRequests(decision.Requests, packet, continuations, result.RecoverySteps)
+				working.Requests = deduplicateSuppliedCompleteFileRequests(working.Requests, packet, continuations, result.RecoverySteps)
+				result.RemainingRequests = append(append([]EvidenceRequest(nil), decision.Requests...), continuations...)
+			}
 		}
 		if truncated || !parsed || len(issues) > 0 {
 			gap := "invalid_check_contract"
@@ -2822,6 +2878,107 @@ func businessChainRefsCoverLine(refs []RepositorySourceReference, file string, l
 		}
 	}
 	return false
+}
+
+func isCompleteFileReferenceKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "requested_source", "file_source", "whole_file", "complete_file", "config_source", "route_source", "middleware_source":
+		return true
+	}
+	return false
+}
+
+func fileHasIncompletePacketGap(filePath string, gaps []string, continuations []EvidenceRequest) bool {
+	for _, cont := range continuations {
+		if strings.TrimSpace(cont.FilePath) != "" && chainPathMatches(cont.FilePath, filePath) {
+			return true
+		}
+	}
+	for _, gap := range gaps {
+		for _, prefix := range []string{
+			"source_window:",
+			"lookup_source_continuation:",
+			"lookup_page_cap:",
+			BusinessChainPageCapPrefix,
+			"source_excerpt_partial:",
+		} {
+			if rest, ok := strings.CutPrefix(strings.TrimSpace(gap), prefix); ok {
+				target := rest
+				if prefix == "source_window:" {
+					target, _, _ = strings.Cut(rest, "|")
+				}
+				if target != "" && chainPathMatches(target, filePath) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func priorRoundSuppliedWholeFile(filePath string, steps []EvidenceRecoveryStep) bool {
+	for _, step := range steps {
+		for _, req := range step.Requests {
+			if strings.EqualFold(strings.TrimSpace(req.Kind), "source") && strings.TrimSpace(req.Symbol) == "" &&
+				req.Line == 0 && req.EndLine == 0 && strings.TrimSpace(req.FilePath) != "" && chainPathMatches(req.FilePath, filePath) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// deduplicateSuppliedCompleteFileRequests silently absorbs source evidence_requests
+// that re-request a whole file (no line range, or a line range fully covered)
+// already present as an untruncated 1..EndLine complete file in packet.References.
+func deduplicateSuppliedCompleteFileRequests(requests []EvidenceRequest, packet BusinessChainPacket, continuations []EvidenceRequest, steps []EvidenceRecoveryStep) []EvidenceRequest {
+	if len(requests) == 0 || len(packet.References) == 0 {
+		return requests
+	}
+	kept := make([]EvidenceRequest, 0, len(requests))
+	for _, req := range requests {
+		if !strings.EqualFold(strings.TrimSpace(req.Kind), "source") || strings.TrimSpace(req.Symbol) != "" || strings.TrimSpace(req.FilePath) == "" {
+			kept = append(kept, req)
+			continue
+		}
+		if req.Line < 0 || req.EndLine < 0 || (req.Line > 0 && req.EndLine > 0 && req.EndLine < req.Line) || (req.Line == 0 && req.EndLine > 0) {
+			kept = append(kept, req)
+			continue
+		}
+		var matchedRef *RepositorySourceReference
+		ambiguous := false
+		for i := range packet.References {
+			ref := &packet.References[i]
+			if !chainPathMatches(ref.FilePath, req.FilePath) {
+				continue
+			}
+			if matchedRef != nil && matchedRef.FilePath != ref.FilePath {
+				ambiguous = true
+				break
+			}
+			if !ref.Truncated && strings.TrimSpace(ref.Symbol) == "" && ref.Line == 1 && ref.EndLine >= 1 && strings.TrimSpace(ref.Code) != "" {
+				lines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+				if len(lines) == ref.EndLine && !fileHasIncompletePacketGap(ref.FilePath, packet.Gaps, continuations) {
+					wholeFileKnown := isCompleteFileReferenceKind(ref.Kind) ||
+						(req.Line == 0 && req.EndLine == 0 && strings.TrimSpace(ref.Kind) == "") ||
+						priorRoundSuppliedWholeFile(ref.FilePath, steps)
+					if wholeFileKnown {
+						matchedRef = ref
+					}
+				}
+			}
+		}
+		if !ambiguous && matchedRef != nil {
+			rangeCovered := (req.Line == 0 && req.EndLine == 0) ||
+				(req.Line >= 1 && req.Line <= matchedRef.EndLine && req.EndLine == 0) ||
+				(req.Line >= 1 && req.EndLine >= req.Line && req.EndLine <= matchedRef.EndLine)
+			if rangeCovered {
+				continue
+			}
+		}
+		kept = append(kept, req)
+	}
+	return kept
 }
 
 func unfetchedServiceCalleeRequests(job BusinessChainJob, packet BusinessChainPacket, failedThisRun []string) []EvidenceRequest {

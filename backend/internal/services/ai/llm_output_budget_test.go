@@ -194,15 +194,19 @@ func TestVerificationInitialOutputCoversBusinessChainAndLowerThreshold(t *testin
 	}
 
 	t.Setenv("AICR_VERIFICATION_INITIAL_OUTPUT_TOKENS", "32768")
-	for _, stage := range []string{"analyzer", "confirmer", "business_chain_audit"} {
+	for _, stage := range []string{"analyzer", "confirmer", "business_chain_audit", "remediation", "scanner"} {
 		if got := verificationInitialOutput(stageBudgetContext(t.Name(), stage, 1), a, medium, 8192, 32768); got != 32768 {
 			t.Fatalf("stage %s did not receive initial 32768: %d", stage, got)
 		}
 		if got := verificationInitialOutput(stageBudgetContext(t.Name(), stage, 2), a, small, 8192, 32768); got != 8192 {
-			t.Fatalf("stage %s small prompt below 2048 changed output: %d", stage, got)
+			t.Fatalf("stage %s small prompt below threshold changed output: %d", stage, got)
 		}
 	}
-	for _, unrelated := range []string{"scanner", "remediation"} {
+	subScannerThreshold := []Message{{Role: "user", Content: strings.Repeat("word ", 1200)}}
+	if got := verificationInitialOutput(stageBudgetContext(t.Name(), "scanner", 3), a, subScannerThreshold, 8192, 32768); got != 8192 {
+		t.Fatalf("single-file scanner below 6144 tokens changed output: %d", got)
+	}
+	for _, unrelated := range []string{"reporter", "recon"} {
 		if got := verificationInitialOutput(stageBudgetContext(t.Name(), unrelated, 1), a, medium, 8192, 32768); got != 8192 {
 			t.Fatalf("unrelated stage %s changed output: %d", unrelated, got)
 		}

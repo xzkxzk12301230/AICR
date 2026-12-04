@@ -32,7 +32,10 @@ func stubAnalysisClearBarrier(t *testing.T, acquire func(context.Context, *gorm.
 // expectAnalysisHide matches the soft delete of one table: only rows still
 // visible are stamped, so already hidden rows keep their original deleted_at.
 func expectAnalysisHide(mock sqlmock.Sqlmock, table string) *sqlmock.ExpectedExec {
-	return mock.ExpectExec(`UPDATE "` + table + `" SET "deleted_at"=\$1 WHERE 1 = 1 AND "` + table + `"."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg())
+	if table == "finding_review_knowledge" {
+		return mock.ExpectExec(`UPDATE "finding_review_knowledge" SET "deleted_at"=\$1 WHERE \(?deleted_at IS NULL AND source = \$2\)? AND "finding_review_knowledge"\."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg(), "ai_verification")
+	}
+	return mock.ExpectExec(`UPDATE "` + table + `" SET "deleted_at"=\$1 WHERE deleted_at IS NULL AND "` + table + `"."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg())
 }
 
 func expectAnalysisDeletes(mock sqlmock.Sqlmock) {

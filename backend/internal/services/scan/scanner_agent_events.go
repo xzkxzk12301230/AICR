@@ -506,18 +506,32 @@ func removeOperationalEvidenceFields(value interface{}) {
 func computeScanQualityMetrics(findings []models.Finding) (float64, float64, map[string]interface{}) {
 	total := len(findings)
 	metrics := map[string]interface{}{
-		"evidence_followup": ScanFollowupMetrics(findings),
-		"total_findings":    total,
-		"by_severity":       map[string]int{},
-		"by_status":         map[string]int{},
-		"by_scanner":        map[string]int{},
+		"evidence_followup":           ScanFollowupMetrics(findings),
+		"total_findings":              total,
+		"deterministic_tool_findings": 0,
+		"ai_auditable_findings":       0,
+		"ai_auditable_high_risk":      0,
+		"by_severity":                 map[string]int{},
+		"by_status":                   map[string]int{},
+		"by_scanner":                  map[string]int{},
+		"reportable_breakdown": map[string]int{
+			"ai_confirmed":             0,
+			"deterministic_dependency": 0,
+			"needs_review_queue":       0,
+			"rejected_false_positive":  0,
+		},
 	}
 	if total == 0 {
 		metrics["review_coverage"] = 1.0
+		metrics["ai_review_rate"] = 1.0
 		return 100.0, 0.0, metrics
 	}
 	weighted := 0
 	reportable := 0
+	aiConfirmedReportable := 0
+	deterministicReportable := 0
+	deterministicFactCount := 0
+	deterministicHighRisk := 0
 	highRisk := 0
 	reviewedHighRisk := 0
 	aiConfirmed := 0
@@ -550,10 +564,17 @@ func computeScanQualityMetrics(findings []models.Finding) (float64, float64, map
 			aiRejected++
 		case "needs_review":
 			needsReview++
+		case "not_required":
+			deterministicFactCount++
 		}
 		isFormal := FindingIsFormal(finding)
 		if isFormal {
 			reportable++
+			if verification == "not_required" {
+				deterministicReportable++
+			} else {
+				aiConfirmedReportable++
+			}
 			switch severity {
 			case "critical":
 				weighted += 10
@@ -571,7 +592,9 @@ func computeScanQualityMetrics(findings []models.Finding) (float64, float64, map
 		}
 		if severity == "critical" || severity == "high" {
 			highRisk++
-			if verification == "confirmed" || verification == "rejected" || verification == "needs_review" {
+			if verification == "not_required" {
+				deterministicHighRisk++
+			} else if verification == "confirmed" || verification == "rejected" || verification == "needs_review" {
 				reviewedHighRisk++
 			}
 		}
@@ -580,29 +603,42 @@ func computeScanQualityMetrics(findings []models.Finding) (float64, float64, map
 	if reportableNeedsReview > 0 {
 		risk += float64(reportableNeedsReview) * 0.5
 	}
-	// 质量评分基于审计覆盖率、复核率和误报率，而非简单地用 100 减去风险值
-	// 质量分 = 审计覆盖率 * 40% + 高危复核率 * 40% + 误报控制 * 20%
+	aiAuditableTotal := max(0, total-deterministicFactCount)
+	aiAuditableHighRisk := max(0, highRisk-deterministicHighRisk)
+
+	// 质量评分基于 AI 可审计范围的覆盖率、高危复核率和误报控制率；
+	// 免 AI 传播链审查的确定性工具事实（not_required，如锁文件 CVE）不计入未复核分母。
 	reviewCoverage := 1.0
-	if highRisk > 0 {
-		reviewCoverage = float64(reviewedHighRisk) / float64(highRisk)
+	if aiAuditableHighRisk > 0 {
+		reviewCoverage = float64(reviewedHighRisk) / float64(aiAuditableHighRisk)
+		if reviewCoverage > 1.0 {
+			reviewCoverage = 1.0
+		}
 	}
-	// 审计覆盖率：有 AI 复核的发现比例
-	aiReviewRate := 0.0
-	if total > 0 {
-		aiReviewRate = float64(aiConfirmed+aiRejected+needsReview) / float64(total)
+	aiReviewRate := 1.0
+	if aiAuditableTotal > 0 {
+		aiReviewRate = float64(aiConfirmed+aiRejected+needsReview) / float64(aiAuditableTotal)
+		if aiReviewRate > 1.0 {
+			aiReviewRate = 1.0
+		}
 	}
-	// 误报控制率：1 - 误报率
 	falsePositiveRate := 0.0
-	if total > 0 {
+	if aiAuditableTotal > 0 {
 		fpCount := 0
 		for _, f := range findings {
+			verif := normalizeAgentVerificationStatus(f.VerificationStatus)
+			if verif == "not_required" {
+				continue
+			}
 			status := strings.ToLower(strings.TrimSpace(f.Status))
-			verif := strings.ToLower(strings.TrimSpace(f.VerificationStatus))
 			if status == "false_positive" || verif == "rejected" {
 				fpCount++
 			}
 		}
-		falsePositiveRate = float64(fpCount) / float64(total)
+		falsePositiveRate = float64(fpCount) / float64(aiAuditableTotal)
+		if falsePositiveRate > 1.0 {
+			falsePositiveRate = 1.0
+		}
 	}
 	falsePositiveControl := 1.0 - falsePositiveRate
 	quality := aiReviewRate*40 + reviewCoverage*40 + falsePositiveControl*20
@@ -616,6 +652,16 @@ func computeScanQualityMetrics(findings []models.Finding) (float64, float64, map
 	metrics["by_status"] = byStatus
 	metrics["by_scanner"] = byScanner
 	metrics["reportable_findings"] = reportable
+	metrics["deterministic_tool_findings"] = deterministicFactCount
+	metrics["ai_auditable_findings"] = aiAuditableTotal
+	metrics["ai_auditable_high_risk"] = aiAuditableHighRisk
+	metrics["ai_review_rate"] = aiReviewRate
+	metrics["reportable_breakdown"] = map[string]int{
+		"ai_confirmed":             aiConfirmedReportable,
+		"deterministic_dependency": deterministicReportable,
+		"needs_review_queue":       reportableNeedsReview,
+		"rejected_false_positive":  aiRejected,
+	}
 	metrics["sink_discovery_findings"] = sinkDiscovery
 	metrics["ai_confirmed"] = aiConfirmed
 	metrics["ai_rejected"] = aiRejected

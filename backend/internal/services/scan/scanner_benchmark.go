@@ -22,7 +22,7 @@ func finalizeScanEvaluation(db *gorm.DB, task *models.ScanTask) {
 	}
 	updateAgentQualityMetrics(db, task, findings)
 	recordScanHealth(db, task, findings)
-	if _, metrics, err := RunBenchmarkRegression(db, task); err != nil {
+	if _, metrics, err := runBenchmarkRegressionWithFindings(db, task, findings); err != nil {
 		recordScanWarning(db, task, fmt.Sprintf("基准回归失败：%v", err))
 	} else {
 		recordBenchmarkRegressionEvent(db, task, metrics)
@@ -30,6 +30,14 @@ func finalizeScanEvaluation(db *gorm.DB, task *models.ScanTask) {
 }
 
 func RunBenchmarkRegression(db *gorm.DB, task *models.ScanTask) (*models.BenchmarkRun, map[string]interface{}, error) {
+	return runBenchmarkRegressionInternal(db, task, nil, false)
+}
+
+func runBenchmarkRegressionWithFindings(db *gorm.DB, task *models.ScanTask, findings []models.Finding) (*models.BenchmarkRun, map[string]interface{}, error) {
+	return runBenchmarkRegressionInternal(db, task, findings, true)
+}
+
+func runBenchmarkRegressionInternal(db *gorm.DB, task *models.ScanTask, findings []models.Finding, findingsLoaded bool) (*models.BenchmarkRun, map[string]interface{}, error) {
 	if db == nil || task == nil || strings.TrimSpace(task.ProjectID) == "" {
 		return nil, nil, nil
 	}
@@ -45,9 +53,10 @@ func RunBenchmarkRegression(db *gorm.DB, task *models.ScanTask) (*models.Benchma
 		Find(&cases).Error; err != nil {
 		return nil, nil, err
 	}
-	var findings []models.Finding
-	if err := db.Where("project_id = ? AND scan_task_id = ?", task.ProjectID, task.ID).Find(&findings).Error; err != nil {
-		return nil, nil, err
+	if !findingsLoaded {
+		if err := db.Where("project_id = ? AND scan_task_id = ?", task.ProjectID, task.ID).Find(&findings).Error; err != nil {
+			return nil, nil, err
+		}
 	}
 	// A metering gap must not become zero cost or prevent quality evaluation.
 	costErr := loadBenchmarkTokenUsage(db, task)

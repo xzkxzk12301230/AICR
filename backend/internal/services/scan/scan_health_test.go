@@ -191,7 +191,7 @@ func TestScanHealthComparesWithAClearedPreviousScan(t *testing.T) {
 			WithArgs("proj", "agent", "cur", created, "completed", "completed_with_warnings", 1).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "created_at", "completed_at", "deleted_at"}).
 				AddRow("prev", "proj", "agent", "completed_with_warnings", finished.Add(-4*time.Hour), finished, deletedAt))
-		mock.ExpectQuery(`^SELECT \* FROM "findings" ` + where("findings", fmt.Sprintf(`project_id = \$%d AND scan_task_id = \$%d`, n, n+1)) + `$`).WithArgs(args...).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_task_id","file_path","line_number","end_line","severity","dimension","scanner","cwe","category","title","vulnerability_type","description","status","verification_status","verification_reason","confidence_tier","missing_evidence","finding_metadata" FROM "findings" ` + where("findings", fmt.Sprintf(`project_id = \$%d AND scan_task_id = \$%d`, n, n+1)) + `$`).WithArgs(args...).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "scan_task_id", "file_path", "line_number", "cwe", "status", "verification_status"}).
 				AddRow("f1", "prev", "src/a.js", 3, "CWE-639", "false_positive", "rejected"))
 		mock.ExpectQuery(`^SELECT \* FROM "agent_checkpoints" ` + where("agent_checkpoints", fmt.Sprintf(`task_id = \$%d AND agent_name IN \(\$%d,\$%d,\$%d\)`, n, n+1, n+2, n+3)) + ` ORDER BY created_at ASC$`).

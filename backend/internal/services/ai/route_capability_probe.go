@@ -84,19 +84,21 @@ func applyThinkingDisableDialect(reqBody map[string]interface{}, dialect Thinkin
 // RouteCapabilitySnapshot summarizes observed protocol capabilities for an
 // OpenAI-compatible route (keyed by provider|baseURL|model hash, no secrets).
 type RouteCapabilitySnapshot struct {
-	RouteKey                string                 `json:"route_key"`
-	Provider                string                 `json:"provider"`
-	Model                   string                 `json:"model"`
-	EmitsReasoning          bool                   `json:"emits_reasoning"`
-	MaxAcceptedOutputTokens int                    `json:"max_accepted_output_tokens"`
-	MaxRejectedOutputTokens int                    `json:"max_rejected_output_tokens,omitempty"`
-	JSONObjectKnown         bool                   `json:"json_object_known"`
-	JSONObjectSupported     bool                   `json:"json_object_supported"`
-	ThinkingDialect         ThinkingDisableDialect `json:"thinking_dialect"`
-	ThinkingDialectVerified bool                   `json:"thinking_dialect_verified"`
-	ThinkingSwitchUnusable  bool                   `json:"thinking_switch_unusable"`
-	Probed                  bool                   `json:"probed"`
-	UpdatedAt               time.Time              `json:"updated_at"`
+	RouteKey                  string                 `json:"route_key"`
+	Provider                  string                 `json:"provider"`
+	Model                     string                 `json:"model"`
+	EmitsReasoning            bool                   `json:"emits_reasoning"`
+	MaxAcceptedOutputTokens   int                    `json:"max_accepted_output_tokens"`
+	MaxRejectedOutputTokens   int                    `json:"max_rejected_output_tokens,omitempty"`
+	JSONObjectKnown           bool                   `json:"json_object_known"`
+	JSONObjectSupported       bool                   `json:"json_object_supported"`
+	ThinkingDialect           ThinkingDisableDialect `json:"thinking_dialect"`
+	ThinkingDialectVerified   bool                   `json:"thinking_dialect_verified"`
+	ThinkingSwitchUnusable    bool                   `json:"thinking_switch_unusable"`
+	SeedUnsupported           bool                   `json:"seed_unsupported,omitempty"`
+	SpuriousToolCallsObserved bool                   `json:"spurious_tool_calls_observed,omitempty"`
+	Probed                    bool                   `json:"probed"`
+	UpdatedAt                 time.Time              `json:"updated_at"`
 }
 
 var routeCapabilityCache = struct {
@@ -363,6 +365,60 @@ func markRouteEmitsReasoning(a *OpenAIAdapter) {
 	})
 }
 
+func routeSeedUnsupported(a *OpenAIAdapter) bool {
+	if a == nil {
+		return false
+	}
+	if a.seedUnsupported.Load() {
+		return true
+	}
+	if a.singleAttempt || !isCompatibleOpenAIProviderName(a.Name()) {
+		return false
+	}
+	snap, ok := GetRouteCapabilitySnapshot(a.Name(), a.baseURL, a.model)
+	return ok && snap.SeedUnsupported
+}
+
+func markRouteSeedUnsupported(a *OpenAIAdapter) {
+	if a == nil {
+		return
+	}
+	a.seedUnsupported.Store(true)
+	if a.singleAttempt || !isCompatibleOpenAIProviderName(a.Name()) {
+		return
+	}
+	updateRouteCapability(a.Name(), a.baseURL, a.model, func(s *RouteCapabilitySnapshot) {
+		s.SeedUnsupported = true
+	})
+}
+
+func routeSpuriousToolCallsObserved(a *OpenAIAdapter) bool {
+	if a == nil {
+		return false
+	}
+	if a.spuriousToolCallsObserved.Load() {
+		return true
+	}
+	if a.singleAttempt || !isCompatibleOpenAIProviderName(a.Name()) {
+		return false
+	}
+	snap, ok := GetRouteCapabilitySnapshot(a.Name(), a.baseURL, a.model)
+	return ok && snap.SpuriousToolCallsObserved
+}
+
+func markRouteSpuriousToolCallsObserved(a *OpenAIAdapter) {
+	if a == nil {
+		return
+	}
+	a.spuriousToolCallsObserved.Store(true)
+	if a.singleAttempt || !isCompatibleOpenAIProviderName(a.Name()) {
+		return
+	}
+	updateRouteCapability(a.Name(), a.baseURL, a.model, func(s *RouteCapabilitySnapshot) {
+		s.SpuriousToolCallsObserved = true
+	})
+}
+
 func recordRouteAcceptedMaxTokens(a *OpenAIAdapter, tokens int) {
 	if a == nil || tokens <= 0 {
 		return
@@ -467,7 +523,14 @@ func ensureCompletionObservation(ctx context.Context) (context.Context, *complet
 }
 
 func recordCompatibleRouteObservation(a *OpenAIAdapter, sentMaxTokens int, requestedJSONMode bool, activeDialect ThinkingDisableDialect, activeField string, obs *completionObservation, err error) {
-	if a == nil || a.singleAttempt || !isCompatibleOpenAIProviderName(a.Name()) {
+	if a == nil || a.singleAttempt {
+		return
+	}
+	var finishErr *completionFinishError
+	if errors.As(err, &finishErr) && (finishErr.reason == "tool_calls" || finishErr.reason == "function_call") {
+		markRouteSpuriousToolCallsObserved(a)
+	}
+	if !isCompatibleOpenAIProviderName(a.Name()) {
 		return
 	}
 	if requestedJSONMode {

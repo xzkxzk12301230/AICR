@@ -64,6 +64,8 @@ type OpenAIAdapter struct {
 	timeout                     time.Duration
 	verificationJSONUnsupported atomic.Bool
 	reasoningBudgetUnsupported  atomic.Bool // the route refused the opt-in reasoning cap field
+	seedUnsupported             atomic.Bool
+	spuriousToolCallsObserved   atomic.Bool
 }
 
 // NewOpenAIAdapter 创建 OpenAI 适配器
@@ -95,6 +97,26 @@ func (a *OpenAIAdapter) Name() string {
 // RequestTimeout is the HTTP client limit on one request.
 func (a *OpenAIAdapter) RequestTimeout() time.Duration { return a.timeout }
 
+const noToolCallsSystemInstruction = "Do not emit tool_calls or function calls; reply in plain message content JSON only."
+
+func withNoToolCallsInstruction(messages []Message) []Message {
+	copied := make([]Message, len(messages))
+	copy(copied, messages)
+	for i := range copied {
+		if strings.EqualFold(strings.TrimSpace(copied[i].Role), "system") {
+			if !strings.Contains(copied[i].Content, noToolCallsSystemInstruction) {
+				if strings.TrimSpace(copied[i].Content) == "" {
+					copied[i].Content = noToolCallsSystemInstruction
+				} else {
+					copied[i].Content = strings.TrimRight(copied[i].Content, "\n") + "\n" + noToolCallsSystemInstruction
+				}
+			}
+			return copied
+		}
+	}
+	return append([]Message{{Role: "system", Content: noToolCallsSystemInstruction}}, copied...)
+}
+
 func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
 	baseURL := a.baseURL
 	if a.provider == SECLLMProvider {
@@ -107,18 +129,23 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			return "", err
 		}
 	}
+	compatibleRoute := isCompatibleOpenAIProviderName(a.Name()) && !a.singleAttempt
+	outboundMessages := messages
+	if (compatibleRoute && routeSpuriousToolCallsObserved(a)) || a.spuriousToolCallsObserved.Load() {
+		outboundMessages = withNoToolCallsInstruction(messages)
+	}
 	sentMaxTokens := requestCompletionTokens(ctx, a.params.MaxTokens)
+	effectiveTemp := requestTemperature(ctx, a.params.Temperature)
 	reqBody := map[string]interface{}{
 		"model":       a.model,
-		"messages":    messages,
-		"temperature": requestTemperature(ctx, a.params.Temperature),
+		"messages":    outboundMessages,
+		"temperature": effectiveTemp,
 		"max_tokens":  sentMaxTokens,
 		"top_p":       a.params.TopP,
 	}
 	if a.provider == SECLLMProvider {
 		reqBody["stream"] = false
 	}
-	compatibleRoute := isCompatibleOpenAIProviderName(a.Name()) && !a.singleAttempt
 	activeThinkingDialect := ThinkingDialectExhausted
 	activeThinkingField := ""
 	secHealthProbeOnly := a.provider == SECLLMProvider && a.disableThinking && !thinkingDisabledRequested(ctx)
@@ -145,8 +172,12 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 		reqBody[field] = tokens
 	}
 	if seed, ok := deterministicSeedFromContext(ctx); ok {
-		// Optional deterministic seed applies to both transports.
-		reqBody["seed"] = seed
+		if !routeSeedUnsupported(a) {
+			// Optional deterministic seed applies to both transports.
+			reqBody["seed"] = seed
+		}
+	} else if compatibleRoute && effectiveTemp == 0 && !routeSeedUnsupported(a) {
+		reqBody["seed"] = 42
 	}
 	if a.params.FrequencyPenalty != 0 {
 		reqBody["frequency_penalty"] = a.params.FrequencyPenalty
@@ -218,6 +249,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			// using it wherever it is supported.
 			if _, seeded := reqBody["seed"]; seeded && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), "seed") {
 				delete(reqBody, "seed")
+				markRouteSeedUnsupported(a)
 				log.Printf("[LLM determinism] provider=%s model=%s does not support seed; retrying without it", a.Name(), a.model)
 				continue
 			}
@@ -267,24 +299,20 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 			content, streamErr := readCompletionStreamObserved(observedCtx, reader, func(input, output, reasoning int, _ bool) {
 				promptTokens, completionTokens, reasoningEstimate = input, output, reasoning
 			}, a.Name(), a.model)
-			if streamErr != nil {
-				if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
-					recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
-				}
+			if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
+				recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
 			}
 			recordCompatibleRouteObservation(a, sentMaxTokens, requestedJSONMode, activeThinkingDialect, activeThinkingField, obs, streamErr)
-			recordLLMTokenUsageWithReasoning(ctx, a.Name(), a.model, messages, content, promptTokens, completionTokens, reasoningEstimate, true)
+			recordLLMTokenUsageWithReasoning(ctx, a.Name(), a.model, outboundMessages, content, promptTokens, completionTokens, reasoningEstimate, true)
 			log.Printf("[LLM transport] provider=%s stream=true complete=%t body_duration_ms=%d content_bytes=%d", a.Name(), streamErr == nil, time.Since(started).Milliseconds(), len(content))
 			return content, streamErr
 		}
 		if a.streamResponses {
 			log.Printf("[LLM transport] provider=%s requested_stream=true response_format=json event=buffered_compatible_response", a.Name())
 		}
-		content, bodyErr := a.readCompletionBody(observedCtx, reader, messages)
-		if bodyErr != nil {
-			if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
-				recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
-			}
+		content, bodyErr := a.readCompletionBody(observedCtx, reader, outboundMessages)
+		if totalElapsed := time.Since(httpStart); totalElapsed > httpElapsed {
+			recordLLMPhysicalAttemptDuration(ctx, totalElapsed)
 		}
 		recordCompatibleRouteObservation(a, sentMaxTokens, requestedJSONMode, activeThinkingDialect, activeThinkingField, obs, bodyErr)
 		resp.Body.Close()

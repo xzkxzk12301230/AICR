@@ -39,7 +39,11 @@ func lexicallyRepairJSONEnvelope(raw string) (string, bool) {
 
 // parseFindings 解析 LLM 返回的发现
 func parseFindings(resp string) []FindingInput {
-	var findings []FindingInput
+	findings, _ := parseFindingsWithStatus(resp)
+	return findings
+}
+
+func parseFindingsWithStatus(resp string) ([]FindingInput, bool) {
 	unmarshalFindings := func(candidate string) ([]FindingInput, bool) {
 		if candidate == "" {
 			return nil, false
@@ -59,21 +63,21 @@ func parseFindings(resp string) []FindingInput {
 
 	jsonStr := extractJSON(resp)
 	if parsed, ok := unmarshalFindings(jsonStr); ok {
-		return parsed
+		return parsed, true
 	}
 	if jsonStr != "" {
 		if repaired, ok := repairMalformedJSONStrings(jsonStr); ok {
 			if parsed, ok := unmarshalFindings(repaired); ok {
-				return parsed
+				return parsed, true
 			}
 		}
 	}
 	if repaired, ok := lexicallyRepairJSONEnvelope(resp); ok {
 		if parsed, ok := unmarshalFindings(repaired); ok {
-			return parsed
+			return parsed, true
 		}
 	}
-	return findings
+	return nil, false
 }
 
 func parseFindingVerificationDecision(resp string) (findingVerificationDecision, bool) {

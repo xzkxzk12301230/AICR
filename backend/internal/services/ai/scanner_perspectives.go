@@ -506,7 +506,7 @@ func (a *ScannerAgent) runPerspectiveUnit(ctx context.Context, input AgentInput,
 	resp = normalizeEmptyPerspectiveJSONResponse(resp)
 	batchInput := input
 	batchInput.Files = []string{unit.input}
-	for _, finding := range parseValidatedFindings(ctx, a.llm, messages, resp, batchInput) {
+	for _, finding := range parseValidatedFindings(requestCtx, a.llm, messages, resp, batchInput) {
 		if perspectiveMatchesFinding(unit.perspective, finding) {
 			result.findings = append(result.findings, finding)
 		}
