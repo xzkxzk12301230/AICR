@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import {
   Alert,
@@ -154,24 +154,25 @@ function useResource<T>(url: string | undefined, params: Params = {}, refreshKey
   const qs = new URLSearchParams(params).toString()
   const requestUrl = url ? (qs ? `${url}?${qs}` : url) : ''
   const cacheKey = requestUrl ? `${requestUrl}#${refreshKey}` : ''
-  const [state, set] = useState<{ key: string; value?: T; error?: string }>({ key: '' })
+  const [state, set] = useState<{ key: string; url: string; value?: T; error?: string }>({ key: '', url: '' })
   useEffect(() => {
     if (!requestUrl || !cacheKey) return
     const abort = new AbortController()
     api
       .get<T, T>(requestUrl, { signal: abort.signal, silentError: true } as Parameters<typeof api.get>[1])
       .then((value) => {
-        if (!abort.signal.aborted) set({ key: cacheKey, value })
+        if (!abort.signal.aborted) set({ key: cacheKey, url: requestUrl, value })
       })
       .catch((e) => {
-        if (!abort.signal.aborted) set({ key: cacheKey, error: e.response?.data?.message || e.message })
+        if (!abort.signal.aborted) set({ key: cacheKey, url: requestUrl, error: e.response?.data?.message || e.message })
       })
     return () => abort.abort()
   }, [requestUrl, cacheKey])
+  const sameUrl = !!requestUrl && state.url === requestUrl
   return {
-    data: state.key === cacheKey ? state.value : undefined,
-    error: state.key === cacheKey ? state.error : undefined,
-    loading: !!cacheKey && state.key !== cacheKey,
+    data: state.key === cacheKey ? state.value : sameUrl ? state.value : undefined,
+    error: state.key === cacheKey ? state.error : sameUrl ? state.error : undefined,
+    loading: !!cacheKey && state.key !== cacheKey && !sameUrl,
   }
 }
 
@@ -646,7 +647,10 @@ function Inventory() {
   const [policy, showPolicy] = useState(false)
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [refreshSeq, setRefreshSeq] = useState(0)
+  const [monitorPollSeq, setMonitorPollSeq] = useState(0)
   const [rematching, setRematching] = useState(false)
+  const prevMonitorRunningRef = useRef(false)
+  const prevCompletedAtRef = useRef<string | undefined>(undefined)
   const [form] = Form.useForm()
 
   useEffect(() => {
@@ -661,11 +665,33 @@ function Inventory() {
   const view = filters.view || 'groups'
   const project = filters.project_id
 
-  const monitorRes = useResource<SBOMVulnMonitorOverview>('/sbom/vuln-monitor/overview', {}, refreshSeq)
+  const monitorParams: Params = project ? { project_id: project } : {}
+  const monitorRes = useResource<SBOMVulnMonitorOverview>('/sbom/vuln-monitor/overview', monitorParams, refreshSeq + monitorPollSeq)
   const monitor = monitorRes.data
   const overview = useResource<Overview>('/sbom/overview', {}, refreshSeq)
   const groups = useResource<Page<Group>>(tab === 'components' && view !== 'details' ? '/sbom/components' : undefined, { ...filters, page: String(page) }, refreshSeq)
   const licenses = useResource<Page<License>>(tab === 'licenses' ? '/sbom/licenses' : undefined, { ...filters, page: String(page) }, refreshSeq)
+
+  useEffect(() => {
+    if (!monitor?.running) return
+    const timer = window.setInterval(() => {
+      setMonitorPollSeq((s) => s + 1)
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [monitor?.running])
+
+  useEffect(() => {
+    if (!monitor) return
+    const wasRunning = prevMonitorRunningRef.current
+    const prevCompleted = prevCompletedAtRef.current
+    const currCompleted = monitor.last_run?.completed_at
+    prevMonitorRunningRef.current = Boolean(monitor.running)
+    prevCompletedAtRef.current = currCompleted
+
+    if ((wasRunning && !monitor.running) || (prevCompleted !== undefined && currCompleted && currCompleted !== prevCompleted)) {
+      setRefreshSeq((s) => s + 1)
+    }
+  }, [monitor])
 
   useEffect(() => {
     form.resetFields()
@@ -712,6 +738,7 @@ function Inventory() {
     () => [
       { value: '', label: t('sbom.vulnFilter.all', '全部组件') },
       { value: 'affected', label: t('sbom.vulnFilter.affected', '存在确认漏洞') },
+      { value: 'production', label: t('sbom.vulnFilter.production', '生产环境受影响') },
       { value: 'kev', label: t('sbom.vulnFilter.kev', 'KEV 在野利用') },
       { value: 'newly_disclosed', label: t('sbom.vulnFilter.newly_disclosed', '新披露漏洞') },
       { value: 'potential', label: t('sbom.vulnFilter.potential', '未锁定可能受影响') },
@@ -752,8 +779,8 @@ function Inventory() {
         label: t('sbom.monitor.pillProduction', '生产环境受影响'),
         count: activeStats?.production_affected ?? 0,
         tone: 'border-orange-200 bg-orange-50/70 text-orange-700 hover:border-orange-400',
-        active: tab === 'components' && view === 'details' && filters.vuln_filter === 'affected' && filters.usage_status === 'in_use',
-        onClick: () => update('components', { view: 'details', vuln_filter: 'affected', usage_status: 'in_use' }),
+        active: tab === 'components' && view === 'details' && filters.vuln_filter === 'production',
+        onClick: () => update('components', { view: 'details', vuln_filter: 'production' }),
       },
       {
         key: 'kev',

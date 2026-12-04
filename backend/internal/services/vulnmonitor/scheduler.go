@@ -16,6 +16,7 @@ import (
 
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/sandbox"
+	"github.com/aicr/platform/internal/services/sbom"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -23,14 +24,17 @@ import (
 const DefaultDailyTime = "03:00"
 
 type Monitor struct {
-	mu          sync.RWMutex
-	db          *gorm.DB
-	HTTPClient  *http.Client
-	OSVBaseURL  string
-	KEVURL      string
-	EPSSBaseURL string
-	TrivyRunner TrivySBOMRunner
-	NowFunc     func() time.Time
+	mu              sync.RWMutex
+	db              *gorm.DB
+	HTTPClient      *http.Client
+	OSVBaseURL      string
+	KEVURL          string
+	EPSSBaseURL     string
+	TrivyRunner     TrivySBOMRunner
+	LicenseResolver *sbom.LicenseResolver
+	NowFunc         func() time.Time
+	cachedOSV       *OSVClient
+	cachedOSVURL    string
 
 	runMu            sync.Mutex
 	running          bool
@@ -39,9 +43,10 @@ type Monitor struct {
 	lastErr          error
 	lastScheduledDay string
 
-	startOnce sync.Once
-	stopOnce  sync.Once
-	stopCh    chan struct{}
+	schedulerActive bool
+	startOnce       sync.Once
+	stopOnce        sync.Once
+	stopCh          chan struct{}
 }
 
 var (
@@ -61,7 +66,9 @@ func NewMonitor(db *gorm.DB) *Monitor {
 
 func DefaultMonitor(db *gorm.DB) *Monitor {
 	defaultMonitorOnce.Do(func() {
-		defaultMonitorInst = NewMonitor(db)
+		m := NewMonitor(db)
+		m.LicenseResolver = sbom.DefaultLicenseResolver()
+		defaultMonitorInst = m
 	})
 	if db != nil {
 		defaultMonitorInst.SetDB(db)
@@ -114,9 +121,21 @@ func ParseDailyTime(raw string) (int, int) {
 	return h, minVal
 }
 
-// StartDailyScheduler launches a background ticker checking once per minute for the daily rematch window.
+// IsSchedulerStarted reports whether the background daily scheduler is active in this process.
+func (m *Monitor) IsSchedulerStarted() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.schedulerActive
+}
+
+// StartDailyScheduler launches a background ticker checking once per minute for the daily rematch window,
+// and triggers a one-time startup bootstrap if latest SBOM snapshots lack completed vulnerability runs or licenses.
 func (m *Monitor) StartDailyScheduler() {
 	m.startOnce.Do(func() {
+		m.mu.Lock()
+		m.schedulerActive = true
+		m.mu.Unlock()
+		go m.bootstrapInitialSync()
 		go func() {
 			ticker := time.NewTicker(time.Minute)
 			defer ticker.Stop()
@@ -130,6 +149,51 @@ func (m *Monitor) StartDailyScheduler() {
 			}
 		}()
 	})
+}
+
+func (m *Monitor) bootstrapInitialSync() {
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-m.stopCh:
+		return
+	}
+
+	db := m.getDB()
+	if db == nil {
+		return
+	}
+	var latestSnapshots []struct {
+		ID                  string
+		CreatedAt           time.Time
+		UnknownLicenseCount int
+	}
+	if err := db.Table("sbom_snapshots AS s").
+		Select("s.id, s.created_at, s.unknown_license_count").
+		Joins("JOIN projects p ON p.id = s.project_id AND p.deleted_at IS NULL").
+		Joins("JOIN scan_tasks t ON t.id = s.scan_id AND t.project_id = p.id AND t.deleted_at IS NULL").
+		Where("s.deleted_at IS NULL AND s.is_latest = true").
+		Scan(&latestSnapshots).Error; err != nil || len(latestSnapshots) == 0 {
+		return
+	}
+
+	var completedRuns []models.ComponentVulnSyncRun
+	_ = db.Where("completed_at IS NOT NULL").Order("completed_at DESC").Limit(1).Find(&completedRuns).Error
+
+	needsBootstrap := len(completedRuns) == 0
+	if !needsBootstrap {
+		lastDone := *completedRuns[0].CompletedAt
+		for _, snap := range latestSnapshots {
+			if snap.CreatedAt.After(lastDone) || snap.UnknownLicenseCount > 0 {
+				needsBootstrap = true
+				break
+			}
+		}
+	}
+	if needsBootstrap {
+		_, _, _ = m.TriggerRematch(context.Background(), "startup_bootstrap", 0)
+	}
 }
 
 func (m *Monitor) Stop() {
@@ -359,6 +423,26 @@ func (m *Monitor) executeRematch(ctx context.Context, trigger string) (*models.C
 		}
 	}
 
+	m.mu.RLock()
+	httpClient := m.HTTPClient
+	osvURL := m.OSVBaseURL
+	kevURL := m.KEVURL
+	epssURL := m.EPSSBaseURL
+	trivyRunner := m.TrivyRunner
+	licenseResolver := m.LicenseResolver
+	m.mu.RUnlock()
+
+	// Backfill missing/UNKNOWN licenses on existing latest snapshots before loading components.
+	if licenseResolver != nil && len(snapshotIDs) > 0 {
+		licCtx, licCancel := context.WithTimeout(ctx, 25*time.Second)
+		if enriched, licErr := licenseResolver.BackfillSnapshotLicenses(licCtx, db, snapshotIDs); licErr != nil {
+			log.Printf("[VulnMonitor] license backfill warning: %v", licErr)
+		} else if enriched > 0 {
+			log.Printf("[VulnMonitor] backfilled %d missing SBOM component licenses across %d snapshots", enriched, len(snapshotIDs))
+		}
+		licCancel()
+	}
+
 	var components []models.SBOMComponent
 	if len(snapshotIDs) > 0 {
 		if err := db.WithContext(ctx).Where("snapshot_id IN ? AND deleted_at IS NULL", snapshotIDs).Find(&components).Error; err != nil {
@@ -387,15 +471,20 @@ func (m *Monitor) executeRematch(ctx context.Context, trigger string) (*models.C
 		}
 	}
 
-	m.mu.RLock()
-	httpClient := m.HTTPClient
-	osvURL := m.OSVBaseURL
-	kevURL := m.KEVURL
-	epssURL := m.EPSSBaseURL
-	trivyRunner := m.TrivyRunner
-	m.mu.RUnlock()
+	m.mu.Lock()
+	resolvedOSVURL := osvURL
+	if strings.TrimSpace(resolvedOSVURL) == "" {
+		resolvedOSVURL = OSVBaseURL()
+	}
+	if m.cachedOSV == nil || m.cachedOSVURL != resolvedOSVURL {
+		m.cachedOSV = NewOSVClient(resolvedOSVURL, httpClient)
+		m.cachedOSVURL = resolvedOSVURL
+	} else if httpClient != nil {
+		m.cachedOSV.HTTPClient = httpClient
+	}
+	osvClient := m.cachedOSV
+	m.mu.Unlock()
 
-	osvClient := NewOSVClient(osvURL, httpClient)
 	kevClient := NewKEVClient(kevURL, httpClient)
 	epssClient := NewEPSSClient(epssURL, httpClient)
 	if trivyRunner == nil {
@@ -649,11 +738,16 @@ func (m *Monitor) deliverDeltaDigestNotifications(
 			totalCreated += int(res.RowsAffected)
 		}
 
-		if !projectFailed {
+		if !projectFailed && len(matches) > 0 {
+			advisoryIDs := make([]string, 0, len(matches))
 			for _, match := range matches {
+				if match.AdvisoryID != "" {
+					advisoryIDs = append(advisoryIDs, match.AdvisoryID)
+				}
+			}
+			if len(advisoryIDs) > 0 {
 				_ = db.WithContext(ctx).Model(&models.SBOMComponentVuln{}).
-					Where("project_id = ? AND purl_key = ? AND version_key = ? AND advisory_id = ?",
-						match.ProjectID, match.PURLKey, match.VersionKey, match.AdvisoryID).
+					Where("project_id = ? AND status = ? AND advisory_id IN ?", pid, StatusActive, advisoryIDs).
 					Update("alerted_at", alertedAt).Error
 			}
 		}

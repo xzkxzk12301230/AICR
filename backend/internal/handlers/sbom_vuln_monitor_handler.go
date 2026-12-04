@@ -111,12 +111,18 @@ func (h *Handler) sbomVulnMonitorOverview(c *gin.Context) {
 	}
 
 	var runs []models.ComponentVulnSyncRun
-	if sbomDBError(c, db.Order("started_at DESC, created_at DESC").Limit(1).Find(&runs).Error) {
+	if sbomDBError(c, db.Order("started_at DESC, created_at DESC").Limit(5).Find(&runs).Error) {
 		return
 	}
 	var lastRunPtr *models.ComponentVulnSyncRun
 	if len(runs) > 0 {
 		lastRunPtr = &runs[0]
+		for i := range runs {
+			if runs[i].CompletedAt != nil {
+				lastRunPtr = &runs[i]
+				break
+			}
+		}
 	}
 
 	role := middleware.GetUserRole(c)
@@ -133,11 +139,11 @@ func (h *Handler) sbomVulnMonitorOverview(c *gin.Context) {
 		statsQ = statsQ.Where("v.project_id = ?", projectID)
 	}
 	err := statsQ.Select(`
-		COUNT(*) FILTER (WHERE v.match_kind = 'exact_pinned') AS confirmed_total,
-		COUNT(*) FILTER (WHERE v.match_kind = 'exact_pinned' AND COALESCE(v.usage_status, '') <> 'dev_only') AS production_affected,
-		COUNT(*) FILTER (WHERE v.match_kind = 'exact_pinned' AND v.in_kev = true) AS kev_total,
-		COUNT(*) FILTER (WHERE v.match_kind = 'exact_pinned' AND v.origin = 'newly_disclosed') AS newly_disclosed,
-		COUNT(*) FILTER (WHERE v.match_kind = 'potential_unpinned') AS potential_unpinned
+		COUNT(DISTINCT (v.project_id, v.purl_key, v.version_key)) FILTER (WHERE v.match_kind = 'exact_pinned') AS confirmed_total,
+		COUNT(DISTINCT (v.project_id, v.purl_key, v.version_key)) FILTER (WHERE v.match_kind = 'exact_pinned' AND COALESCE(v.usage_status, '') <> 'dev_only') AS production_affected,
+		COUNT(DISTINCT (v.project_id, v.purl_key, v.version_key)) FILTER (WHERE v.match_kind = 'exact_pinned' AND v.in_kev = true) AS kev_total,
+		COUNT(DISTINCT (v.project_id, v.purl_key, v.version_key)) FILTER (WHERE v.match_kind = 'exact_pinned' AND v.origin = 'newly_disclosed') AS newly_disclosed,
+		COUNT(DISTINCT (v.project_id, v.purl_key, v.version_key)) FILTER (WHERE v.match_kind = 'potential_unpinned') AS potential_unpinned
 	`).Scan(&activeStats).Error
 	if sbomDBError(c, err) {
 		return
@@ -172,7 +178,7 @@ func (h *Handler) sbomVulnMonitorOverview(c *gin.Context) {
 }
 
 func (h *Handler) sbomVulnMonitorRun(c *gin.Context) {
-	run, running, err := vulnmonitor.DefaultMonitor(h.DB).TriggerRematch(c.Request.Context(), "manual", 8*time.Second)
+	run, running, err := vulnmonitor.DefaultMonitor(h.DB).TriggerRematch(c.Request.Context(), "manual", 15*time.Second)
 	if running {
 		c.JSON(http.StatusAccepted, gin.H{
 			"completed": false,

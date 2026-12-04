@@ -100,6 +100,8 @@ func inventoryRows(c *gin.Context, q *gorm.DB, filter bool) (*gorm.DB, bool) {
 		switch vf {
 		case "affected":
 			q = q.Where("EXISTS (" + baseExists + " AND v.match_kind = 'exact_pinned')")
+		case "production":
+			q = q.Where("EXISTS (" + baseExists + " AND v.match_kind = 'exact_pinned' AND COALESCE(v.usage_status, '') <> 'dev_only')")
 		case "kev":
 			q = q.Where("EXISTS (" + baseExists + " AND v.match_kind = 'exact_pinned' AND v.in_kev = true)")
 		case "newly_disclosed":
@@ -290,6 +292,12 @@ func aggregateComponentVersions(rows []componentDetail) []componentDetail {
 		}
 		if acc.detail.PURL == "" && r.PURL != "" {
 			acc.detail.PURL = r.PURL
+		}
+		if sbom.MissingLicense(acc.detail.LicenseSPDX) && !sbom.MissingLicense(r.LicenseSPDX) {
+			acc.detail.LicenseRaw = r.LicenseRaw
+			acc.detail.LicenseSPDX = r.LicenseSPDX
+			acc.detail.LicenseRisk = r.LicenseRisk
+			acc.detail.LicenseSource = r.LicenseSource
 		}
 		for _, ev := range r.UsageEvidence {
 			trimmed := strings.TrimSpace(ev)

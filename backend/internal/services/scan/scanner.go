@@ -24,6 +24,7 @@ import (
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
 	"github.com/aicr/platform/internal/services/events"
+	"github.com/aicr/platform/internal/services/vulnmonitor"
 	"gorm.io/gorm"
 )
 
@@ -407,6 +408,9 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 		"scanned": task.ScannedFiles, "total": task.TotalFiles, "findings": task.Findings,
 	})
 	cleanupUploadedSourceAfterCompletion(db, task, &project, finalStatus)
+	if changed > 0 && vulnmonitor.DefaultMonitor(nil).IsSchedulerStarted() {
+		_, _, _ = vulnmonitor.DefaultMonitor(db).TriggerRematch(context.Background(), "scan_completed", 0)
+	}
 	if task.ScanType == "agent" {
 		message := "AI Agent 扫描已完成"
 		if finalStatus == "completed_with_warnings" {
@@ -463,6 +467,9 @@ func completeScan(db *gorm.DB, task *models.ScanTask, project *models.Project) {
 		"scanned": task.ScannedFiles, "total": task.TotalFiles, "findings": task.Findings,
 	})
 	cleanupUploadedSourceAfterCompletion(db, task, project, finalStatus)
+	if changed > 0 && vulnmonitor.DefaultMonitor(nil).IsSchedulerStarted() {
+		_, _, _ = vulnmonitor.DefaultMonitor(db).TriggerRematch(context.Background(), "scan_completed", 0)
+	}
 	if task.ScanType == "agent" {
 		message := "AI Agent 扫描已完成"
 		if finalStatus == "completed_with_warnings" {

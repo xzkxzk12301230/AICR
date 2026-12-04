@@ -44,4 +44,3 @@ func (h *OrderHandler) PurchaseStock(c *Context) {
 		h.repo.UpdateStock(stock)
 	}
 }
-

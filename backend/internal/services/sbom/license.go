@@ -22,10 +22,17 @@ var canonicalIDs = func() map[string]string {
 }()
 
 var aliases = map[string]string{
-	"MIT LICENSE": "MIT", "APACHE LICENSE 2.0": "Apache-2.0", "APACHE LICENSE, VERSION 2.0": "Apache-2.0",
-	"APACHE 2.0": "Apache-2.0", "APACHE2": "Apache-2.0", "BSD 3-CLAUSE": "BSD-3-Clause", "BSD 2-CLAUSE": "BSD-2-Clause",
-	"THE MIT LICENSE": "MIT", "THE APACHE LICENSE, VERSION 2.0": "Apache-2.0",
-	"THE BSD 3-CLAUSE LICENSE": "BSD-3-Clause", "ECLIPSE PUBLIC LICENSE V2.0": "EPL-2.0",
+	"MIT LICENSE": "MIT", "MIT/X11": "MIT", "X11": "MIT",
+	"APACHE LICENSE 2.0": "Apache-2.0", "APACHE LICENSE, VERSION 2.0": "Apache-2.0",
+	"APACHE 2.0": "Apache-2.0", "APACHE-2": "Apache-2.0", "APACHE2": "Apache-2.0",
+	"BSD": "BSD-3-Clause", "BSD-3": "BSD-3-Clause", "BSD 3-CLAUSE": "BSD-3-Clause",
+	"BSD-2": "BSD-2-Clause", "BSD 2-CLAUSE": "BSD-2-Clause",
+	"THE MIT LICENSE": "MIT", "THE ISC LICENSE": "ISC", "ISC LICENSE": "ISC",
+	"THE APACHE LICENSE, VERSION 2.0": "Apache-2.0",
+	"THE BSD 3-CLAUSE LICENSE":        "BSD-3-Clause", "NEW BSD LICENSE": "BSD-3-Clause",
+	"SIMPLIFIED BSD LICENSE": "BSD-2-Clause", "FREEBSD": "BSD-2-Clause",
+	"ECLIPSE PUBLIC LICENSE V2.0": "EPL-2.0", "PUBLIC DOMAIN": "Unlicense",
+	"WTFPL LICENSE": "WTFPL", "CREATIVE COMMONS ZERO V1.0 UNIVERSAL": "CC0-1.0",
 	"CREATIVE COMMONS 3.0 BY-SA": "CC-BY-SA-3.0",
 }
 
@@ -107,13 +114,15 @@ func (policy Policy) risk(id string) int {
 			return high
 		}
 	}
-	for _, prefix := range []string{"LGPL-", "MPL-", "EPL-", "CDDL-", "CC-BY-SA-"} {
+	for _, prefix := range []string{"LGPL-", "MPL-", "EPL-", "CDDL-", "CC-BY-SA-", "EUPL-", "OSL-"} {
 		if strings.HasPrefix(id, prefix) {
 			return medium
 		}
 	}
 	switch id {
-	case "MIT", "Apache-2.0", "ISC", "Unlicense", "0BSD":
+	case "MIT", "MIT-0", "Apache-2.0", "ISC", "Unlicense", "0BSD",
+		"CC0-1.0", "CC-BY-4.0", "CC-BY-3.0", "BlueOak-1.0.0",
+		"Zlib", "WTFPL", "BSL-1.0", "Artistic-2.0", "Python-2.0", "PSF-2.0", "UPL-1.0":
 		return low
 	}
 	if strings.HasPrefix(id, "BSD-") {

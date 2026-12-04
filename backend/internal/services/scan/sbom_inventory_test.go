@@ -338,3 +338,44 @@ func TestInventoryDeduplicateManifestComponentsConstraintAndEvidencePrecedence(t
 		t.Fatalf("expected order-preserving deduplicated evidence, got: %+v", bar.UsageEvidence)
 	}
 }
+
+func TestLocalLockfileLicenseExtractionFallback(t *testing.T) {
+	root := t.TempDir()
+	lockJSON := `{
+		"lockfileVersion": 3,
+		"packages": {
+			"node_modules/@babel/template": {"version": "7.25.0", "license": "MIT"},
+			"node_modules/nested/node_modules/brace-expansion": {"version": "2.0.1", "licenses": [{"type": "ISC"}]}
+		}
+	}`
+	lockPath := filepath.Join(root, "package-lock.json")
+	if err := os.WriteFile(lockPath, []byte(lockJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source := scanSource{Root: root, Prefix: "proj", Files: []string{lockPath}}
+	pkgs := []inventoryPackage{
+		{Name: "@babel/template", Version: "7.25.0", Relationship: "indirect"},
+		{Name: "brace-expansion", Version: "2.0.1", Relationship: "indirect"},
+	}
+	report, _ := json.Marshal(map[string]any{
+		"SchemaVersion": 2,
+		"Results":       []inventoryResult{{Target: "package-lock.json", Type: "npm", Packages: pkgs}},
+	})
+	rows, err := inventoryComponents(source, string(report), sbom.Policy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 {
+		t.Fatalf("expected 2 rows, got %d", len(rows))
+	}
+	byName := map[string]models.SBOMComponent{}
+	for _, r := range rows {
+		byName[r.Name] = r
+	}
+	if byName["@babel/template"].LicenseSPDX != "MIT" || byName["@babel/template"].LicenseRisk != "low" || byName["@babel/template"].LicenseSource != "Lockfile" {
+		t.Fatalf("expected MIT from lockfile, got %+v", byName["@babel/template"])
+	}
+	if byName["brace-expansion"].LicenseSPDX != "ISC" || byName["brace-expansion"].LicenseRisk != "low" || byName["brace-expansion"].LicenseSource != "Lockfile" {
+		t.Fatalf("expected ISC from lockfile, got %+v", byName["brace-expansion"])
+	}
+}

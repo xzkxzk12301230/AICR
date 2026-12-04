@@ -37,7 +37,7 @@ const (
 	DefaultEPSSURL   = "https://api.first.org/data/v1/epss"
 
 	osvBatchLimit        = 500
-	osvDetailConcurrency = 8
+	osvDetailConcurrency = 20
 	epssBatchLimit       = 80
 	maxFeedResponseBytes = 32 << 20
 )

@@ -96,6 +96,7 @@
       "label": "漏洞状态",
       "all": "全部组件",
       "affected": "存在确认漏洞",
+      "production": "生产环境受影响",
       "kev": "KEV 在野利用",
       "newly_disclosed": "新披露漏洞",
       "potential": "未锁定可能受影响"

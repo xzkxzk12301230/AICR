@@ -254,3 +254,54 @@ func TestSBOMVulnMonitorOverviewRBACAndDatabaseHealth(t *testing.T) {
 		t.Fatalf("expected completed=true with run object, got %+v", runResp)
 	}
 }
+
+func TestSBOMVulnMonitorOverviewPrefersCompletedLastRunAndProductionFilter(t *testing.T) {
+	db, mock := securityDB(t)
+	now := time.Now()
+	completedAt := now.Add(-5 * time.Minute)
+
+	mock.ExpectQuery(`SELECT \* FROM "vulnerability_feed_statuses"`).
+		WillReturnRows(sqlmock.NewRows([]string{"feed_name"}))
+
+	runCols := []string{"id", "trigger", "status", "started_at", "completed_at", "active_confirmed_count", "summary_json"}
+	mock.ExpectQuery(`SELECT \* FROM "component_vuln_sync_runs"`).
+		WillReturnRows(sqlmock.NewRows(runCols).
+			AddRow("run-inflight", "manual", "running", now, nil, 0, `{}`).
+			AddRow("run-done", "scheduled", "completed", now.Add(-6*time.Minute), completedAt, 12, `{}`))
+
+	mock.ExpectQuery(`SELECT[\s\S]*FROM sbom_component_vulns AS v`).
+		WillReturnRows(sqlmock.NewRows([]string{"confirmed_total", "production_affected", "kev_total", "newly_disclosed", "potential_unpinned"}).
+			AddRow(12, 7, 1, 4, 0))
+
+	mock.ExpectQuery(`SELECT p\.id AS project_id, p\.name AS project_name, s\.created_at AS snapshot_created_at FROM sbom_snapshots AS s`).
+		WillReturnRows(sqlmock.NewRows([]string{"project_id", "project_name", "snapshot_created_at"}))
+
+	w := httptest.NewRecorder()
+	sbomVulnMonitorRouter(db, uuid.NewString(), models.RoleSecurityOfficer).
+		ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/sbom/vuln-monitor/overview", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on overview, got %d: %s", w.Code, w.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode overview: %v", err)
+	}
+	lastRun := body["last_run"].(map[string]any)
+	if lastRun["id"] != "run-done" || lastRun["completed_at"] == nil {
+		t.Fatalf("expected overview to prefer latest completed run while a new run is in-flight, got %+v", lastRun)
+	}
+
+	// Verify vuln_filter=production is accepted and filters out dev_only
+	dbProd, mockProd := securityDB(t)
+	mockProd.ExpectQuery(`SELECT count\(\*\) FROM \(SELECT 1 FROM sbom_snapshots AS s[\s\S]*v\.match_kind = 'exact_pinned' AND COALESCE\(v\.usage_status, ''\) <> 'dev_only'`).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mockProd.ExpectQuery(`SELECT[\s\S]*FROM sbom_snapshots AS s[\s\S]*v\.match_kind = 'exact_pinned' AND COALESCE\(v\.usage_status, ''\) <> 'dev_only'`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	wProd := httptest.NewRecorder()
+	sbomVulnMonitorRouter(dbProd, uuid.NewString(), models.RoleSecurityOfficer).
+		ServeHTTP(wProd, httptest.NewRequest(http.MethodGet, "/api/v1/sbom/components?view=details&group_by=raw&vuln_filter=production", nil))
+	if wProd.Code != http.StatusOK {
+		t.Fatalf("expected 200 for vuln_filter=production, got %d: %s", wProd.Code, wProd.Body.String())
+	}
+}

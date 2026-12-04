@@ -96,6 +96,7 @@
       "label": "Vuln filter",
       "all": "All components",
       "affected": "Confirmed vulnerabilities",
+      "production": "Production affected",
       "kev": "KEV exploited",
       "newly_disclosed": "Newly disclosed",
       "potential": "Unpinned potentially affected"

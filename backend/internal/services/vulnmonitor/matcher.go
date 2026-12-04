@@ -445,14 +445,16 @@ func MatchSnapshots(ctx context.Context, in MatchInput, feeds FeedProviders) (*M
 		}
 	}
 
-	// 4. Fetch CISA KEV catalog.
+	// 4. Fetch CISA KEV catalog (bounded sub-timeout so a slow upstream never stalls manual rematch).
 	kevSet := map[string]bool{}
 	kevFailed := false
 	var kevFeedVersion string
 	if feeds.KEV != nil {
 		tAttempt := time.Now()
 		out.FeedSummaries.KEVAttempted = &tAttempt
-		cat, err := feeds.KEV.FetchCatalog(ctx)
+		kevCtx, kevCancel := context.WithTimeout(ctx, 12*time.Second)
+		cat, err := feeds.KEV.FetchCatalog(kevCtx)
+		kevCancel()
 		if err != nil {
 			kevFailed = true
 			out.FeedSummaries.KEVError = err.Error()
@@ -479,11 +481,13 @@ func MatchSnapshots(ctx context.Context, in MatchInput, feeds FeedProviders) (*M
 		}
 		var epssRes *EPSSResult
 		var err error
+		epssCtx, epssCancel := context.WithTimeout(ctx, 12*time.Second)
 		if len(cveSlice) > 0 {
-			epssRes, err = feeds.EPSS.FetchScores(ctx, cveSlice)
+			epssRes, err = feeds.EPSS.FetchScores(epssCtx, cveSlice)
 		} else {
-			epssRes, err = feeds.EPSS.Ping(ctx)
+			epssRes, err = feeds.EPSS.Ping(epssCtx)
 		}
+		epssCancel()
 		if err != nil {
 			epssFailed = true
 			out.FeedSummaries.EPSSError = err.Error()

@@ -97,6 +97,7 @@ func collectSnapshot(ctx context.Context, db *gorm.DB, task *models.ScanTask, so
 		}
 		components = append(components, rows...)
 	}
+	sbom.DefaultLicenseResolver().EnrichComponents(ctx, components, policy)
 	return persistInventory(db, snapshot, components)
 }
 

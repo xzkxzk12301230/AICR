@@ -121,6 +121,7 @@ func inventoryComponents(source scanSource, report string, policy sbom.Policy) (
 		}
 	}
 	seen := map[declaredKey]bool{}
+	localLicenses := extractLocalManifestLicenses(source)
 	var components []models.SBOMComponent
 	add := func(p inventoryPackage, target, eco string, unambiguous bool) {
 		dir := path.Dir(target)
@@ -144,6 +145,14 @@ func inventoryComponents(source scanSource, report string, policy sbom.Policy) (
 		licenseSource := ""
 		if !sbom.MissingLicense(raw) {
 			licenseSource = "Trivy"
+		} else if p.Version != "" {
+			if hint, ok := lookupLocalManifestLicense(localLicenses, eco, p.Name, p.Version); ok {
+				hRaw, hSPDX, hRisk := policy.ClassifyList(hint.licenses)
+				if !sbom.MissingLicense(hSPDX) || !sbom.MissingLicense(hRaw) {
+					raw, spdx, risk = hRaw, hSPDX, hRisk
+					licenseSource = hint.source
+				}
+			}
 		}
 		components = append(components, models.SBOMComponent{
 			PURL: p.Identifier.PURL, Name: p.Name, Version: p.Version, VersionConstraint: constraint, SemverKey: sbom.VersionKey(p.Version), Ecosystem: eco,
@@ -394,4 +403,140 @@ func inventoryUsage(x *dependencyReachabilityIndex, eco, name string, p inventor
 		status = "declared_unused"
 	}
 	return
+}
+
+type localLicenseHint struct {
+	licenses []string
+	source   string
+}
+
+func localLicenseMapKey(eco, name, version string) string {
+	return strings.ToLower(strings.TrimSpace(eco)) + "\x00" +
+		strings.ToLower(strings.TrimSpace(name)) + "\x00" +
+		strings.TrimSpace(version)
+}
+
+func lookupLocalManifestLicense(index map[string]localLicenseHint, eco, name, version string) (localLicenseHint, bool) {
+	if len(index) == 0 {
+		return localLicenseHint{}, false
+	}
+	if h, ok := index[localLicenseMapKey(eco, name, version)]; ok {
+		return h, true
+	}
+	if strings.EqualFold(eco, "composer") && !strings.HasPrefix(version, "v") {
+		if h, ok := index[localLicenseMapKey(eco, name, "v"+version)]; ok {
+			return h, true
+		}
+	}
+	return localLicenseHint{}, false
+}
+
+func extractLocalManifestLicenses(source scanSource) map[string]localLicenseHint {
+	hints := make(map[string]localLicenseHint)
+	for _, file := range source.Files {
+		base := strings.ToLower(filepath.Base(file))
+		switch base {
+		case "package-lock.json":
+			raw, ok := readSmallFile(file, 32<<20)
+			if !ok {
+				continue
+			}
+			var lockDoc struct {
+				Packages map[string]struct {
+					Name     string `json:"name"`
+					Version  string `json:"version"`
+					License  any    `json:"license"`
+					Licenses any    `json:"licenses"`
+				} `json:"packages"`
+			}
+			if json.Unmarshal(raw, &lockDoc) != nil {
+				continue
+			}
+			for pkgPath, entry := range lockDoc.Packages {
+				ver := strings.TrimSpace(entry.Version)
+				if ver == "" {
+					continue
+				}
+				pkgName := strings.TrimSpace(entry.Name)
+				if pkgName == "" {
+					normalized := strings.ReplaceAll(pkgPath, "\\", "/")
+					if idx := strings.LastIndex(normalized, "node_modules/"); idx >= 0 {
+						pkgName = strings.TrimSpace(normalized[idx+len("node_modules/"):])
+					}
+				}
+				if pkgName == "" {
+					continue
+				}
+				lics := sbom.ParseFlexibleJSONLicenseField(entry.License)
+				if len(lics) == 0 {
+					lics = sbom.ParseFlexibleJSONLicenseField(entry.Licenses)
+				}
+				if len(lics) > 0 {
+					hints[localLicenseMapKey("npm", pkgName, ver)] = localLicenseHint{licenses: lics, source: "Lockfile"}
+				}
+			}
+
+		case "composer.lock":
+			raw, ok := readSmallFile(file, 16<<20)
+			if !ok {
+				continue
+			}
+			var compDoc struct {
+				Packages []struct {
+					Name    string `json:"name"`
+					Version string `json:"version"`
+					License any    `json:"license"`
+				} `json:"packages"`
+				PackagesDev []struct {
+					Name    string `json:"name"`
+					Version string `json:"version"`
+					License any    `json:"license"`
+				} `json:"packages-dev"`
+			}
+			if json.Unmarshal(raw, &compDoc) != nil {
+				continue
+			}
+			for _, list := range [][]struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+				License any    `json:"license"`
+			}{compDoc.Packages, compDoc.PackagesDev} {
+				for _, entry := range list {
+					name := strings.TrimSpace(entry.Name)
+					ver := strings.TrimSpace(entry.Version)
+					lics := sbom.ParseFlexibleJSONLicenseField(entry.License)
+					if name == "" || ver == "" || len(lics) == 0 {
+						continue
+					}
+					hints[localLicenseMapKey("composer", name, ver)] = localLicenseHint{licenses: lics, source: "Lockfile"}
+					if trimmed := strings.TrimPrefix(ver, "v"); trimmed != ver {
+						hints[localLicenseMapKey("composer", name, trimmed)] = localLicenseHint{licenses: lics, source: "Lockfile"}
+					}
+				}
+			}
+
+		case "package.json":
+			raw, ok := readSmallFile(file, 4<<20)
+			if !ok {
+				continue
+			}
+			var pkgDoc struct {
+				Name     string `json:"name"`
+				Version  string `json:"version"`
+				License  any    `json:"license"`
+				Licenses any    `json:"licenses"`
+			}
+			if json.Unmarshal(raw, &pkgDoc) != nil || pkgDoc.Name == "" || pkgDoc.Version == "" {
+				continue
+			}
+			lics := sbom.ParseFlexibleJSONLicenseField(pkgDoc.License)
+			if len(lics) == 0 {
+				lics = sbom.ParseFlexibleJSONLicenseField(pkgDoc.Licenses)
+			}
+			if len(lics) > 0 {
+				hints[localLicenseMapKey("npm", pkgDoc.Name, pkgDoc.Version)] = localLicenseHint{licenses: lics, source: "Manifest"}
+			}
+		}
+	}
+	return hints
 }
