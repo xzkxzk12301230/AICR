@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -32,12 +33,16 @@ var (
 )
 
 // ProviderCooldownError represents an upstream long-horizon HTTP 429 cooldown
-// or tripped (provider, model) rate-limit circuit breaker that must abort the
-// active scan fast while preserving completed checkpoints for later resume.
+// or tripped gateway / (provider, model) circuit breaker that must either wait
+// out a short window in-place or abort the active scan fast while preserving
+// completed checkpoints for later resume.
 type ProviderCooldownError struct {
 	Provider        string
 	Model           string
+	Kind            string
 	Cooldown        time.Duration
+	OpenUntil       time.Time
+	OpenSeq         int64
 	ReportedSeconds int
 	Cause           error
 }
@@ -61,13 +66,17 @@ func (e *ProviderCooldownError) Error() string {
 	if model == "" {
 		model = "default"
 	}
+	kindPart := ""
+	if kind := strings.TrimSpace(e.Kind); kind != "" {
+		kindPart = " kind=" + kind
+	}
 	var msg string
 	if e.ReportedSeconds > 0 {
-		msg = fmt.Sprintf("LLM_PROVIDER_COOLDOWN provider=%s model=%s reported_cooldown_seconds=%d breaker_ttl=%s",
-			provider, model, e.ReportedSeconds, e.Cooldown.Round(time.Second))
+		msg = fmt.Sprintf("LLM_PROVIDER_COOLDOWN provider=%s model=%s%s reported_cooldown_seconds=%d breaker_ttl=%s",
+			provider, model, kindPart, e.ReportedSeconds, e.Cooldown.Round(time.Second))
 	} else {
-		msg = fmt.Sprintf("LLM_PROVIDER_COOLDOWN provider=%s model=%s breaker_ttl=%s",
-			provider, model, e.Cooldown.Round(time.Second))
+		msg = fmt.Sprintf("LLM_PROVIDER_COOLDOWN provider=%s model=%s%s breaker_ttl=%s",
+			provider, model, kindPart, e.Cooldown.Round(time.Second))
 	}
 	if e.Cause != nil {
 		msg += ": " + e.Cause.Error()
@@ -85,8 +94,11 @@ func (e *ProviderCooldownError) Unwrap() error {
 type providerBreakerEntry struct {
 	coolingFailures   []time.Time
 	exhaustedFailures []time.Time
+	gatewayFailures   []time.Time
 	openUntil         time.Time
+	openSeq           int64
 	reportedSeconds   int
+	kind              string
 	lastCause         error
 }
 
@@ -99,12 +111,13 @@ var defaultProviderCircuitBreaker = &providerCircuitBreakerRegistry{
 	entries: make(map[string]*providerBreakerEntry),
 }
 
-// ResetProviderCircuitBreakersForTest clears all in-memory (provider, model)
-// circuit breaker states between unit tests.
+// ResetProviderCircuitBreakersForTest clears all in-memory gateway /
+// (provider, model) circuit breaker and task wait states between unit tests.
 func ResetProviderCircuitBreakersForTest() {
 	defaultProviderCircuitBreaker.mu.Lock()
 	defaultProviderCircuitBreaker.entries = make(map[string]*providerBreakerEntry)
 	defaultProviderCircuitBreaker.mu.Unlock()
+	resetTaskCooldownWaitsForTest()
 }
 
 func minDuration(a, b time.Duration) time.Duration {
@@ -123,6 +136,36 @@ func maxDuration(a, b time.Duration) time.Duration {
 
 type llmModelProvider interface {
 	Model() string
+}
+
+type llmBaseURLProvider interface {
+	BaseURL() string
+}
+
+func normalizeBreakerBaseURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if u, err := url.Parse(trimmed); err == nil && u.Scheme != "" && u.Host != "" {
+		scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+		host := strings.ToLower(strings.TrimSpace(u.Host))
+		cleanPath := strings.TrimRight(u.Path, "/")
+		return scheme + "://" + host + cleanPath
+	}
+	return strings.TrimRight(strings.ToLower(trimmed), "/")
+}
+
+func formatAdapterBreakerIdentity(provider, model, baseURL string) (string, string, string) {
+	p := strings.ToLower(strings.TrimSpace(provider))
+	if p == "" {
+		p = "unknown"
+	}
+	m := strings.TrimSpace(model)
+	if normURL := normalizeBreakerBaseURL(baseURL); normURL != "" {
+		return p, m, p + "|url:" + normURL
+	}
+	return p, m, p + "|" + strings.ToLower(m)
 }
 
 func adapterCircuitBreakerIdentity(adapter LLMAdapter) (provider, model, scopeKey string) {
@@ -150,31 +193,29 @@ func adapterCircuitBreakerIdentity(adapter LLMAdapter) (provider, model, scopeKe
 		case *llmReplayAdapter:
 			curr = a.base
 		case *OpenAIAdapter:
-			p := strings.ToLower(strings.TrimSpace(a.Name()))
-			m := strings.TrimSpace(a.model)
-			return p, m, p + "|" + strings.ToLower(m)
+			return formatAdapterBreakerIdentity(a.Name(), a.model, a.baseURL)
 		case *ClaudeAdapter:
-			p := strings.ToLower(strings.TrimSpace(a.Name()))
-			m := strings.TrimSpace(a.model)
-			return p, m, p + "|" + strings.ToLower(m)
+			return formatAdapterBreakerIdentity(a.Name(), a.model, a.baseURL)
 		case *GeminiAdapter:
-			p := strings.ToLower(strings.TrimSpace(a.Name()))
-			m := strings.TrimSpace(a.model)
-			return p, m, p + "|" + strings.ToLower(m)
+			return formatAdapterBreakerIdentity(a.Name(), a.model, a.baseURL)
 		case *BaiduAdapter:
-			p := strings.ToLower(strings.TrimSpace(a.Name()))
-			m := strings.TrimSpace(a.model)
-			return p, m, p + "|" + strings.ToLower(m)
+			return formatAdapterBreakerIdentity(a.Name(), a.model, a.baseURL)
 		case *MinimaxAdapter:
-			p := strings.ToLower(strings.TrimSpace(a.Name()))
-			m := strings.TrimSpace(a.model)
-			return p, m, p + "|" + strings.ToLower(m)
+			return formatAdapterBreakerIdentity(a.Name(), a.model, a.baseURL)
 		default:
 			if p := strings.ToLower(strings.TrimSpace(curr.Name())); p != "" {
 				provider = p
 			}
+			var m string
+			hasModel := false
 			if mp, ok := curr.(llmModelProvider); ok {
-				m := strings.TrimSpace(mp.Model())
+				m = strings.TrimSpace(mp.Model())
+				hasModel = true
+			}
+			if bu, ok := curr.(llmBaseURLProvider); ok && strings.TrimSpace(bu.BaseURL()) != "" {
+				return formatAdapterBreakerIdentity(provider, m, bu.BaseURL())
+			}
+			if hasModel {
 				return provider, m, provider + "|" + strings.ToLower(m)
 			}
 			// Unmodeled test stubs are scoped per leaf adapter instance so
@@ -231,10 +272,10 @@ func parseProviderRateLimitHint(err error) parsedRateLimitHint {
 	var existingCooldown *ProviderCooldownError
 	if errors.As(err, &existingCooldown) {
 		return parsedRateLimitHint{
-			is429:           true,
+			is429:           existingCooldown.Kind != "gateway_outage",
 			retryDuration:   existingCooldown.Cooldown,
 			reportedSeconds: existingCooldown.ReportedSeconds,
-			hardQuota:       true,
+			hardQuota:       existingCooldown.Kind == "hard_quota",
 		}
 	}
 	text := err.Error()
@@ -277,10 +318,10 @@ func parseProviderRateLimitHint(err error) parsedRateLimitHint {
 		}
 	}
 
-	// Hard quota / billing markers. Bare "quota exceeded" without a long (>=120s)
-	// cooldown hint is commonly emitted by OpenAI/Gemini gateways for routine
-	// per-minute RPM limits, so only explicit billing exhaustion or a long
-	// retry horizon qualifies as immediate hardQuota.
+	// Hard quota / billing markers. Bare "quota exceeded" without explicit
+	// billing/account exhaustion is commonly emitted by OpenAI/Gemini gateways
+	// for routine RPM/window limits; long cooldowns (>=120s) still trip via
+	// tripLongCooldown, while short/medium windows remain eligible for <=15m wait.
 	if strings.Contains(lower, "insufficient_quota") ||
 		strings.Contains(lower, "billing_hard_limit_reached") ||
 		strings.Contains(lower, "billing hard limit") ||
@@ -291,9 +332,6 @@ func parseProviderRateLimitHint(err error) parsedRateLimitHint {
 		}
 	} else if strings.Contains(lower, "quota exceeded") {
 		hint.is429 = true
-		if hint.retryDuration >= providerBreakerLongCooldownThreshold {
-			hint.hardQuota = true
-		}
 	}
 
 	return hint
@@ -326,6 +364,47 @@ func attachHTTPRetryAfter(err error, header http.Header) error {
 	return err
 }
 
+func isGatewayOrConnectOutageError(err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || IsContextOverflow(err) {
+		return false
+	}
+	var queueErr *llmQueueTimeoutError
+	if errors.As(err, &queueErr) {
+		return false
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "context deadline exceeded") ||
+		strings.Contains(lower, "client.timeout") ||
+		strings.Contains(lower, "gateway_content_reset:") ||
+		strings.Contains(lower, "checkpoint_write_failed:") {
+		return false
+	}
+	if IsRetryableGatewayError(err) || httpPeerReset(err) || isPeerResetError(err) {
+		return true
+	}
+	for _, marker := range []string{
+		"connection refused",
+		"no such host",
+		"tls handshake timeout",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"connection reset",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func decayFailureSlice(timestamps []time.Time, count int) []time.Time {
+	if len(timestamps) <= count {
+		return nil
+	}
+	return append([]time.Time(nil), timestamps[count:]...)
+}
+
 func (r *providerCircuitBreakerRegistry) checkBeforeAttempt(provider, model, scopeKey string, now time.Time) *ProviderCooldownError {
 	if scopeKey == "" {
 		return nil
@@ -340,30 +419,44 @@ func (r *providerCircuitBreakerRegistry) checkBeforeAttempt(provider, model, sco
 		entry.openUntil = time.Time{}
 		entry.coolingFailures = nil
 		entry.exhaustedFailures = nil
+		entry.gatewayFailures = nil
 		entry.reportedSeconds = 0
+		entry.kind = ""
 		entry.lastCause = nil
 		return nil
 	}
 	return &ProviderCooldownError{
 		Provider:        provider,
 		Model:           model,
+		Kind:            entry.kind,
 		Cooldown:        entry.openUntil.Sub(now),
+		OpenUntil:       entry.openUntil,
+		OpenSeq:         entry.openSeq,
 		ReportedSeconds: entry.reportedSeconds,
 		Cause:           entry.lastCause,
 	}
 }
 
 func (r *providerCircuitBreakerRegistry) recordSuccess(scopeKey string) {
+	r.recordSuccessAt(scopeKey, time.Now())
+}
+
+func (r *providerCircuitBreakerRegistry) recordSuccessAt(scopeKey string, now time.Time) {
 	if scopeKey == "" {
 		return
 	}
 	r.mu.Lock()
 	if entry, ok := r.entries[scopeKey]; ok {
-		entry.coolingFailures = nil
-		entry.exhaustedFailures = nil
-		entry.openUntil = time.Time{}
-		entry.reportedSeconds = 0
-		entry.lastCause = nil
+		entry.coolingFailures = decayFailureSlice(entry.coolingFailures, 2)
+		entry.exhaustedFailures = decayFailureSlice(entry.exhaustedFailures, 2)
+		entry.gatewayFailures = decayFailureSlice(entry.gatewayFailures, 2)
+		allEmpty := len(entry.coolingFailures) == 0 && len(entry.exhaustedFailures) == 0 && len(entry.gatewayFailures) == 0
+		if (!entry.openUntil.IsZero() && !now.Before(entry.openUntil)) || allEmpty {
+			entry.openUntil = time.Time{}
+			entry.reportedSeconds = 0
+			entry.kind = ""
+			entry.lastCause = nil
+		}
 	}
 	r.mu.Unlock()
 }
@@ -381,10 +474,44 @@ func pruneFailureTimestamps(timestamps []time.Time, cutoff time.Time) []time.Tim
 func (r *providerCircuitBreakerRegistry) recordFailure(provider, model, scopeKey string, err error, finalAttempt bool, now time.Time) (*ProviderCooldownError, time.Duration, bool) {
 	var alreadyCooldown *ProviderCooldownError
 	if errors.As(err, &alreadyCooldown) {
-		return alreadyCooldown, 0, true
+		return alreadyCooldown, 0, alreadyCooldown.Kind != "gateway_outage"
 	}
 	hint := parseProviderRateLimitHint(err)
 	if !hint.is429 {
+		if !finalAttempt || !isGatewayOrConnectOutageError(err) {
+			return nil, 0, false
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		entry := r.entries[scopeKey]
+		if entry == nil {
+			entry = &providerBreakerEntry{}
+			r.entries[scopeKey] = entry
+		}
+		entry.gatewayFailures = append(pruneFailureTimestamps(entry.gatewayFailures, now.Add(-providerBreakerExhaustedWindow)), now)
+		if len(entry.gatewayFailures) >= providerBreakerConsecutiveThreshold {
+			ttl := providerBreakerDefaultOpenTTL
+			alreadyOpen := !entry.openUntil.IsZero() && now.Before(entry.openUntil)
+			if !alreadyOpen {
+				entry.openSeq++
+				entry.openUntil = now.Add(ttl)
+				entry.reportedSeconds = 0
+			}
+			if entry.kind != "hard_quota" {
+				entry.kind = "gateway_outage"
+			}
+			entry.lastCause = err
+			return &ProviderCooldownError{
+				Provider:        provider,
+				Model:           model,
+				Kind:            entry.kind,
+				Cooldown:        entry.openUntil.Sub(now),
+				OpenUntil:       entry.openUntil,
+				OpenSeq:         entry.openSeq,
+				ReportedSeconds: entry.reportedSeconds,
+				Cause:           err,
+			}, 0, false
+		}
 		return nil, 0, false
 	}
 
@@ -427,19 +554,39 @@ func (r *providerCircuitBreakerRegistry) recordFailure(provider, model, scopeKey
 		if hint.retryDuration >= providerBreakerLongCooldownThreshold {
 			ttl = minDuration(hint.retryDuration, providerBreakerMaxOpenTTL)
 		}
-		openUntil := now.Add(ttl)
-		if openUntil.After(entry.openUntil) {
-			entry.openUntil = openUntil
+		kind := "rate_limit"
+		if tripHardQuota {
+			kind = "hard_quota"
 		}
-		if hint.reportedSeconds > 0 {
+		alreadyOpen := !entry.openUntil.IsZero() && now.Before(entry.openUntil)
+		if !alreadyOpen {
+			entry.openSeq++
+			entry.openUntil = now.Add(ttl)
 			entry.reportedSeconds = hint.reportedSeconds
+			entry.kind = kind
+		} else {
+			if tripLongCooldown {
+				candidateUntil := now.Add(ttl)
+				if candidateUntil.After(entry.openUntil) {
+					entry.openUntil = candidateUntil
+				}
+			}
+			if hint.reportedSeconds > entry.reportedSeconds {
+				entry.reportedSeconds = hint.reportedSeconds
+			}
+			if kind == "hard_quota" || entry.kind == "" || entry.kind == "gateway_outage" {
+				entry.kind = kind
+			}
 		}
 		entry.lastCause = err
 		return &ProviderCooldownError{
 			Provider:        provider,
 			Model:           model,
-			Cooldown:        ttl,
-			ReportedSeconds: hint.reportedSeconds,
+			Kind:            entry.kind,
+			Cooldown:        entry.openUntil.Sub(now),
+			OpenUntil:       entry.openUntil,
+			OpenSeq:         entry.openSeq,
+			ReportedSeconds: entry.reportedSeconds,
 			Cause:           err,
 		}, 0, true
 	}

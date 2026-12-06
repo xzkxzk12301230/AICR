@@ -146,23 +146,24 @@ type scanHealthStageTiming struct {
 
 // scanHealthFacts is one scan reduced to what the report compares.
 type scanHealthFacts struct {
-	verdicts          map[string]map[string]int  // class -> verdict -> count
-	locations         map[string]string          // location|class -> verdict
-	cwes              map[string]map[string]bool // location -> CWEs reported there
-	recovery          map[string]*ScanHealthCount
-	openGaps          map[string]*ScanHealthCount
-	reopened          ScanHealthCount
-	integrityClosed   ScanHealthCount
-	contractOverrides ScanHealthCount
-	coexistence       ScanHealthCount
-	factItems         map[string]*ScanHealthFactItem
-	repeated          ScanHealthCount
-	chains            ScanHealthChains
-	chainGaps         map[string]*ScanHealthCount
-	localChainGaps    map[string]*ScanHealthCount
-	unknownDim        map[string]*ScanHealthCount
-	lookups           map[string]*ScanHealthCount
-	stages            map[string]scanHealthStageTiming
+	verdicts                 map[string]map[string]int  // class -> verdict -> count
+	locations                map[string]string          // location|class -> verdict
+	cwes                     map[string]map[string]bool // location -> CWEs reported there
+	recovery                 map[string]*ScanHealthCount
+	openGaps                 map[string]*ScanHealthCount
+	reopened                 ScanHealthCount
+	integrityClosed          ScanHealthCount
+	contractOverrides        ScanHealthCount
+	coexistence              ScanHealthCount
+	factItems                map[string]*ScanHealthFactItem
+	repeated                 ScanHealthCount
+	chains                   ScanHealthChains
+	hardChainExecutionFailed int
+	chainGaps                map[string]*ScanHealthCount
+	localChainGaps           map[string]*ScanHealthCount
+	unknownDim               map[string]*ScanHealthCount
+	lookups                  map[string]*ScanHealthCount
+	stages                   map[string]scanHealthStageTiming
 }
 
 func healthVerdict(f models.Finding) string {
@@ -501,6 +502,7 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				switch {
 				case ai.IsBusinessChainHardExecutionStop(reason):
 					facts.chains.ExecutionFailed++
+					facts.hardChainExecutionFailed++
 				case ai.IsBusinessChainResidualContractOrOutputStop(reason):
 					residualContractOrTrunc++
 				default:
@@ -867,6 +869,21 @@ func isHealthyBaselineChains(status string, chains ScanHealthChains) bool {
 	return !strings.EqualFold(strings.TrimSpace(status), "completed_with_warnings")
 }
 
+func taskHasBaselineExecutionDegradation(task models.ScanTask) bool {
+	if taskHasRetryableExecutionWarning(task) {
+		return true
+	}
+	phase := strings.TrimSpace(task.Phase)
+	return strings.EqualFold(phase, "provider_rate_limited") || strings.EqualFold(phase, "provider_gateway_degraded")
+}
+
+func isHealthyBaselineTask(task models.ScanTask, chains ScanHealthChains) bool {
+	if taskHasBaselineExecutionDegradation(task) {
+		return false
+	}
+	return isHealthyBaselineChains(task.Status, chains)
+}
+
 func crossClassCWERelocationOffset(driftedRows []ScanHealthVerdicts, now, before scanHealthFacts) (int, bool) {
 	if len(driftedRows) == 0 {
 		return 0, false
@@ -1097,9 +1114,11 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 
 	priorClosurePct := healthChainClosurePercent(before.chains)
 	currClosurePct := healthChainClosurePercent(now.chains)
-	incompleteBaseline := previous != nil && !isHealthyBaselineChains(previous.Task.Status, before.chains)
-	openGapIncompleteBaseline := previous != nil && (before.chains.ExecutionFailed > 0 ||
-		(before.chains.Total == 0 && strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings")) ||
+	incompleteBaseline := previous != nil && !isHealthyBaselineTask(previous.Task, before.chains)
+	executionDegradedBaseline := previous != nil && incompleteBaseline && (before.hardChainExecutionFailed > 0 ||
+		taskHasBaselineExecutionDegradation(previous.Task) ||
+		(before.chains.Total == 0 && strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings")))
+	openGapIncompleteBaseline := previous != nil && (incompleteBaseline ||
 		(before.chains.Total > 0 && priorClosurePct < 95.0 && currClosurePct >= 95.0))
 	displayClosurePct := priorClosurePct
 	if before.chains.Total == 0 {
@@ -1108,14 +1127,19 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 
 	// Alerts, most actionable first.
 	if previous != nil && incompleteBaseline {
+		detail := fmt.Sprintf("上次基线状态为 %s（业务链闭合率 %.1f%%，执行异常 %d 条），跨轮次重复检索与阶段耗时对比已抑制，其余对比项仅作提示参考。", firstNonEmpty(previous.Task.Status, "unknown"), displayClosurePct, before.chains.ExecutionFailed)
+		if executionDegradedBaseline {
+			detail = fmt.Sprintf("上次基线存在阶段执行失败或异常中断（状态 %s，阶段 %s，业务链闭合率 %.1f%%，执行异常 %d 条），跨轮次逐项波动对比已全部抑制，仅保留本条基线不可比提示。",
+				firstNonEmpty(previous.Task.Status, "unknown"), firstNonEmpty(previous.Task.Phase, "-"), displayClosurePct, before.chains.ExecutionFailed)
+		}
 		report.Alerts = append(report.Alerts, ScanHealthAlert{
 			Level:  "info",
 			Kind:   "baseline_not_comparable",
 			Title:  fmt.Sprintf("上次基线未完整闭合（闭合率 %.1f%%），跨轮次对比仅作参考", displayClosurePct),
-			Detail: fmt.Sprintf("上次基线状态为 %s（业务链闭合率 %.1f%%，执行异常 %d 条），跨轮次重复检索与阶段耗时对比已抑制，其余对比项仅作提示参考。", firstNonEmpty(previous.Task.Status, "unknown"), displayClosurePct, before.chains.ExecutionFailed),
+			Detail: detail,
 		})
 	}
-	if len(minorDrift) > 0 {
+	if len(minorDrift) > 0 && !executionDegradedBaseline {
 		sort.Strings(minorDrift)
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "verdict_drift_small_sample", Title: "小样本待复核分布变化", Detail: "两次均无确认结果，保留波动记录供抽检；不据此推断质量改善或退化。", Examples: minorDrift})
 	}
@@ -1128,7 +1152,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				Detail: fmt.Sprintf("%d 次。主机检索缺陷，修复后请把示例加入 internal/services/scan/testdata/lookupreplay。", entry.Count), Examples: entry.Examples})
 		}
 	}
-	if len(drifted) > 0 {
+	if len(drifted) > 0 && !executionDegradedBaseline {
 		relocatedCount, cweRelocated := crossClassCWERelocationOffset(driftedRows, now, before)
 		switch {
 		case crossModel:
@@ -1181,7 +1205,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	// compare with (on 2026-10-16 "68 repeated lookups, previous 0" was
 	// reported against no previous scan at all).
 	for _, entry := range report.OpenGaps {
-		if previous != nil && entry.Count-entry.Previous >= 3 && entry.Count >= 2*max(1, entry.Previous) {
+		if previous != nil && !executionDegradedBaseline && entry.Count-entry.Previous >= 3 && entry.Count >= 2*max(1, entry.Previous) {
 			level := "medium"
 			detail := fmt.Sprintf("待复核候选中 %d 个（上次 %d 个）。确认模型没有借此回避本地判断。", entry.Count, entry.Previous)
 			if openGapIncompleteBaseline {
@@ -1255,7 +1279,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				Detail: "若调用次数未增加，多为与其他扫描共享并发槽位时的排队。"})
 		}
 	}
-	if len(crossFamilyCWEChanges) > 0 {
+	if len(crossFamilyCWEChanges) > 0 && !executionDegradedBaseline {
 		report.Alerts = append(report.Alerts, ScanHealthAlert{
 			Level:    "info",
 			Kind:     "cwe_label_change",

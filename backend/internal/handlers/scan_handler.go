@@ -501,7 +501,7 @@ func respondScanResume(c *gin.Context, db *gorm.DB, id string) {
 	}
 	switch {
 	case errors.Is(err, scan.ErrScanNotPaused):
-		c.JSON(http.StatusBadRequest, gin.H{"error": "not_paused", "message": "只有已暂停或存在可重试执行失败告警的扫描可以继续"})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "not_paused", "message": "只有已暂停、失败或存在可重试执行失败告警的扫描可以继续"})
 	case errors.Is(err, scan.ErrScanStillStopping):
 		c.JSON(http.StatusConflict, gin.H{"error": "pause_in_progress", "message": "扫描仍在停止当前步骤，请稍后再继续"})
 	case errors.Is(err, scan.ErrScanSourceCleanedUp):

@@ -88,9 +88,9 @@ func uploadedProjectSourceExists(project models.Project) bool {
 	return err == nil && info.IsDir()
 }
 
-// Resume queues a paused scan (or a completed_with_warnings scan with retryable
-// execution failures) again. Progress counters (total_files/scanned_files) stay:
-// the resumed run continues from its checkpoints, so the queueing transition
+// Resume queues a paused scan, a failed scan, or a completed_with_warnings scan
+// with retryable execution failures again. Progress counters (total_files/scanned_files)
+// stay: the resumed run continues from its checkpoints, so the queueing transition
 // must not look like a restart from zero. Findings the next run regenerates are
 // dropped, while checkpoints stay; findings of repositories whose verification
 // checkpoint completed are kept when resuming a paused scan, because the resumed
@@ -112,10 +112,12 @@ func Resume(db *gorm.DB, taskID string) error {
 		return err
 	}
 	resumingFromWarning := taskHasRetryableExecutionWarning(task)
-	if task.Status != "paused" && !resumingFromWarning {
+	resumingFromFailure := strings.EqualFold(strings.TrimSpace(task.Status), "failed")
+	resumingFromTerminal := resumingFromWarning || resumingFromFailure
+	if task.Status != "paused" && !resumingFromTerminal {
 		return ErrScanNotPaused
 	}
-	if resumingFromWarning && strings.TrimSpace(task.ProjectID) != "" {
+	if resumingFromTerminal && strings.TrimSpace(task.ProjectID) != "" {
 		var project models.Project
 		if err := db.First(&project, "id = ?", task.ProjectID).Error; err != nil {
 			return err
@@ -125,11 +127,11 @@ func Resume(db *gorm.DB, taskID string) error {
 		}
 	}
 	resumePhase := "resume_queued"
-	if !resumingFromWarning && (strings.EqualFold(task.Phase, "reporting") || strings.EqualFold(task.Phase, "resume_reporting")) {
+	if !resumingFromTerminal && (strings.EqualFold(task.Phase, "reporting") || strings.EqualFold(task.Phase, "resume_reporting")) {
 		resumePhase = "resume_reporting"
 	}
 	var keep []string
-	if !resumingFromWarning {
+	if !resumingFromTerminal {
 		for _, ids := range loadCompletedAgentSources(db, task.ID) {
 			keep = append(keep, ids...)
 		}
@@ -142,14 +144,14 @@ func Resume(db *gorm.DB, taskID string) error {
 			"findings": 0,
 			"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0,
 		}
-		if resumingFromWarning {
+		if resumingFromTerminal {
 			nextAttempts := task.Attempts + 1
 			updates["error_msg"] = ""
 			updates["attempts"] = nextAttempts
 			resumedTask := task
 			resumedTask.Attempts = nextAttempts
 			// Scheduler.execute rejects pending tasks with scanFailureAttempts >= MaxAttempts
-			// before incrementing Attempts; ensure a manual warning resume retains budget.
+			// before incrementing Attempts; ensure a manual terminal resume retains budget.
 			if maxAttempts := normalizedScanMaxAttempts(task.MaxAttempts); scanFailureAttempts(resumedTask) >= maxAttempts {
 				updates["max_attempts"] = scanFailureAttempts(resumedTask) + 1
 			}
@@ -164,10 +166,10 @@ func Resume(db *gorm.DB, taskID string) error {
 		if resumePhase == "resume_reporting" {
 			return nil
 		}
-		if resumingFromWarning {
-			// Warning-completed scans already wrote verification_complete at the end
-			// of runAgentScan/runFullScan; clear it so the resumed run re-enters
-			// runAIAgentScan and reuses batch/verdict checkpoints for only failed units.
+		if resumingFromTerminal {
+			// Terminal scans (warning-completed or failed) may already have written
+			// verification_complete; clear it so the resumed run re-enters
+			// runAIAgentScan and reuses batch/verdict checkpoints for only unfinished units.
 			if err := tx.Unscoped().Where("task_id = ? AND phase = ?", task.ID, "verification_complete").Delete(&models.AgentCheckpoint{}).Error; err != nil {
 				return err
 			}
@@ -183,7 +185,9 @@ func Resume(db *gorm.DB, taskID string) error {
 	}
 	if task.ScanType == "agent" {
 		message := "AI Agent 扫描已继续，正在从已保存的检查点恢复"
-		if resumingFromWarning {
+		if resumingFromFailure {
+			message = "失败扫描已重新继续，正在从已保存的检查点增量恢复未完成单元"
+		} else if resumingFromWarning {
 			message = "检测到可重试的执行失败告警，正在从已保存的检查点增量恢复未完成单元"
 		}
 		recordAgentEvent(db, task.ID, "task_resumed", "orchestrator", "Agent Orchestrator", resumePhase, "", "started",

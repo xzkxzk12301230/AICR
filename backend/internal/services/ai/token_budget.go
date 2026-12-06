@@ -489,10 +489,148 @@ func IsRetryableGatewayError(err error) bool {
 		return false
 	}
 	switch match[1] {
-	case "403", "500", "502", "503", "504":
+	case "403", "500", "502", "503", "504", "520", "521", "522", "523", "524":
 		return true
 	}
 	return false
+}
+
+const (
+	providerBreakerMaxInPlaceWait = 15 * time.Minute
+	providerBreakerMaxTaskWaits   = 2
+	providerBreakerWaitStateTTL   = 2 * time.Hour
+)
+
+type inPlaceCooldownWaitContextKey struct{}
+
+// WithInPlaceCooldownWait explicitly enables or disables in-place waiting on
+// short (<=15m) provider circuit breaker cooldowns. Production scans already
+// enable waiting automatically via WithLLMTaskID(ctx, task.ID).
+func WithInPlaceCooldownWait(ctx context.Context, enabled bool) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, inPlaceCooldownWaitContextKey{}, enabled)
+}
+
+func inPlaceCooldownWaitEnabledFromContext(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	enabled, ok := ctx.Value(inPlaceCooldownWaitContextKey{}).(bool)
+	return ok && enabled
+}
+
+func canPerformInPlaceCooldownWait(ctx context.Context, cooldownErr *ProviderCooldownError) bool {
+	if ctx == nil || cooldownErr == nil {
+		return false
+	}
+	if cooldownErr.Kind == "hard_quota" {
+		return false
+	}
+	if cooldownErr.Cooldown <= 0 || cooldownErr.Cooldown > providerBreakerMaxInPlaceWait {
+		return false
+	}
+	if cooldownErr.ReportedSeconds > int(providerBreakerMaxInPlaceWait/time.Second) {
+		return false
+	}
+	if explicitVal, hasExplicit := ctx.Value(inPlaceCooldownWaitContextKey{}).(bool); hasExplicit {
+		return explicitVal
+	}
+	taskID := llmTaskID(ctx)
+	return (taskID != "" && taskID != "unscoped") || inPlaceCooldownWaitEnabledFromContext(ctx)
+}
+
+type taskCooldownWaitState struct {
+	epochs    []int64
+	updatedAt time.Time
+}
+
+var taskCooldownWaitRegistry = struct {
+	mu      sync.Mutex
+	entries map[string]*taskCooldownWaitState
+}{
+	entries: make(map[string]*taskCooldownWaitState),
+}
+
+func resetTaskCooldownWaitsForTest() {
+	taskCooldownWaitRegistry.mu.Lock()
+	taskCooldownWaitRegistry.entries = make(map[string]*taskCooldownWaitState)
+	taskCooldownWaitRegistry.mu.Unlock()
+}
+
+func claimTaskCooldownWaitEpoch(taskID, breakerScope string, openSeq int64, openUntil, now time.Time) bool {
+	if strings.TrimSpace(taskID) == "" {
+		taskID = "unscoped"
+	}
+	key := taskID + "|" + breakerScope
+	epoch := openUntil.Round(time.Second).UnixNano()
+	if openSeq > 0 {
+		epoch = -openSeq
+	}
+
+	taskCooldownWaitRegistry.mu.Lock()
+	defer taskCooldownWaitRegistry.mu.Unlock()
+
+	for k, state := range taskCooldownWaitRegistry.entries {
+		if state == nil || now.Sub(state.updatedAt) > providerBreakerWaitStateTTL {
+			delete(taskCooldownWaitRegistry.entries, k)
+		}
+	}
+
+	state := taskCooldownWaitRegistry.entries[key]
+	if state == nil {
+		state = &taskCooldownWaitState{}
+		taskCooldownWaitRegistry.entries[key] = state
+	}
+	for _, existing := range state.epochs {
+		if existing == epoch {
+			state.updatedAt = now
+			return true
+		}
+	}
+	if len(state.epochs) >= providerBreakerMaxTaskWaits {
+		return false
+	}
+	state.epochs = append(state.epochs, epoch)
+	state.updatedAt = now
+	return true
+}
+
+func tryWaitOutProviderCooldown(ctx context.Context, breakerScope string, cooldownErr *ProviderCooldownError) (bool, error) {
+	if !canPerformInPlaceCooldownWait(ctx, cooldownErr) {
+		return false, nil
+	}
+	now := time.Now()
+	openUntil := cooldownErr.OpenUntil
+	if openUntil.IsZero() {
+		openUntil = now.Add(cooldownErr.Cooldown)
+	}
+	waitDur := openUntil.Sub(now)
+	if waitDur > providerBreakerMaxInPlaceWait {
+		return false, nil
+	}
+	if !claimTaskCooldownWaitEpoch(llmTaskID(ctx), breakerScope, cooldownErr.OpenSeq, openUntil, now) {
+		return false, nil
+	}
+	metadata := llmRequestMetadata(ctx)
+	if waitDur > 0 {
+		log.Printf("[LLM cooldown wait] task=%s stage=%s unit=%s scope=%s kind=%s wait=%s",
+			llmTaskID(ctx), metadata.Stage, metadata.UnitID, breakerScope, firstNonEmpty(cooldownErr.Kind, "rate_limit"), waitDur.Round(time.Second))
+	}
+	for {
+		remaining := time.Until(openUntil)
+		if remaining <= 0 {
+			return true, nil
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return true, ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // ChatWithTransientRetry retries only transport/provider failures that are
@@ -506,10 +644,6 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		return "", err
 	}
 	providerName, modelName, breakerScope := adapterCircuitBreakerIdentity(adapter)
-	if cooldownErr := defaultProviderCircuitBreaker.checkBeforeAttempt(providerName, modelName, breakerScope, time.Now()); cooldownErr != nil {
-		rememberFatalOnAdapter(adapter, cooldownErr)
-		return "", cooldownErr
-	}
 	var response string
 	var err error
 	previousReset := false
@@ -519,11 +653,19 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		if attempt > 0 {
-			if cooldownErr := defaultProviderCircuitBreaker.checkBeforeAttempt(providerName, modelName, breakerScope, time.Now()); cooldownErr != nil {
-				rememberFatalOnAdapter(adapter, cooldownErr)
-				return "", cooldownErr
+		if cooldownErr := defaultProviderCircuitBreaker.checkBeforeAttempt(providerName, modelName, breakerScope, time.Now()); cooldownErr != nil {
+			waited, waitErr := tryWaitOutProviderCooldown(ctx, breakerScope, cooldownErr)
+			if waitErr != nil {
+				return "", waitErr
 			}
+			if waited {
+				attempt = -1
+				previousReset = false
+				consecutiveFastPlainHTTPResets = 0
+				continue
+			}
+			rememberFatalOnAdapter(adapter, cooldownErr)
+			return "", cooldownErr
 		}
 		physicalTiming.Reset()
 		attemptCtx := withLLMRetryAttempt(retryCtx, attempt+1)
@@ -580,6 +722,16 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 			var cooldownErr *ProviderCooldownError
 			cooldownErr, shortRetryAfter, is429 = defaultProviderCircuitBreaker.recordFailure(providerName, modelName, breakerScope, err, finalAttempt, time.Now())
 			if cooldownErr != nil {
+				waited, waitErr := tryWaitOutProviderCooldown(ctx, breakerScope, cooldownErr)
+				if waitErr != nil {
+					return "", waitErr
+				}
+				if waited {
+					attempt = -1
+					previousReset = false
+					consecutiveFastPlainHTTPResets = 0
+					continue
+				}
 				rememberFatalOnAdapter(adapter, cooldownErr)
 				return "", cooldownErr
 			}
@@ -721,6 +873,10 @@ func IsFatalLLMProviderError(err error) bool {
 	}
 	var cooldownErr *ProviderCooldownError
 	if errors.As(err, &cooldownErr) {
+		return true
+	}
+	var fatalMarker interface{ IsFatalLLMProviderError() bool }
+	if errors.As(err, &fatalMarker) && fatalMarker.IsFatalLLMProviderError() {
 		return true
 	}
 	var providerErr *completionProviderError

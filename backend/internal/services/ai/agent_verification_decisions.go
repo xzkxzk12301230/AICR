@@ -210,7 +210,9 @@ func validatedBatchVerificationUpdates(base []FindingInput, decisions []findingV
 		if len(normalized) == 0 || len(validationErrors) > 0 {
 			continue
 		}
-		updates = append(updates, mergeVerificationUpdate(base[index], normalized[0]))
+		baseWithTrace := base[index]
+		baseWithTrace.EvidenceRecovery = verified.EvidenceRecovery
+		updates = append(updates, mergeVerificationUpdate(baseWithTrace, normalized[0]))
 	}
 	return updates
 }
@@ -564,18 +566,12 @@ func tightenVerificationDecisionForCoverage(base FindingInput, decision findingV
 		if !verificationSourceCoverageCompleteForFinding(input, base) {
 			decision.VerificationStatus = "needs_review"
 			decision.VerificationReason = "模型未完整回答外部可控性、变量连通性、危险调用和防护有效性，不能采纳确认结论；该候选的证据完整性也尚未闭合（不等同于全项目文件未扫描）。"
-			decision.MissingEvidence = normalizeMissingEvidence(append(decision.MissingEvidence, "automated_verification_incomplete"))
-			if base.EvidenceRecovery != nil && base.EvidenceRecovery.StopReason == "decision_reached" {
-				base.EvidenceRecovery.StopReason = "incomplete_verification_fields"
-			}
+			decision.MissingEvidence = normalizeMissingEvidence(append(append([]string(nil), decision.MissingEvidence...), "automated_verification_incomplete"))
 			return decision, "incomplete_confirmation_downgraded"
 		}
 		decision.VerificationStatus = "needs_review"
 		decision.VerificationReason = "模型返回确认但四项验证字段不完整，不能将未知字段当作反证；需补齐该候选的自动验证。"
-		decision.MissingEvidence = normalizeMissingEvidence(append(decision.MissingEvidence, "automated_verification_incomplete"))
-		if base.EvidenceRecovery != nil && base.EvidenceRecovery.StopReason == "decision_reached" {
-			base.EvidenceRecovery.StopReason = "incomplete_verification_fields"
-		}
+		decision.MissingEvidence = normalizeMissingEvidence(append(append([]string(nil), decision.MissingEvidence...), "automated_verification_incomplete"))
 		return decision, "incomplete_confirmation_downgraded"
 	}
 	if decision.VerificationStatus != "needs_review" {
@@ -722,11 +718,22 @@ func tightenLogicVerificationDecisionForCoverage(base FindingInput, decision fin
 	}
 }
 
+func cloneEvidenceRecoveryTrace(src *EvidenceRecoveryTrace) *EvidenceRecoveryTrace {
+	if src == nil {
+		return nil
+	}
+	trace := *src
+	trace.Steps = append([]EvidenceRecoveryStep(nil), src.Steps...)
+	trace.Seen = append([]string(nil), src.Seen...)
+	trace.PendingRequests = append([]EvidenceRequest(nil), src.PendingRequests...)
+	trace.RemainingGaps = append([]string(nil), src.RemainingGaps...)
+	return &trace
+}
+
 func tightenFindingInputForCoverage(finding FindingInput, input AgentInput) (FindingInput, string) {
 	finding.CWE = InferFindingCWE(finding)
 	if finding.EvidenceRecovery != nil {
-		trace := *finding.EvidenceRecovery
-		finding.EvidenceRecovery = &trace
+		finding.EvidenceRecovery = cloneEvidenceRecoveryTrace(finding.EvidenceRecovery)
 	}
 	decision := findingVerificationDecision{
 		VerificationStatus:      finding.VerificationStatus,
@@ -746,7 +753,7 @@ func tightenFindingInputForCoverage(finding FindingInput, input AgentInput) (Fin
 	finding.VariableConnectivity = decision.VariableConnectivity
 	finding.DangerousCall = decision.DangerousCall
 	finding.DefenseEffectiveness = decision.DefenseEffectiveness
-	if (outcome == "incomplete_confirmation_downgraded" || (finding.VerificationStatus == "needs_review" && containsChainString(finding.MissingEvidence, "automated_verification_incomplete"))) &&
+	if (outcome == "incomplete_confirmation_downgraded" || (normalizeVerificationStatus(decision.VerificationStatus) == "needs_review" && containsChainString(decision.MissingEvidence, "automated_verification_incomplete"))) &&
 		finding.EvidenceRecovery != nil && finding.EvidenceRecovery.StopReason == "decision_reached" {
 		finding.EvidenceRecovery.StopReason = "incomplete_verification_fields"
 	}
@@ -856,12 +863,14 @@ func normalizeMissingEvidence(values []string) []string {
 func applyFindingVerificationDecision(base FindingInput, decision findingVerificationDecision, input AgentInput, allowEnrichment bool) FindingInput {
 	base.CWE = InferFindingCWE(base)
 	decision = resolveVerificationEvidenceIDs(base, decision)
-	if normalizeVerificationStatus(decision.VerificationStatus) == "needs_review" &&
-		containsChainString(decision.MissingEvidence, "automated_verification_incomplete") &&
-		base.EvidenceRecovery != nil && base.EvidenceRecovery.StopReason == "decision_reached" {
-		trace := *base.EvidenceRecovery
-		trace.StopReason = "incomplete_verification_fields"
-		base.EvidenceRecovery = &trace
+	if base.EvidenceRecovery != nil {
+		trace := cloneEvidenceRecoveryTrace(base.EvidenceRecovery)
+		if normalizeVerificationStatus(decision.VerificationStatus) == "needs_review" &&
+			containsChainString(decision.MissingEvidence, "automated_verification_incomplete") &&
+			trace.StopReason == "decision_reached" {
+			trace.StopReason = "incomplete_verification_fields"
+		}
+		base.EvidenceRecovery = trace
 	}
 	incoming := FindingInput{
 		VerificationStatus: decision.VerificationStatus,

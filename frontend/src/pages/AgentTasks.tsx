@@ -501,8 +501,8 @@ export default function AgentTasks() {
                   {writer && ['pending', 'running'].includes(r.status) && (
                     <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(r.id)} />
                   )}
-                  {writer && r.status === 'paused' && (
-                    <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(r.id)} />
+                  {writer && (r.status === 'paused' || r.status === 'failed') && (
+                    <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} title={t('agentTasks.resume', '继续')} onClick={() => resumeTask(r.id)} />
                   )}
                   {writer && ['pending', 'running', 'paused'].includes(r.status) && (
                     <Button size="small" danger icon={<StopOutlined />} onClick={() => cancelTask(r.id)} />
@@ -575,7 +575,7 @@ export default function AgentTasks() {
                     {writer && ['pending', 'running'].includes(detail.status) && (
                       <Button size="small" icon={<PauseCircleOutlined />} onClick={() => pauseTask(detail.id)}>{t('agentTasks.pause', '暂停')}</Button>
                     )}
-                    {writer && detail.status === 'paused' && (
+                    {writer && (detail.status === 'paused' || detail.status === 'failed') && (
                       <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => resumeTask(detail.id)}>{t('agentTasks.resume', '继续')}</Button>
                     )}
                     {writer && ['pending', 'running', 'paused'].includes(detail.status) && (

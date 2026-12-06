@@ -765,7 +765,7 @@ export default function Scans() {
                   {writer && ['pending', 'running'].includes(r.status) && (
                     <Button size="small" icon={<PauseCircleOutlined />} onClick={() => handlePause(r.id)}>{t('scans.pause', '暂停')}</Button>
                   )}
-                  {writer && r.status === 'paused' && (
+                  {writer && (r.status === 'paused' || r.status === 'failed') && (
                     <Button size="small" type="primary" ghost icon={<PlayCircleOutlined />} onClick={() => handleResume(r.id)}>{t('scans.resume', '继续')}</Button>
                   )}
                   {writer && ['running', 'paused'].includes(r.status) && (

@@ -239,6 +239,7 @@ func (a *ConfirmerAgent) executeConfirmer(ctx context.Context, input AgentInput)
 	failedReviews := 0
 	repairedReviews := 0
 	recoveredTruncations := 0
+	supplementedReReviews := 0
 	tighteningCounts := map[string]int{}
 	failureCategories := map[string]int{}
 	var failureDetails []string
@@ -339,62 +340,14 @@ func (a *ConfirmerAgent) executeConfirmer(ctx context.Context, input AgentInput)
 		}
 
 		reviewed++
+		priorAnalyzerConfirmed := normalizeVerificationStatus(finding.VerificationStatus) == "confirmed"
+		priorAnalyzerNodes := extractBlindSourceCoordinates(finding.ChainNodes)
 		finding = withConfirmationSource(input, finding)
 		// The Analyzer's failed recovery is history, not this stage's outcome.
 		// Its recovered original source has already been retained above.
 		finding.EvidenceRecovery = nil
-		promptInput := blindConfirmationInput(input, finding)
-		promptFinding := compactFindingForBudget(blindConfirmationFinding(finding), AdapterPromptBudget(a.llm).MaxInput/2)
-		findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, finding))
-		prompt := fmt.Sprintf(`You are an independent vulnerability confirmer.
-Review exactly one finding and apply this triad using DEFENSE-FIRST / COUNTER-CLAIM REASONING:
-Before considering confirmation, you MUST actively evaluate these 4 counter-claims:
-1. Controllability counter-claim: Is the variable sourced from constants, hardcoded configs, internal state, trusted database values, session/auth context, or boolean/numeric strong types (e.g., int/long/enums) that neutralize injection?
-2. Reachable path counter-claim: Is the path dead code, test fixture, intentional public/admin utility, or interrupted by return/throw/validation branches?
-3. Defense counter-claim: Does the framework/library provide built-in parameter binding, auto-escaping, ORM abstraction, or sanitizers (e.g., PreparedStatement, MyBatis #{}, html escaping)?
-4. Authorization/ownership counter-claim: Is access authorized or ownership correctly checked at routing/middleware level?
-
-Return "confirmed" ONLY when ALL applicable counter-claims are disproven by explicit source evidence, and all three triad criteria are strictly proven:
-1. Reachable path: the source can reach the sink in real execution.
-2. Controllable source: attacker/user input controls the dangerous value.
-3. Missing or bypassable defense: validation, sanitization, authorization, framework defaults, or global middleware do not neutralize the path.
-Return "rejected" when any counter-claim holds, a defense is effective, or the path is unreachable.
-Return "needs_review" when evidence is incomplete. Do not invent code or facts.
-
-Return exactly one concise JSON object containing only:
-		{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
-Do not repeat the original finding, source code, data_flow, fix_code, poc, title, description, file_path, or line_number.
-Keep verification_reason under 400 characters and chain_nodes to at most 12 nodes.
-%s
-
-Finding:
-%s`, findingLanguageInstruction(input), string(findingJSON))
-		if findingUsesLogicEvidence(finding) {
-			prompt += "\n\n" + businessLogicVerificationInstruction()
-		}
-		if findingUsesIntrinsicEvidence(finding) {
-			prompt += "\n\n" + intrinsicVerificationInstruction()
-		}
-		prompt = renderAgentPrompt(promptInput, "prompt.confirmer", prompt, map[string]string{
-			"project_path":        input.ProjectPath,
-			"finding_json":        string(findingJSON),
-			"audit_info":          "",
-			"framework_profile":   strings.TrimSpace(promptInput.Context["framework_profile"]),
-			"recon_plan":          "",
-			"knowledge_context":   "",
-			"change_risk_profile": "",
-		})
-		prompt = appendAgentAuditInfo(prompt, promptInput)
-		prompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: promptInput.DependencyFacts})
-		if factsBlock := renderRepositoryFactsInstruction(promptInput.RepositoryFacts); factsBlock != "" {
-			prompt += "\n" + factsBlock
-		}
-		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{finding}))
-
-		messages := []Message{
-			{Role: "system", Content: "You are AICR's independent security confirmation Agent. Return JSON only."},
-			{Role: "user", Content: blindVerificationPrompt(prompt, finding)},
-		}
+		blindCandidateSeed := independentDecisionBase(finding)
+		messages, promptFinding := a.buildBlindConfirmationMessages(input, finding)
 		unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
 		requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentConfirmer), UnitID: unitID, InputCount: 1, BatchLimit: 1}))
 		resp, err, truncated := chatWithOverflowRetryObserved(requestCtx, a.llm, messages)
@@ -461,6 +414,28 @@ Finding:
 			finding.ChainNodes = boundNodes
 			var outcome string
 			finding, outcome = tightenFindingInputForCoverage(finding, expanded)
+			if priorAnalyzerConfirmed && normalizeVerificationStatus(finding.VerificationStatus) != "confirmed" && ctx.Err() == nil {
+				reReviewed, reOutcome, reMessages, rePromptFinding, reRepaired, reTruncRecovered, didReReview, reErr := a.reReviewWithSupplementedHostSource(
+					ctx,
+					input,
+					expanded,
+					blindCandidateSeed,
+					finding,
+					priorAnalyzerNodes,
+				)
+				if reErr != nil {
+					return nil, reErr
+				}
+				repairedReviews += reRepaired
+				recoveredTruncations += reTruncRecovered
+				if didReReview {
+					supplementedReReviews++
+					finding = reReviewed
+					outcome = reOutcome
+					messages = reMessages
+					promptFinding = rePromptFinding
+				}
+			}
 			if outcome != "" && outcome != "unchanged" && outcome != "not_applicable" {
 				tighteningCounts["postcheck_"+outcome]++
 			}
@@ -497,6 +472,9 @@ Finding:
 		"truncation_recovered": recoveredTruncations,
 		"review_limit":         reviewLimit,
 		"prioritization":       "benchmark_then_logic_then_severity_with_category_and_cluster_coverage",
+	}
+	if supplementedReReviews > 0 {
+		metadata["host_source_supplemented_rereviews"] = supplementedReReviews
 	}
 	metadata = attachVerificationTighteningMetadata(metadata, tighteningCounts, input)
 	if failedReviews > 0 {
@@ -641,6 +619,7 @@ func (a *ConfirmerAgent) executeParallel(ctx context.Context, input AgentInput) 
 	reviewed := 0
 	formatRepaired := 0
 	truncationRecovered := 0
+	supplementedReReviews := 0
 	failedReviews := 0
 	for index, result := range results {
 		if result.err != nil {
@@ -673,6 +652,7 @@ func (a *ConfirmerAgent) executeParallel(ctx context.Context, input AgentInput) 
 		reviewed += agentMetadataInt(result.output.Metadata, "reviewed")
 		formatRepaired += agentMetadataInt(result.output.Metadata, "format_repaired")
 		truncationRecovered += agentMetadataInt(result.output.Metadata, "truncation_recovered")
+		supplementedReReviews += agentMetadataInt(result.output.Metadata, "host_source_supplemented_rereviews")
 		if partial, failed := agentOutputPartial(result.output); partial {
 			failedReviews += max(1, failed)
 			failures = append(failures, agentOutputPartialReasons(result.output)...)
@@ -681,6 +661,9 @@ func (a *ConfirmerAgent) executeParallel(ctx context.Context, input AgentInput) 
 	metadata["reviewed"] = reviewed
 	metadata["format_repaired"] = formatRepaired
 	metadata["truncation_recovered"] = truncationRecovered
+	if supplementedReReviews > 0 {
+		metadata["host_source_supplemented_rereviews"] = supplementedReReviews
+	}
 	metadata = attachVerificationTighteningMetadata(metadata, tighteningCounts, input)
 	if failedReviews > 0 {
 		metadata["partial"] = true
@@ -717,4 +700,382 @@ func agentMetadataInt(metadata map[string]interface{}, key string) int {
 	default:
 		return 0
 	}
+}
+
+func (a *ConfirmerAgent) buildBlindConfirmationMessages(input AgentInput, finding FindingInput) ([]Message, FindingInput) {
+	contractView := independentDecisionBase(finding)
+	blindOnly := blindConfirmationFinding(contractView)
+	promptInput := blindConfirmationInput(input, contractView)
+	promptFinding := compactFindingForBudget(blindOnly, AdapterPromptBudget(a.llm).MaxInput/2)
+	findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, blindOnly))
+	prompt := fmt.Sprintf(`You are an independent vulnerability confirmer.
+Review exactly one finding and apply this triad using DEFENSE-FIRST / COUNTER-CLAIM REASONING:
+Before considering confirmation, you MUST actively evaluate these 4 counter-claims:
+1. Controllability counter-claim: Is the variable sourced from constants, hardcoded configs, internal state, trusted database values, session/auth context, or boolean/numeric strong types (e.g., int/long/enums) that neutralize injection?
+2. Reachable path counter-claim: Is the path dead code, test fixture, intentional public/admin utility, or interrupted by return/throw/validation branches?
+3. Defense counter-claim: Does the framework/library provide built-in parameter binding, auto-escaping, ORM abstraction, or sanitizers (e.g., PreparedStatement, MyBatis #{}, html escaping)?
+4. Authorization/ownership counter-claim: Is access authorized or ownership correctly checked at routing/middleware level?
+
+Return "confirmed" ONLY when ALL applicable counter-claims are disproven by explicit source evidence, and all three triad criteria are strictly proven:
+1. Reachable path: the source can reach the sink in real execution.
+2. Controllable source: attacker/user input controls the dangerous value.
+3. Missing or bypassable defense: validation, sanitization, authorization, framework defaults, or global middleware do not neutralize the path.
+Return "rejected" when any counter-claim holds, a defense is effective, or the path is unreachable.
+Return "needs_review" when evidence is incomplete. Do not invent code or facts.
+
+Return exactly one concise JSON object containing only:
+		{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
+Do not repeat the original finding, source code, data_flow, fix_code, poc, title, description, file_path, or line_number.
+Keep verification_reason under 400 characters and chain_nodes to at most 12 nodes.
+%s
+
+Finding:
+%s`, findingLanguageInstruction(input), string(findingJSON))
+	if findingUsesLogicEvidence(contractView) {
+		prompt += "\n\n" + businessLogicVerificationInstruction()
+	}
+	if findingUsesIntrinsicEvidence(contractView) {
+		prompt += "\n\n" + intrinsicVerificationInstruction()
+	}
+	prompt = renderAgentPrompt(promptInput, "prompt.confirmer", prompt, map[string]string{
+		"project_path":        input.ProjectPath,
+		"finding_json":        string(findingJSON),
+		"audit_info":          "",
+		"framework_profile":   strings.TrimSpace(promptInput.Context["framework_profile"]),
+		"recon_plan":          "",
+		"knowledge_context":   "",
+		"change_risk_profile": "",
+	})
+	prompt = appendAgentAuditInfo(prompt, promptInput)
+	prompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{contractView}, DependencyFacts: promptInput.DependencyFacts})
+	if factsBlock := renderRepositoryFactsInstruction(promptInput.RepositoryFacts); factsBlock != "" {
+		prompt += "\n" + factsBlock
+	}
+	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{contractView}))
+
+	messages := []Message{
+		{Role: "system", Content: "You are AICR's independent security confirmation Agent. Return JSON only."},
+		{Role: "user", Content: blindVerificationPrompt(prompt, contractView)},
+	}
+	return messages, promptFinding
+}
+
+// extractBlindSourceCoordinates retains ONLY (FilePath, Line) coordinates from
+// prior chain nodes. All prose, roles, symbol names, snippets, and verdicts are
+// stripped immediately so Analyzer reasoning can never leak into Confirmer.
+func extractBlindSourceCoordinates(nodes []FindingChainNode) []FindingChainNode {
+	if len(nodes) == 0 {
+		return nil
+	}
+	coords := make([]FindingChainNode, 0, len(nodes))
+	seen := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		filePath := cleanValidatedAgentFilePath(n.FilePath)
+		line := n.Line
+		if line <= 0 {
+			line = n.EvidenceLine
+		}
+		if filePath == "" || line <= 0 {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d", strings.ToLower(filePath), line)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		coords = append(coords, FindingChainNode{FilePath: filePath, Line: line})
+	}
+	return coords
+}
+
+func supplementMissingHostConfirmationEvidence(
+	ctx context.Context,
+	input AgentInput,
+	current FindingInput,
+	priorCoords []FindingChainNode,
+) (*RepositoryEvidence, int) {
+	if len(priorCoords) == 0 {
+		return current.RepositoryEvidence, 0
+	}
+	var missingCoords []FindingChainNode
+	for _, coord := range priorCoords {
+		if coord.FilePath == "" || coord.Line <= 0 {
+			continue
+		}
+		if !evidenceCoversLine(current, coord.FilePath, coord.Line) {
+			missingCoords = append(missingCoords, FindingChainNode{FilePath: coord.FilePath, Line: coord.Line})
+		}
+	}
+	if len(missingCoords) == 0 {
+		return current.RepositoryEvidence, 0
+	}
+
+	input = indexConfirmationSources(input)
+	coordProbe := blindConfirmationFinding(current)
+	coordProbe.RepositoryEvidence = nil
+	if current.RepositoryEvidence != nil {
+		copied := *current.RepositoryEvidence
+		copied.References = append([]RepositorySourceReference(nil), current.RepositoryEvidence.References...)
+		coordProbe.RepositoryEvidence = &copied
+	}
+
+	// Expand overlapping host batch paths (e.g., src/foo.js vs backend/src/foo.js)
+	// using coordinate-only nodes so withConfirmationSource can locate host blocks.
+	probeNodes := make([]FindingChainNode, 0, len(missingCoords)*2)
+	seenProbe := map[string]bool{}
+	addProbeCoord := func(p string, line int) {
+		p = cleanValidatedAgentFilePath(p)
+		if p == "" || line <= 0 {
+			return
+		}
+		k := fmt.Sprintf("%s:%d", strings.ToLower(p), line)
+		if seenProbe[k] {
+			return
+		}
+		seenProbe[k] = true
+		probeNodes = append(probeNodes, FindingChainNode{FilePath: p, Line: line})
+	}
+	batchPaths := make([]string, 0, len(input.confirmationSourceBatches))
+	for bp := range input.confirmationSourceBatches {
+		batchPaths = append(batchPaths, bp)
+	}
+	sort.Strings(batchPaths)
+	for _, coord := range missingCoords {
+		addProbeCoord(coord.FilePath, coord.Line)
+		for _, bp := range batchPaths {
+			if bp != coord.FilePath && agentCoveragePathsOverlap(bp, coord.FilePath) {
+				addProbeCoord(bp, coord.Line)
+			}
+		}
+	}
+	coordProbe.ChainNodes = probeNodes
+	coordProbe = withConfirmationSource(input, coordProbe)
+	coordProbe.ChainNodes = nil
+
+	// Also support verbatim whole-file unnumbered blocks in input.Files when no
+	// numberedStorageLine prefix was present in that host file batch.
+	for _, coord := range missingCoords {
+		if evidenceCoversLine(coordProbe, coord.FilePath, coord.Line) {
+			continue
+		}
+		for _, bp := range batchPaths {
+			if !agentCoveragePathsOverlap(bp, coord.FilePath) {
+				continue
+			}
+			for _, ref := range extractUnnumberedHostFileReferences(bp, input.confirmationSourceBatches[bp], coord.Line) {
+				if coordProbe.RepositoryEvidence == nil {
+					coordProbe.RepositoryEvidence = &RepositoryEvidence{Version: BlindConfirmationPolicy}
+				}
+				coordProbe.RepositoryEvidence.References = append(coordProbe.RepositoryEvidence.References, ref)
+			}
+		}
+	}
+
+	// Query ResolveFindingEvidence for any coordinate still uncovered.
+	var lookupRefs []RepositorySourceReference
+	if input.ResolveFindingEvidence != nil && ctx.Err() == nil {
+		var missingRequests []EvidenceRequest
+		seenReq := map[string]bool{}
+		for _, coord := range missingCoords {
+			if evidenceCoversLine(coordProbe, coord.FilePath, coord.Line) {
+				continue
+			}
+			req := EvidenceRequest{Kind: "source", FilePath: coord.FilePath, Line: coord.Line}
+			id := recoveryRequestIdentity(req)
+			if seenReq[id] {
+				continue
+			}
+			seenReq[id] = true
+			missingRequests = append(missingRequests, req)
+		}
+		if len(missingRequests) > 0 {
+			lookup := input.ResolveFindingEvidence(ctx, blindConfirmationFinding(coordProbe), missingRequests)
+			lookupRefs = append(lookupRefs, lookup.References...)
+			lookupRefs = append(lookupRefs, lookup.RequestedReferences...)
+		}
+	}
+
+	existing := map[string]bool{}
+	var baseRefs []RepositorySourceReference
+	if current.RepositoryEvidence != nil {
+		for _, ref := range current.RepositoryEvidence.References {
+			existing[EvidenceReferenceFingerprint(ref)] = true
+			baseRefs = append(baseRefs, ref)
+		}
+	}
+
+	var freshRefs []RepositorySourceReference
+	seenFresh := map[string]bool{}
+	collectFresh := func(ref RepositorySourceReference) {
+		if strings.TrimSpace(ref.Code) == "" || ref.Line < 1 {
+			return
+		}
+		if ref.EndLine < ref.Line {
+			ref.EndLine = ref.Line + strings.Count(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+		}
+		fp := EvidenceReferenceFingerprint(ref)
+		if existing[fp] || seenFresh[fp] {
+			return
+		}
+		seenFresh[fp] = true
+		freshRefs = append(freshRefs, ref)
+	}
+	if coordProbe.RepositoryEvidence != nil {
+		for _, ref := range coordProbe.RepositoryEvidence.References {
+			collectFresh(ref)
+		}
+	}
+	for _, ref := range lookupRefs {
+		collectFresh(ref)
+	}
+	if len(freshRefs) == 0 {
+		return current.RepositoryEvidence, 0
+	}
+
+	merged := &RepositoryEvidence{Version: BlindConfirmationPolicy}
+	if current.RepositoryEvidence != nil {
+		*merged = *current.RepositoryEvidence
+	}
+	// Place candidate primary-file references and newly supplemented cross-file
+	// references ahead of auxiliary references so budget compaction keeps both.
+	var ownRefs, otherRefs []RepositorySourceReference
+	for _, ref := range baseRefs {
+		if agentCoveragePathsOverlap(ref.FilePath, current.FilePath) {
+			ownRefs = append(ownRefs, ref)
+		} else {
+			otherRefs = append(otherRefs, ref)
+		}
+	}
+	merged.References = make([]RepositorySourceReference, 0, len(baseRefs)+len(freshRefs))
+	merged.References = append(merged.References, ownRefs...)
+	merged.References = append(merged.References, freshRefs...)
+	merged.References = append(merged.References, otherRefs...)
+	return merged, len(freshRefs)
+}
+
+func extractUnnumberedHostFileReferences(filePath string, blocks []string, targetLine int) []RepositorySourceReference {
+	var refs []RepositorySourceReference
+	for _, block := range blocks {
+		lines := strings.Split(strings.ReplaceAll(block, "\r\n", "\n"), "\n")
+		if len(lines) < 2 || !strings.HasPrefix(strings.TrimSpace(lines[0]), "File:") {
+			continue
+		}
+		body := lines[1:]
+		if len(body) > 0 && strings.HasPrefix(strings.TrimSpace(body[0]), "```") {
+			body = body[1:]
+			if len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "```" {
+				body = body[:len(body)-1]
+			}
+		}
+		if len(body) == 0 {
+			continue
+		}
+		hasNumberedOrEllipsis := false
+		for _, line := range body {
+			if numberedStorageLine.MatchString(line) || strings.TrimSpace(line) == "..." {
+				hasNumberedOrEllipsis = true
+				break
+			}
+		}
+		if hasNumberedOrEllipsis || targetLine < 1 || targetLine > len(body) {
+			continue
+		}
+		start := max(1, targetLine-24)
+		end := min(len(body), targetLine+24)
+		refs = append(refs, RepositorySourceReference{
+			Kind:      "host_source_batch",
+			FilePath:  filePath,
+			Line:      start,
+			EndLine:   end,
+			FocusLine: targetLine,
+			Code:      strings.Join(body[start-1:end], "\n"),
+		})
+	}
+	return refs
+}
+
+func (a *ConfirmerAgent) reReviewWithSupplementedHostSource(
+	ctx context.Context,
+	input AgentInput,
+	expanded AgentInput,
+	blindCandidateSeed FindingInput,
+	firstPassFinding FindingInput,
+	priorAnalyzerNodes []FindingChainNode,
+) (FindingInput, string, []Message, FindingInput, int, int, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return firstPassFinding, "", nil, FindingInput{}, 0, 0, false, err
+	}
+	supplementedEvidence, addedCount := supplementMissingHostConfirmationEvidence(ctx, input, firstPassFinding, priorAnalyzerNodes)
+	if addedCount == 0 || supplementedEvidence == nil {
+		return firstPassFinding, "", nil, FindingInput{}, 0, 0, false, nil
+	}
+
+	reReviewSeed := independentDecisionBase(blindCandidateSeed)
+	reReviewSeed.RepositoryEvidence = supplementedEvidence
+	reReviewSeed.EvidenceRecovery = nil
+
+	reMessages, rePromptFinding := a.buildBlindConfirmationMessages(input, reReviewSeed)
+	unitID := firstNonEmpty(reReviewSeed.CandidateID, fmt.Sprintf("%s:%d", reReviewSeed.FilePath, reReviewSeed.LineNumber)) + ":host-supplement"
+	requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentConfirmer), UnitID: unitID, InputCount: 1, BatchLimit: 1}))
+
+	resp, err, truncated := chatWithOverflowRetryObserved(requestCtx, a.llm, reMessages)
+	if err != nil {
+		if IsFatalLLMProviderError(err) {
+			return firstPassFinding, "", nil, FindingInput{}, 0, 0, false, fmt.Errorf("Confirmer Agent 检测到 LLM 认证或授权失败，已终止扫描：%w", err)
+		}
+		if ctx.Err() != nil {
+			return firstPassFinding, "", nil, FindingInput{}, 0, 0, false, ctx.Err()
+		}
+		firstPassFinding.RepositoryEvidence = supplementedEvidence
+		return firstPassFinding, "", nil, FindingInput{}, 0, 0, false, nil
+	}
+
+	repairedCount := 0
+	truncRecoveredCount := 0
+	reDecision, ok := parseFindingVerificationDecision(resp)
+	if ok && truncated {
+		truncRecoveredCount++
+	}
+	if !ok {
+		var repairErr error
+		reDecision, ok, _, repairErr = retryVerificationDecisionWithSource(requestCtx, a.llm, reMessages, resp)
+		if repairErr != nil {
+			return firstPassFinding, "", nil, FindingInput{}, repairedCount, truncRecoveredCount, false, repairErr
+		}
+		if ok {
+			repairedCount++
+			if truncated {
+				truncRecoveredCount++
+			}
+		} else if ctx.Err() != nil {
+			return firstPassFinding, "", nil, FindingInput{}, repairedCount, truncRecoveredCount, false, ctx.Err()
+		} else {
+			firstPassFinding.RepositoryEvidence = supplementedEvidence
+			return firstPassFinding, "", nil, FindingInput{}, repairedCount, truncRecoveredCount, false, nil
+		}
+	}
+
+	reReviewExpanded := withImmutableFindingEvidence(expanded, []FindingInput{reReviewSeed})
+	reDecision = enforceConfirmationContract(reReviewSeed, reDecision)
+	boundNodes := bindIndependentDecisionNodes(reReviewSeed, reDecision)
+	reVerified := applyFindingVerificationDecision(independentDecisionBase(reReviewSeed), reDecision, reReviewExpanded, false)
+	reVerified.ChainNodes = boundNodes
+	if firstPassFinding.EvidenceRecovery != nil {
+		trace := cloneEvidenceRecoveryTrace(firstPassFinding.EvidenceRecovery)
+		trace.Steps = append(trace.Steps, EvidenceRecoveryStep{
+			Round:           len(trace.Steps) + 1,
+			RepairKind:      "host_source_supplementation",
+			AddedReferences: addedCount,
+			Outcome:         normalizeVerificationStatus(reDecision.VerificationStatus),
+		})
+		if normalizeVerificationStatus(reDecision.VerificationStatus) == "confirmed" || normalizeVerificationStatus(reDecision.VerificationStatus) == "rejected" {
+			trace.Blocked = false
+			trace.StopReason = "decision_reached"
+			trace.PendingRequests = nil
+			trace.RemainingGaps = nil
+		}
+		reVerified.EvidenceRecovery = trace
+	}
+	reVerified, reOutcome := tightenFindingInputForCoverage(reVerified, reReviewExpanded)
+	return reVerified, reOutcome, reMessages, rePromptFinding, repairedCount, truncRecoveredCount, true, nil
 }

@@ -54,6 +54,13 @@ func runSandboxToolsScan(db *gorm.DB, task *models.ScanTask, codePath, language 
 		}
 	}
 
+	findings := collectSandboxToolFindings(db, task, codePath, results)
+
+	log.Printf("[Scan %s] 沙箱工具扫描完成，共发现 %d 个问题", task.ID, len(findings))
+	return findings
+}
+
+func collectSandboxToolFindings(db *gorm.DB, task *models.ScanTask, codePath string, results []sandbox.ToolScanResult) []models.Finding {
 	var findings []models.Finding
 	for _, result := range results {
 		if isScanCancelled(db, task.ID) {
@@ -61,8 +68,8 @@ func runSandboxToolsScan(db *gorm.DB, task *models.ScanTask, codePath, language 
 		}
 		log.Printf("[Scan %s] 工具 %s: success=%v, findings=%d, error=%s",
 			task.ID, result.Tool, result.Success, len(result.Findings), result.Error)
-		if strings.TrimSpace(result.Error) != "" {
-			recordScanWarning(db, task, fmt.Sprintf("沙箱工具 %s 未成功完成：%s", result.Tool, firstNonEmpty(result.Error, "进程返回非零退出码")))
+		if !result.Success || strings.TrimSpace(result.Error) != "" {
+			recordScanWarning(db, task, fmt.Sprintf("沙箱工具 %s 未成功完成：%s", result.Tool, firstNonEmpty(strings.TrimSpace(result.Error), "进程未成功完成（无详细错误输出）")))
 		}
 
 		for _, tf := range result.Findings {
@@ -73,8 +80,6 @@ func runSandboxToolsScan(db *gorm.DB, task *models.ScanTask, codePath, language 
 			findings = append(findings, modelFindingFromExternalTool(task, codePath, result, tf))
 		}
 	}
-
-	log.Printf("[Scan %s] 沙箱工具扫描完成，共发现 %d 个问题", task.ID, len(findings))
 	return findings
 }
 
@@ -98,7 +103,7 @@ func recordSandboxToolRunEvent(db *gorm.DB, task *models.ScanTask, codePath, sco
 		}
 		return
 	}
-	success := strings.TrimSpace(event.Result.Error) == ""
+	success := event.Result.Success && strings.TrimSpace(event.Result.Error) == ""
 	status := "completed"
 	if !success {
 		status = "failed"
@@ -113,7 +118,7 @@ func recordSandboxToolRunEvent(db *gorm.DB, task *models.ScanTask, codePath, sco
 		message += fmt.Sprintf("，按源码策略跳过构建产物/依赖路径=%d（不计为已扫描）", len(event.Result.ExcludedPaths))
 	}
 	if !success {
-		message += "，错误=" + event.Result.Error
+		message += "，错误=" + firstNonEmpty(strings.TrimSpace(event.Result.Error), "进程未成功完成（无详细错误输出）")
 	}
 	log.Printf("[Scan %s] %s", task.ID, message)
 	metadata := map[string]interface{}{

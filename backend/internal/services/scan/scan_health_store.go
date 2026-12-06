@@ -73,7 +73,7 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 			}
 			if candidate != nil {
 				before := collectScanHealthFacts(*candidate)
-				if isHealthyBaselineChains(prior.Status, before.chains) {
+				if isHealthyBaselineTask(prior, before.chains) {
 					return candidate
 				}
 			}
@@ -105,6 +105,9 @@ func loadPriorScanHealthCandidate(db *gorm.DB, task *models.ScanTask, prior mode
 }
 
 func priorTaskHealthyFromMetrics(prior models.ScanTask) (healthy bool, decided bool) {
+	if taskHasBaselineExecutionDegradation(prior) {
+		return false, true
+	}
 	raw := strings.TrimSpace(prior.QualityMetricsJSON)
 	if raw == "" {
 		return false, false
@@ -128,10 +131,10 @@ func priorTaskHealthyFromMetrics(prior models.ScanTask) (healthy bool, decided b
 	if hasChains && len(chainsRaw) > 0 && string(chainsRaw) != "null" {
 		var chains ScanHealthChains
 		if json.Unmarshal(chainsRaw, &chains) == nil {
-			return isHealthyBaselineChains(prior.Status, chains), true
+			return isHealthyBaselineTask(prior, chains), true
 		}
 	}
-	return strings.EqualFold(strings.TrimSpace(prior.Status), "completed"), true
+	return isHealthyBaselineTask(prior, ScanHealthChains{}), true
 }
 
 // recordScanHealth builds the report when an agent scan finishes and stores

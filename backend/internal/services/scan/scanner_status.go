@@ -155,12 +155,6 @@ func failScan(db *gorm.DB, task *models.ScanTask, errMsg string) {
 		markScanCancelled(db, task)
 		return
 	}
-	if task != nil {
-		var project models.Project
-		if err := db.First(&project, "id = ?", task.ProjectID).Error; err == nil {
-			cleanupUploadedSourceAfterScan(db, &project)
-		}
-	}
 	completedAt := time.Now()
 	failure := db.Model(&models.ScanTask{}).Where("id = ? AND status NOT IN ?", task.ID, scanStoppedStatuses).Updates(map[string]interface{}{
 		"status":       "failed",

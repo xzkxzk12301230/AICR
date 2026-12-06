@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -594,6 +595,8 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	}
 
 	finishPlan()
+	var stageDegradedMu sync.Mutex
+	var stageDegradedErr *StageGatewayDegradedError
 	agentOutputs, err := orchestrator.Run(ctx, input, func(event ai.Event) {
 		eventMessage := compactAIEventMessage(event)
 		if notice, ok := event.Metadata["business_chain_external_notice"].(string); ok && strings.TrimSpace(notice) != "" {
@@ -617,6 +620,18 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			}
 			recordAgentCheckpoint(db, task.ID, firstNonEmpty(event.Agent, "orchestrator"), firstNonEmpty(event.Agent, "Agent Orchestrator"), "agent_stage_resume", event.Iter, resumeState)
 		}
+		if event.Partial {
+			if degraded := detectStageGatewayDegradation(event); degraded != nil {
+				stageDegradedMu.Lock()
+				if stageDegradedErr == nil {
+					stageDegradedErr = degraded
+					log.Printf("[Scan %s] AI stage gateway failure-rate guard triggered (%s failed=%d/%d): %s",
+						task.ID, degraded.Stage, degraded.Failed, degraded.Planned, degraded.Detail)
+					cancel()
+				}
+				stageDegradedMu.Unlock()
+			}
+		}
 	})
 	recordAgentCheckpoint(db, task.ID, "evidence_prefetch", "Deterministic Evidence Prefetch", "verification", prefetcher.Stats()["findings_enriched"], map[string]interface{}{"version": evidencePrefetchVersion, "stats": prefetcher.Stats()})
 	// Release large repository indexes and source chunk slices before finalization.
@@ -626,7 +641,10 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 	semanticIndex = nil
 	prefetcher = nil
 	goruntime.GC()
-	if err == nil {
+	stageDegradedMu.Lock()
+	latchedStageDegraded := stageDegradedErr
+	stageDegradedMu.Unlock()
+	if err == nil && latchedStageDegraded == nil {
 		recordEntryCoverage(db, task, entryReport)
 		if continuation := scheduleCoverageContinuation(db, task, sourceCoverage.UncoveredFiles, sourceCoverage.UncoveredReasons); continuation.Files > 0 {
 			recordAgentCheckpoint(db, task.ID, "coverage_continuation", "Coverage Continuation", "analysis_telemetry", continuation.Files, map[string]interface{}{"decision": continuation})
@@ -652,10 +670,24 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 		}
 	}
 	if fatalErr != nil {
+		var cooldownErr *ai.ProviderCooldownError
+		if errors.As(fatalErr, &cooldownErr) {
+			log.Printf("[Scan %s] AI agent provider circuit breaker open (%s): %v", task.ID, firstNonEmpty(cooldownErr.Kind, "rate_limit"), fatalErr)
+			return nil, fatalErr
+		}
 		log.Printf("[Scan %s] AI agent provider authentication/authorization failed: %v", task.ID, fatalErr)
 		return nil, fmt.Errorf("LLM provider request denied：请结合原始状态码检查凭据、账号额度、网关策略及上游响应后重新扫描：%w", fatalErr)
 	}
+	if latchedStageDegraded != nil && !activeScanCancelled(task) && !isScanCancelled(db, task.ID) {
+		log.Printf("[Scan %s] AI agent stage gateway degraded (%s %d/%d): %v", task.ID, latchedStageDegraded.Stage, latchedStageDegraded.Failed, latchedStageDegraded.Planned, latchedStageDegraded)
+		return nil, latchedStageDegraded
+	}
 	if err != nil {
+		var cooldownErr *ai.ProviderCooldownError
+		if errors.As(err, &cooldownErr) {
+			log.Printf("[Scan %s] AI agent provider circuit breaker open (%s): %v", task.ID, firstNonEmpty(cooldownErr.Kind, "rate_limit"), err)
+			return nil, cooldownErr
+		}
 		log.Printf("[Scan %s] AI agent scan failed: %v", task.ID, err)
 		return nil, err
 	}
@@ -900,6 +932,10 @@ func agentStageChineseName(agent string) string {
 		return "侦察阶段"
 	case "scanner":
 		return "扫描阶段"
+	case "business_chain_audit", "business_chain":
+		return "独立业务链审计阶段"
+	case "scanner_perspective", "perspective":
+		return "专项视角扫描阶段"
 	case "analyzer":
 		return "分析阶段"
 	case "confirmer":
@@ -908,6 +944,422 @@ func agentStageChineseName(agent string) string {
 		return "报告阶段"
 	default:
 		return "Agent 阶段"
+	}
+}
+
+const (
+	stageGatewayDegradedMinPlanned   = 10
+	stageGatewayDegradedMinFailed    = 4
+	stageGatewayDegradedMaxFailRatio = 0.15
+)
+
+func exceedsStageGatewayDegradedThreshold(requestFailed, planned int) bool {
+	return planned >= stageGatewayDegradedMinPlanned &&
+		requestFailed >= stageGatewayDegradedMinFailed &&
+		float64(requestFailed)/float64(planned) > stageGatewayDegradedMaxFailRatio
+}
+
+func extractStageMetaInt(meta map[string]interface{}, keys ...string) int {
+	if meta == nil {
+		return 0
+	}
+	for _, key := range keys {
+		raw, exists := meta[key]
+		if !exists || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case int:
+			if v > 0 {
+				return v
+			}
+		case int64:
+			if v > 0 {
+				return int(v)
+			}
+		case float64:
+			if int(v) > 0 {
+				return int(v)
+			}
+		case json.Number:
+			if parsed, err := strconv.Atoi(v.String()); err == nil && parsed > 0 {
+				return parsed
+			}
+		case string:
+			if parsed, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && parsed > 0 {
+				return parsed
+			}
+		}
+	}
+	return 0
+}
+
+func extractStageSubMap(meta map[string]interface{}, key string) map[string]interface{} {
+	if meta == nil {
+		return nil
+	}
+	if sub, ok := meta[key].(map[string]interface{}); ok {
+		return sub
+	}
+	return nil
+}
+
+func extractStageIntMap(meta map[string]interface{}, key string) (map[string]int, bool) {
+	if meta == nil {
+		return nil, false
+	}
+	raw, exists := meta[key]
+	if !exists || raw == nil {
+		return nil, false
+	}
+	switch typed := raw.(type) {
+	case map[string]int:
+		return typed, true
+	case map[string]interface{}:
+		converted := make(map[string]int, len(typed))
+		for k, v := range typed {
+			converted[k] = extractStageMetaInt(map[string]interface{}{"v": v}, "v")
+		}
+		return converted, true
+	default:
+		return nil, false
+	}
+}
+
+func extractStagePartialReasons(meta map[string]interface{}) []string {
+	if meta == nil {
+		return nil
+	}
+	var out []string
+	switch values := meta["partial_reasons"].(type) {
+	case []string:
+		for _, v := range values {
+			if trimmed := strings.TrimSpace(v); trimmed != "" {
+				out = append(out, trimmed)
+			}
+		}
+	case []interface{}:
+		for _, raw := range values {
+			if v, ok := raw.(string); ok {
+				if trimmed := strings.TrimSpace(v); trimmed != "" {
+					out = append(out, trimmed)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func isStageRequestFailureReason(reason string) bool {
+	trimmed := strings.TrimSpace(reason)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	for _, nonTransport := range []string{
+		"截断了已缩减到最小范围",
+		"输出被截断",
+		"判定输出无效",
+		"未通过证据约束",
+		"invalid_decision",
+		"invalid_evidence",
+		"perspective response truncated",
+		"missing chain role",
+	} {
+		if strings.Contains(lower, nonTransport) {
+			return false
+		}
+	}
+	if strings.Contains(trimmed, "独立业务链审计任务未完成") {
+		return false
+	}
+	for _, marker := range []string{
+		"请求失败",
+		"请求执行失败",
+		"批次执行失败",
+		"并行执行失败",
+		"文件批次 ",
+		"并行批次 ",
+		"request failed",
+		"request_error",
+		"request_failed",
+		"gateway_or_transport",
+		"provider_timeout",
+		"provider_error",
+		"queue_stalled",
+		"llm_provider_cooldown",
+		"llm error ",
+		"claude error ",
+		"gemini error ",
+		"api 错误 ",
+		"http 50",
+		"http 52",
+		"http error 5",
+		"status=5",
+		"类别=gateway",
+		"类别=rate_limit",
+		"类别=timeout",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"connection reset",
+		"connection refused",
+		"no such host",
+		"tls handshake timeout",
+		"unexpected eof",
+		"broken pipe",
+		"client.timeout",
+		"context deadline exceeded",
+		"awaiting headers",
+		"read timeout",
+		"sse 读取中断",
+		"无可用渠道",
+		"负载已饱和",
+		"no available channel",
+		"too many requests",
+		"rate limit",
+		"empty response",
+	} {
+		if strings.Contains(lower, strings.ToLower(marker)) {
+			return true
+		}
+	}
+	return false
+}
+
+func countStageRequestFailuresFromMeta(meta map[string]interface{}) int {
+	if fc, hasFC := extractStageIntMap(meta, "failure_categories"); hasFC {
+		return fc["request_error"]
+	}
+	if cat, ok := meta["failure_category"].(string); ok && strings.TrimSpace(cat) != "" {
+		if strings.EqualFold(strings.TrimSpace(cat), "request_error") {
+			return max(1, extractStageMetaInt(meta, "failed_batches", "failed_inputs"))
+		}
+		return 0
+	}
+	if reasons := extractStagePartialReasons(meta); len(reasons) > 0 {
+		count := 0
+		for _, r := range reasons {
+			if isStageRequestFailureReason(r) {
+				count++
+			}
+		}
+		return count
+	}
+	return extractStageMetaInt(meta, "failed_batches", "failed_inputs")
+}
+
+func allScannerSourceReasonsPureTruncation(reasons []string) bool {
+	sourceReasons := 0
+	truncReasons := 0
+	for _, r := range reasons {
+		if strings.Contains(r, "独立业务链审计任务未完成") || strings.Contains(r, "专项视角补扫") {
+			continue
+		}
+		sourceReasons++
+		if strings.Contains(r, "截断了已缩减到最小范围") {
+			truncReasons++
+		}
+	}
+	return sourceReasons > 0 && sourceReasons == truncReasons
+}
+
+func allPerspectiveErrorSamplesTruncated(perspMap map[string]interface{}) bool {
+	if perspMap == nil {
+		return false
+	}
+	var samples []string
+	switch v := perspMap["error_sample"].(type) {
+	case []string:
+		samples = v
+	case []interface{}:
+		for _, item := range v {
+			if s, ok := item.(string); ok {
+				samples = append(samples, s)
+			}
+		}
+	}
+	if len(samples) == 0 {
+		return false
+	}
+	for _, s := range samples {
+		if !strings.Contains(strings.ToLower(s), "perspective response truncated") {
+			return false
+		}
+	}
+	return true
+}
+
+func summarizeDegradedStageDetail(event ai.Event) string {
+	reasons := extractStagePartialReasons(event.Metadata)
+	if len(reasons) > 0 {
+		limit := min(2, len(reasons))
+		return truncateUTF8Text(strings.Join(reasons[:limit], "；"), 400, "...")
+	}
+	if msg := strings.TrimSpace(event.Message); msg != "" {
+		return truncateUTF8Text(msg, 400, "...")
+	}
+	return ""
+}
+
+// detectStageGatewayDegradation inspects partial stage completion events and
+// triggers a fast scan abort ONLY when genuine transport/gateway/request
+// failures exceed 15% (with planned >= 10 and failed >= 4). Semantic
+// needs_review, inconclusive, source_not_in_scan, and invalid JSON/evidence
+// outcomes never trigger this guard.
+func detectStageGatewayDegradation(event ai.Event) *StageGatewayDegradedError {
+	if !event.Partial {
+		return nil
+	}
+	meta := event.Metadata
+	agent := strings.ToLower(strings.TrimSpace(event.Agent))
+
+	// 1. Business Chain Audit (nested in scanner metadata or flat keys).
+	if bcMap := extractStageSubMap(meta, "business_chain_audit"); bcMap != nil {
+		bcPlanned := extractStageMetaInt(bcMap, "planned")
+		bcReqFailed := 0
+		if incCounts, hasInc := extractStageIntMap(bcMap, "incomplete_reason_counts"); hasInc {
+			bcReqFailed = incCounts["request"]
+		} else {
+			bcReqFailed = extractStageMetaInt(bcMap, "execution_failed_count")
+		}
+		if exceedsStageGatewayDegradedThreshold(bcReqFailed, bcPlanned) {
+			return &StageGatewayDegradedError{
+				Stage:   "business_chain_audit",
+				Failed:  bcReqFailed,
+				Planned: bcPlanned,
+				Detail:  summarizeDegradedStageDetail(event),
+			}
+		}
+	} else if bcPlanned := extractStageMetaInt(meta, "business_chain_planned"); bcPlanned > 0 {
+		bcReqFailed := extractStageMetaInt(meta, "business_chain_request_failed", "business_chain_execution_failed")
+		if exceedsStageGatewayDegradedThreshold(bcReqFailed, bcPlanned) {
+			return &StageGatewayDegradedError{
+				Stage:   "business_chain_audit",
+				Failed:  bcReqFailed,
+				Planned: bcPlanned,
+				Detail:  summarizeDegradedStageDetail(event),
+			}
+		}
+	}
+
+	switch agent {
+	case "scanner":
+		plannedInputs := extractStageMetaInt(meta, "planned_inputs")
+		failedInputs := extractStageMetaInt(meta, "failed_inputs")
+		reasons := extractStagePartialReasons(meta)
+		if plannedInputs > 0 && failedInputs > 0 && !allScannerSourceReasonsPureTruncation(reasons) {
+			if exceedsStageGatewayDegradedThreshold(failedInputs, plannedInputs) {
+				return &StageGatewayDegradedError{
+					Stage:   "scanner",
+					Failed:  failedInputs,
+					Planned: plannedInputs,
+					Detail:  summarizeDegradedStageDetail(event),
+				}
+			}
+		}
+		if totalBatches := extractStageMetaInt(meta, "total_batches", "parallel_batches"); totalBatches > 0 {
+			reqFailed := countStageRequestFailuresFromMeta(meta)
+			if exceedsStageGatewayDegradedThreshold(reqFailed, totalBatches) {
+				return &StageGatewayDegradedError{
+					Stage:   "scanner",
+					Failed:  reqFailed,
+					Planned: totalBatches,
+					Detail:  summarizeDegradedStageDetail(event),
+				}
+			}
+		}
+		if perspMap := extractStageSubMap(meta, "perspective_passes"); perspMap != nil {
+			pPlanned := extractStageMetaInt(perspMap, "planned_requests")
+			pFailed := extractStageMetaInt(perspMap, "failed_requests")
+			pRedundant := extractStageMetaInt(perspMap, "degraded_redundant_samples")
+			if pRedundant == 0 && !allPerspectiveErrorSamplesTruncated(perspMap) && exceedsStageGatewayDegradedThreshold(pFailed, pPlanned) {
+				return &StageGatewayDegradedError{
+					Stage:   "scanner_perspective",
+					Failed:  pFailed,
+					Planned: pPlanned,
+					Detail:  summarizeDegradedStageDetail(event),
+				}
+			}
+		}
+		return nil
+
+	case "analyzer":
+		if len(event.Snapshot) > 0 {
+			candPlanned := extractStageMetaInt(meta, "candidates_after_clustering")
+			if candPlanned <= 0 {
+				bypassed := extractStageMetaInt(meta, "deterministic_tool_findings_bypassed") + extractStageMetaInt(meta, "resumed_candidates")
+				candPlanned = max(0, len(event.Snapshot)-bypassed)
+			}
+			candReqFailed := 0
+			for _, f := range event.Snapshot {
+				if containsAnyString(f.MissingEvidence, "analyzer_request_failed", "evidence_closure_incomplete:request_failed") {
+					candReqFailed++
+				}
+			}
+			if exceedsStageGatewayDegradedThreshold(candReqFailed, candPlanned) {
+				return &StageGatewayDegradedError{
+					Stage:   "analyzer",
+					Failed:  candReqFailed,
+					Planned: candPlanned,
+					Detail:  summarizeDegradedStageDetail(event),
+				}
+			}
+		}
+		if plannedBatches := extractStageMetaInt(meta, "total_batches", "pipeline_batches", "planned_inputs"); plannedBatches > 0 {
+			batchReqFailed := countStageRequestFailuresFromMeta(meta)
+			if exceedsStageGatewayDegradedThreshold(batchReqFailed, plannedBatches) {
+				return &StageGatewayDegradedError{
+					Stage:   "analyzer",
+					Failed:  batchReqFailed,
+					Planned: plannedBatches,
+					Detail:  summarizeDegradedStageDetail(event),
+				}
+			}
+		}
+		return nil
+
+	case "confirmer":
+		reviewed := extractStageMetaInt(meta, "reviewed", "total_batches", "planned_inputs")
+		reqFailed := 0
+		if fc, hasFC := extractStageIntMap(meta, "failure_categories"); hasFC {
+			reqFailed = fc["request_error"]
+		} else {
+			snapReqFailed := 0
+			snapParallelErr := 0
+			for _, f := range event.Snapshot {
+				if containsAnyString(f.MissingEvidence, "confirmer_request_failed", "confirmer_parallel_failed", "evidence_closure_incomplete:request_failed") {
+					snapReqFailed++
+				}
+				if containsAnyString(f.MissingEvidence, "confirmer_parallel_failed") {
+					snapParallelErr++
+				}
+			}
+			reviewed += snapParallelErr
+			reqFailed = max(snapReqFailed, countStageRequestFailuresFromMeta(meta))
+		}
+		if exceedsStageGatewayDegradedThreshold(reqFailed, reviewed) {
+			return &StageGatewayDegradedError{
+				Stage:   "confirmer",
+				Failed:  reqFailed,
+				Planned: reviewed,
+				Detail:  summarizeDegradedStageDetail(event),
+			}
+		}
+		return nil
+
+	default:
+		planned := extractStageMetaInt(meta, "total_batches", "planned_inputs")
+		reqFailed := countStageRequestFailuresFromMeta(meta)
+		if exceedsStageGatewayDegradedThreshold(reqFailed, planned) {
+			return &StageGatewayDegradedError{
+				Stage:   firstNonEmpty(agent, "analysis"),
+				Failed:  reqFailed,
+				Planned: planned,
+				Detail:  summarizeDegradedStageDetail(event),
+			}
+		}
+		return nil
 	}
 }
 

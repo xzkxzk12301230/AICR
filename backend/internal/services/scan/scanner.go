@@ -364,6 +364,11 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 			failScanWithProviderCooldown(db, task, cooldownErr)
 			return
 		}
+		var stageDegradedErr *StageGatewayDegradedError
+		if errors.As(err, &stageDegradedErr) {
+			failScanWithStageGatewayDegraded(db, task, stageDegradedErr)
+			return
+		}
 		failScan(db, task, err.Error())
 		return
 	}
@@ -559,6 +564,36 @@ func cleanupUploadedSourceAfterCompletion(db *gorm.DB, task *models.ScanTask, pr
 
 var rateLimitedProjectPreservation sync.Map
 
+// StageGatewayDegradedError indicates an AI stage experienced excessive
+// transport/gateway/request failures (>15% with planned>=10 and failed>=4) and
+// aborted downstream execution to prevent a polluted warning baseline while
+// preserving completed checkpoints for later resume.
+type StageGatewayDegradedError struct {
+	Stage   string
+	Failed  int
+	Planned int
+	Detail  string
+}
+
+func (e *StageGatewayDegradedError) Error() string {
+	if e == nil {
+		return "AI 阶段网关/请求失败率超过阈值"
+	}
+	pct := 0.0
+	if e.Planned > 0 {
+		pct = float64(e.Failed) * 100.0 / float64(e.Planned)
+	}
+	msg := fmt.Sprintf("AI %s网关/请求失败率超过阈值（失败 %d/%d，%.1f%% > 15%%）", agentStageChineseName(e.Stage), e.Failed, e.Planned, pct)
+	if detail := strings.TrimSpace(e.Detail); detail != "" {
+		msg += "：" + detail
+	}
+	return msg
+}
+
+func (e *StageGatewayDegradedError) IsFatalLLMProviderError() bool {
+	return e != nil
+}
+
 func formatProviderCooldownDurationText(reportedSeconds int, cooldown time.Duration) string {
 	secs := reportedSeconds
 	if secs <= 0 && cooldown > 0 {
@@ -586,6 +621,12 @@ func formatProviderCooldownScanError(cooldownErr *ai.ProviderCooldownError) stri
 	if cooldownErr.Cause != nil {
 		causeText = "；上游详情：" + strings.TrimSpace(cooldownErr.Cause.Error())
 	}
+	if cooldownErr.Kind == "gateway_outage" {
+		return fmt.Sprintf(
+			"模型网关连续出现上游故障/连接异常，请求失败率超过熔断阈值（provider=%s, model=%s，熔断冷却窗口 %s）；已快速中止扫描并完整保留所有已完成的审计检查点（agent_checkpoints）与上传源码，待上游恢复后重新运行或继续即可从已保存检查点自动续跑%s",
+			provider, model, formatProviderCooldownDurationText(0, cooldownErr.Cooldown), causeText,
+		)
+	}
 	if cooldownErr.ReportedSeconds > 0 {
 		return fmt.Sprintf(
 			"模型服务商触发长周期 429 限流熔断（provider=%s, model=%s，上游返回冷却时间 %s）；已快速中止扫描并完整保留所有已完成的审计检查点（agent_checkpoints），待上游冷却结束后重新运行即可从已保存检查点自动续跑%s",
@@ -598,11 +639,28 @@ func formatProviderCooldownScanError(cooldownErr *ai.ProviderCooldownError) stri
 	)
 }
 
-func failScanWithProviderCooldown(db *gorm.DB, task *models.ScanTask, cooldownErr *ai.ProviderCooldownError) {
+func formatStageGatewayDegradedScanError(degradedErr *StageGatewayDegradedError) string {
+	if degradedErr == nil {
+		return "AI 阶段网关/请求失败率超过阈值；已中止扫描以避免生成不完整的污染基线，并完整保留所有已完成的审计检查点（agent_checkpoints），待上游恢复后即可从已保存检查点自动续跑。"
+	}
+	pct := 0.0
+	if degradedErr.Planned > 0 {
+		pct = float64(degradedErr.Failed) * 100.0 / float64(degradedErr.Planned)
+	}
+	detailText := ""
+	if detail := strings.TrimSpace(degradedErr.Detail); detail != "" {
+		detailText = "；阶段详情：" + detail
+	}
+	return fmt.Sprintf(
+		"AI %s网关/请求失败率超过阈值（请求失败 %d/%d，%.1f%% > 15%%）；已中止扫描以避免生成污染基线，并完整保留所有已完成的审计检查点（agent_checkpoints）与上传源码，待上游恢复后继续即可从已保存检查点自动续跑%s",
+		agentStageChineseName(degradedErr.Stage), degradedErr.Failed, degradedErr.Planned, pct, detailText,
+	)
+}
+
+func failScanPreservingCheckpoints(db *gorm.DB, task *models.ScanTask, phase, errMsg string) {
 	if task == nil {
 		return
 	}
-	errMsg := formatProviderCooldownScanError(cooldownErr)
 	if strings.TrimSpace(task.ProjectID) != "" {
 		rateLimitedProjectPreservation.Store(task.ProjectID, true)
 		defer rateLimitedProjectPreservation.Delete(task.ProjectID)
@@ -613,18 +671,30 @@ func failScanWithProviderCooldown(db *gorm.DB, task *models.ScanTask, cooldownEr
 	}
 	if db != nil {
 		_ = db.Model(&models.ScanTask{}).Where("id = ? AND status = ?", task.ID, "failed").Updates(map[string]interface{}{
-			"phase":     "provider_rate_limited",
+			"phase":     phase,
 			"error_msg": errMsg,
 		}).Error
 	}
-	task.Phase = "provider_rate_limited"
+	task.Phase = phase
 	task.ErrorMsg = errMsg
 	events.PublishScanEvent(context.Background(), task.ID, map[string]interface{}{
 		"event":   "failed",
 		"status":  "failed",
-		"phase":   "provider_rate_limited",
+		"phase":   phase,
 		"message": errMsg,
 	})
+}
+
+func failScanWithProviderCooldown(db *gorm.DB, task *models.ScanTask, cooldownErr *ai.ProviderCooldownError) {
+	phase := "provider_rate_limited"
+	if cooldownErr != nil && cooldownErr.Kind == "gateway_outage" {
+		phase = "provider_gateway_degraded"
+	}
+	failScanPreservingCheckpoints(db, task, phase, formatProviderCooldownScanError(cooldownErr))
+}
+
+func failScanWithStageGatewayDegraded(db *gorm.DB, task *models.ScanTask, degradedErr *StageGatewayDegradedError) {
+	failScanPreservingCheckpoints(db, task, "provider_gateway_degraded", formatStageGatewayDegradedScanError(degradedErr))
 }
 
 func cleanupUploadedSourceAfterScan(db *gorm.DB, project *models.Project) {

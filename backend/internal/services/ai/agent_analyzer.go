@@ -361,7 +361,10 @@ Return a JSON array.`, string(findingsJSON))
 		return nil, retryErr
 	}
 	validationInput = withImmutableFindingEvidence(validationInput, confirmed)
-	confirmed, tighteningCounts := tightenFindingInputsForCoverage(confirmed, validationInput)
+	confirmed, tighteningCounts, tightenErr := a.tightenAndRepairBatchFindingsForCoverage(ctx, validationInput, confirmed, resp)
+	if tightenErr != nil {
+		return nil, tightenErr
+	}
 
 	summary := fmt.Sprintf("分析完成，验证 %d 个发现（%s）", len(confirmed), agentVerificationSummary(confirmed))
 	if tightened := formatVerificationTighteningCounts(tighteningCounts); tightened != "" {
@@ -793,8 +796,26 @@ Finding:
 			}
 		}
 	}
+	preTightenFinding := finding
+	preTightenDecision := decision
 	var tighteningOutcome string
-	decision, tighteningOutcome = tightenVerificationDecisionForCoverage(finding, decision, validationInput)
+	decision, tighteningOutcome = tightenVerificationDecisionForCoverage(preTightenFinding, decision, validationInput)
+	singleShotFieldRepairAttempted := false
+	singleShotFieldRepairRecovered := false
+	if shouldAttemptSingleShotConfirmationFieldRepair(preTightenFinding, preTightenDecision, tighteningOutcome, validationInput, resp) && ctx.Err() == nil {
+		singleShotFieldRepairAttempted = true
+		repairedFinding, repairedDecision, repairedOK, repairErr := a.executeSingleShotConfirmationFieldRepair(ctx, validationInput, messages, preTightenFinding, preTightenDecision)
+		if repairErr != nil {
+			return nil, repairErr
+		}
+		finding = repairedFinding
+		if repairedOK {
+			validationInput = withImmutableFindingEvidence(validationInput, []FindingInput{finding})
+			preTightenFinding = finding
+			decision, tighteningOutcome = tightenVerificationDecisionForCoverage(preTightenFinding, repairedDecision, validationInput)
+			singleShotFieldRepairRecovered = tighteningOutcome != "incomplete_confirmation_downgraded"
+		}
+	}
 	verified := applyFindingVerificationDecision(finding, decision, validationInput, true)
 	normalized, validationErrors := validateFindingInputs([]FindingInput{verified}, validationInput)
 	if len(normalized) == 0 && len(validationErrors) == 0 {
@@ -837,7 +858,9 @@ Finding:
 		}
 		return singleFindingAnalysisFailure(finding, reason, "invalid_evidence"), nil
 	}
-	verified = mergeVerificationUpdate(finding, normalized[0])
+	baseForMerge := finding
+	baseForMerge.EvidenceRecovery = verified.EvidenceRecovery
+	verified = mergeVerificationUpdate(baseForMerge, normalized[0])
 	tighteningCounts := map[string]int{}
 	if tighteningOutcome != "" && tighteningOutcome != "unchanged" && tighteningOutcome != "not_applicable" {
 		tighteningCounts[tighteningOutcome] = 1
@@ -845,6 +868,12 @@ Finding:
 	metadata := attachVerificationTighteningMetadata(map[string]interface{}{"single_finding_contract": true}, tighteningCounts, validationInput)
 	if strings.Contains(tighteningOutcome, "downgraded") {
 		metadata["decision_downgraded"] = true
+	}
+	if singleShotFieldRepairAttempted {
+		metadata["single_shot_field_repair_attempted"] = true
+		if singleShotFieldRepairRecovered {
+			metadata["single_shot_field_repair_recovered"] = true
+		}
 	}
 	if decisionRepaired {
 		metadata["decision_format_repaired"] = true
@@ -866,6 +895,13 @@ Finding:
 		// A malformed confirmation is an unfinished verification, not evidence
 		// of safety. Preserve it through the sink gate and route it to rerun.
 		appendFindingMissingEvidenceKey(&verified, "automated_verification_incomplete")
+		if verified.EvidenceRecovery != nil {
+			trace := cloneEvidenceRecoveryTrace(verified.EvidenceRecovery)
+			if trace.StopReason == "decision_reached" {
+				trace.StopReason = "incomplete_verification_fields"
+			}
+			verified.EvidenceRecovery = trace
+		}
 		verified.VerificationReason = strings.TrimSpace(firstNonEmpty(
 			verified.VerificationReason,
 			"模型证据结构不完整，需人工复核。",
@@ -1381,4 +1417,270 @@ func analyzerFindingBatches(llm LLMAdapter, input AgentInput) [][]FindingInput {
 		batches = append(batches, current)
 	}
 	return batches
+}
+
+func hasOutputRepairStep(trace *EvidenceRecoveryTrace) bool {
+	if trace == nil {
+		return false
+	}
+	for _, step := range trace.Steps {
+		if step.RepairKind == "output_repair" {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAnyEvaluatedVerificationFacet(d findingVerificationDecision) bool {
+	for _, v := range []string{
+		normalizeVerificationFacet(d.ExternalControllability, false),
+		normalizeVerificationFacet(d.VariableConnectivity, false),
+		normalizeVerificationFacet(d.DangerousCall, false),
+	} {
+		if v != "" && v != "unknown" {
+			return true
+		}
+	}
+	def := normalizeVerificationFacet(d.DefenseEffectiveness, true)
+	return def != "" && def != "unknown"
+}
+
+func rawResponseMentionsVerificationFacet(raw string) bool {
+	lower := strings.ToLower(raw)
+	for _, key := range []string{
+		"external_controllability", "externalcontrollability",
+		"variable_connectivity", "variableconnectivity",
+		"dangerous_call", "dangerouscall",
+		"defense_effectiveness", "defenseeffectiveness",
+	} {
+		if strings.Contains(lower, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func shouldAttemptSingleShotConfirmationFieldRepair(
+	finding FindingInput,
+	preTightenDecision findingVerificationDecision,
+	tighteningOutcome string,
+	input AgentInput,
+	rawResponse string,
+) bool {
+	if tighteningOutcome != "incomplete_confirmation_downgraded" {
+		return false
+	}
+	if hasOutputRepairStep(finding.EvidenceRecovery) {
+		return false
+	}
+	return finding.RepositoryEvidence != nil ||
+		input.ResolveFindingEvidence != nil ||
+		hasAnyEvaluatedVerificationFacet(preTightenDecision) ||
+		rawResponseMentionsVerificationFacet(rawResponse)
+}
+
+func recordSingleShotOutputRepairStep(
+	finding FindingInput,
+	repairErrors []string,
+	outcome string,
+	truncated bool,
+) FindingInput {
+	trace := cloneEvidenceRecoveryTrace(finding.EvidenceRecovery)
+	if trace == nil {
+		trace = &EvidenceRecoveryTrace{
+			Version:    EvidenceRecoveryPolicy,
+			Stage:      string(AgentAnalyzer),
+			Mode:       "confirmation_field_repair",
+			StopReason: "decision_reached",
+		}
+	} else if !trace.Blocked && trace.StopReason == "" {
+		trace.StopReason = "decision_reached"
+	}
+	trace.Steps = append(trace.Steps, EvidenceRecoveryStep{
+		Round:            len(trace.Steps) + 1,
+		RepairKind:       "output_repair",
+		ValidationErrors: append([]string(nil), repairErrors...),
+		Outcome:          outcome,
+		OutputTruncated:  truncated,
+	})
+	finding.EvidenceRecovery = trace
+	return finding
+}
+
+func (a *AnalyzerAgent) executeSingleShotConfirmationFieldRepair(
+	ctx context.Context,
+	input AgentInput,
+	originalMessages []Message,
+	finding FindingInput,
+	preTightenDecision findingVerificationDecision,
+) (FindingInput, findingVerificationDecision, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return finding, findingVerificationDecision{}, false, err
+	}
+	findingForCheck := finding
+	findingForCheck.CWE = InferFindingCWE(findingForCheck)
+	repairErrors := verificationRepairErrors(findingForCheck, preTightenDecision)
+	if len(repairErrors) == 0 {
+		repairErrors = []string{"verification_facets: confirmation requires external_controllability=proven, variable_connectivity=proven, dangerous_call=proven, and defense_effectiveness=absent|bypassable"}
+	}
+	errorsJSON, _ := json.Marshal(repairErrors)
+	prevSummary, _ := json.Marshal(findingVerificationDecision{
+		VerificationStatus:      preTightenDecision.VerificationStatus,
+		VerificationReason:      TruncateTextToTokens(preTightenDecision.VerificationReason, 400),
+		MissingEvidence:         preTightenDecision.MissingEvidence,
+		ExternalControllability: preTightenDecision.ExternalControllability,
+		VariableConnectivity:    preTightenDecision.VariableConnectivity,
+		DangerousCall:           preTightenDecision.DangerousCall,
+		DefenseEffectiveness:    preTightenDecision.DefenseEffectiveness,
+		DataFlow:                TruncateTextToTokens(preTightenDecision.DataFlow, 600),
+		Suggestion:              TruncateTextToTokens(preTightenDecision.Suggestion, 300),
+		ChainNodes:              preTightenDecision.ChainNodes[:min(12, len(preTightenDecision.ChainNodes))],
+	})
+	instruction := fmt.Sprintf(
+		"SINGLE-SHOT VERIFICATION FIELD REPAIR (OUTPUT REPAIR):\n"+
+			"The prior response returned verification_status=\"confirmed\" with incomplete verification facets/roles:\n%s\n\n"+
+			"Prior incomplete decision (not proof):\n%s\n\n"+
+			"Using ONLY the already-supplied source context below, re-evaluate this existing candidate and return ONE complete JSON object:\n"+
+			"- If ALL required verification facets are strictly proven by the supplied source, return \"confirmed\" and populate all required verification facets (external_controllability=\"proven\", variable_connectivity=\"proven\", dangerous_call=\"proven\", defense_effectiveness=\"absent\" or \"bypassable\") along with exact source-bound chain_nodes.\n"+
+			"- If any facet is disproven or an effective defense applies in the supplied source, return \"rejected\" with explicit disproven/effective facets.\n"+
+			"- If the supplied source is insufficient to prove a required facet, return \"needs_review\" with concrete missing_evidence keys instead of \"confirmed\" with \"unknown\" facets.\n"+
+			"Do not invent code or facts outside the supplied source.\n%s",
+		string(errorsJSON),
+		string(prevSummary),
+		verificationDecisionOutputContract,
+	)
+	if findingForCheck.RepositoryEvidence != nil {
+		instruction += verificationSourceRepairInstruction(findingForCheck.RepositoryEvidence, preTightenDecision)
+	}
+	if findingUsesLogicEvidence(findingForCheck) {
+		instruction = strings.ReplaceAll(instruction, `"role":"source|propagation|sink|defense"`, `"role":"entry|subject|object|guard|state_check|effect|commit"`)
+		instruction += "\nPreserve the logic contract: confirmation requires source-backed entry, object/state_check, and effect/commit chain_nodes."
+	}
+	baseMessages := originalMessages
+	if len(baseMessages) == 0 {
+		promptFinding := compactFindingForBudget(findingForCheck, AdapterPromptBudget(a.llm).MaxInput/2)
+		findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, findingForCheck))
+		var fileBlocks string
+		if len(input.Files) > 0 {
+			fileBlocks = "\n\nSupplied source files:\n" + TruncateTextToTokens(strings.Join(input.Files, "\n\n"), max(512, AdapterPromptBudget(a.llm).MaxInput/3))
+		}
+		userContent := verificationPromptForFinding("Candidate:\n"+string(findingJSON)+fileBlocks, findingForCheck)
+		baseMessages = []Message{
+			{Role: "system", Content: "You are AICR's strict security verification Agent. Return exactly one concise JSON object."},
+			{Role: "user", Content: userContent},
+		}
+	}
+	repairMessages := sourceBoundRepairMessages(baseMessages, instruction)
+	if findingForCheck.RepositoryEvidence != nil && len(findingForCheck.RepositoryEvidence.References) > 0 && len(repairMessages) > 1 {
+		packetJSON := string(recoveryEvidencePromptJSON(findingForCheck.RepositoryEvidence, max(256, AdapterPromptBudget(a.llm).MaxInput/3)))
+		if packetJSON != "" && !strings.Contains(repairMessages[1].Content, packetJSON) {
+			repairMessages[1].Content += "\n\nCurrent host repository evidence:\n" + packetJSON
+		}
+	}
+	if len(input.Files) > 0 && len(repairMessages) > 1 {
+		var extraFiles []string
+		for _, fBlock := range input.Files {
+			if strings.TrimSpace(fBlock) != "" && !strings.Contains(repairMessages[1].Content, fBlock) {
+				extraFiles = append(extraFiles, fBlock)
+			}
+		}
+		if len(extraFiles) > 0 {
+			repairMessages[1].Content += "\n\nSupplied source files:\n" + TruncateTextToTokens(strings.Join(extraFiles, "\n\n"), max(256, AdapterPromptBudget(a.llm).MaxInput/3))
+		}
+	}
+	promptBudget := AdapterPromptBudget(a.llm)
+	if EstimateMessageTokens(repairMessages) > promptBudget.MaxInput {
+		repairMessages = CompactMessagesToBudget(repairMessages, promptBudget.MaxInput*8/10)
+	}
+	unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber)) + "-field-repair"
+	repairCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: unitID, InputCount: 1, BatchLimit: 1}))
+	resp, err, truncated := chatWithTransientRetryObserved(repairCtx, a.llm, repairMessages)
+	if err != nil {
+		if IsFatalLLMProviderError(err) {
+			return finding, findingVerificationDecision{}, false, fmt.Errorf("Analyzer Agent 检测到 LLM 认证或授权失败，已终止扫描：%w", err)
+		}
+		if ctx.Err() != nil {
+			return finding, findingVerificationDecision{}, false, fmt.Errorf("analyzer field repair LLM request failed: %w", err)
+		}
+		finding = recordSingleShotOutputRepairStep(finding, repairErrors, "request_failed", truncated)
+		return finding, findingVerificationDecision{}, false, nil
+	}
+	repaired, ok := parseFindingVerificationDecision(resp)
+	if !ok && !truncated {
+		if repairedJSON, fixed := repairMalformedJSONStrings(resp); fixed {
+			repaired, ok = parseFindingVerificationDecision(repairedJSON)
+		}
+	}
+	if !ok || truncated {
+		finding = recordSingleShotOutputRepairStep(finding, repairErrors, "invalid_output", truncated)
+		return finding, findingVerificationDecision{}, false, nil
+	}
+	if strings.TrimSpace(repaired.DataFlow) == "" {
+		repaired.DataFlow = preTightenDecision.DataFlow
+	}
+	if strings.TrimSpace(repaired.Suggestion) == "" {
+		repaired.Suggestion = preTightenDecision.Suggestion
+	}
+	if strings.TrimSpace(repaired.FixCode) == "" {
+		repaired.FixCode = preTightenDecision.FixCode
+	}
+	if strings.TrimSpace(repaired.POC) == "" {
+		repaired.POC = preTightenDecision.POC
+	}
+	if repaired.Confidence == nil {
+		repaired.Confidence = preTightenDecision.Confidence
+	}
+	if len(repaired.ChainNodes) == 0 && normalizeVerificationStatus(repaired.VerificationStatus) == "confirmed" {
+		repaired.ChainNodes = append([]FindingChainNode(nil), preTightenDecision.ChainNodes...)
+	}
+	repaired = normalizeFindingVerificationDecision(repaired)
+	finding = recordSingleShotOutputRepairStep(finding, repairErrors, repaired.VerificationStatus, false)
+	return finding, repaired, true, nil
+}
+
+func (a *AnalyzerAgent) tightenAndRepairBatchFindingsForCoverage(
+	ctx context.Context,
+	input AgentInput,
+	findings []FindingInput,
+	rawBatchResponse string,
+) ([]FindingInput, map[string]int, error) {
+	result := append([]FindingInput(nil), findings...)
+	counts := map[string]int{}
+	for index := range result {
+		preTightenFinding := result[index]
+		preTightenDecision := findingVerificationDecision{
+			VerificationStatus:      preTightenFinding.VerificationStatus,
+			VerificationReason:      preTightenFinding.VerificationReason,
+			MissingEvidence:         append([]string(nil), preTightenFinding.MissingEvidence...),
+			ChainNodes:              append([]FindingChainNode(nil), preTightenFinding.ChainNodes...),
+			ExternalControllability: preTightenFinding.ExternalControllability,
+			VariableConnectivity:    preTightenFinding.VariableConnectivity,
+			DangerousCall:           preTightenFinding.DangerousCall,
+			DefenseEffectiveness:    preTightenFinding.DefenseEffectiveness,
+			DataFlow:                preTightenFinding.DataFlow,
+			Suggestion:              preTightenFinding.Suggestion,
+		}
+		tightened, outcome := tightenFindingInputForCoverage(preTightenFinding, input)
+		if shouldAttemptSingleShotConfirmationFieldRepair(preTightenFinding, preTightenDecision, outcome, input, rawBatchResponse) && ctx.Err() == nil {
+			repairedFinding, repairedDecision, repairedOK, repairErr := a.executeSingleShotConfirmationFieldRepair(ctx, input, nil, preTightenFinding, preTightenDecision)
+			if repairErr != nil {
+				return nil, counts, repairErr
+			}
+			if repairedOK {
+				itemInput := withImmutableFindingEvidence(input, []FindingInput{repairedFinding})
+				applied := applyFindingVerificationDecision(repairedFinding, repairedDecision, itemInput, true)
+				tightened, outcome = tightenFindingInputForCoverage(applied, itemInput)
+			} else {
+				tightened.EvidenceRecovery = repairedFinding.EvidenceRecovery
+				if outcome == "incomplete_confirmation_downgraded" && tightened.EvidenceRecovery != nil && tightened.EvidenceRecovery.StopReason == "decision_reached" {
+					tightened.EvidenceRecovery.StopReason = "incomplete_verification_fields"
+				}
+			}
+		}
+		result[index] = tightened
+		if outcome != "" && outcome != "unchanged" && outcome != "not_applicable" {
+			counts[outcome]++
+		}
+	}
+	return result, counts, nil
 }
