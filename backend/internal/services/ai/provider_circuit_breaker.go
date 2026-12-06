@@ -18,6 +18,7 @@ const (
 	providerBreakerMaxOpenTTL            = 15 * time.Minute
 	providerBreakerDefaultOpenTTL        = 5 * time.Minute
 	providerBreakerSlidingWindow         = 60 * time.Second
+	providerBreakerExhaustedWindow       = 180 * time.Second
 	providerBreakerConsecutiveThreshold  = 12
 	providerBreakerMaxShortRetryDelay    = 60 * time.Second
 )
@@ -82,10 +83,11 @@ func (e *ProviderCooldownError) Unwrap() error {
 }
 
 type providerBreakerEntry struct {
-	failures        []time.Time
-	openUntil       time.Time
-	reportedSeconds int
-	lastCause       error
+	coolingFailures   []time.Time
+	exhaustedFailures []time.Time
+	openUntil         time.Time
+	reportedSeconds   int
+	lastCause         error
 }
 
 type providerCircuitBreakerRegistry struct {
@@ -275,8 +277,10 @@ func parseProviderRateLimitHint(err error) parsedRateLimitHint {
 		}
 	}
 
-	// Hard quota / billing markers. Note: "quota exceeded" paired with a short
-	// (<120s) retry-in hint is per-minute RPM throttling rather than exhausted billing.
+	// Hard quota / billing markers. Bare "quota exceeded" without a long (>=120s)
+	// cooldown hint is commonly emitted by OpenAI/Gemini gateways for routine
+	// per-minute RPM limits, so only explicit billing exhaustion or a long
+	// retry horizon qualifies as immediate hardQuota.
 	if strings.Contains(lower, "insufficient_quota") ||
 		strings.Contains(lower, "billing_hard_limit_reached") ||
 		strings.Contains(lower, "billing hard limit") ||
@@ -287,7 +291,7 @@ func parseProviderRateLimitHint(err error) parsedRateLimitHint {
 		}
 	} else if strings.Contains(lower, "quota exceeded") {
 		hint.is429 = true
-		if hint.retryDuration == 0 || hint.retryDuration >= providerBreakerLongCooldownThreshold {
+		if hint.retryDuration >= providerBreakerLongCooldownThreshold {
 			hint.hardQuota = true
 		}
 	}
@@ -334,7 +338,8 @@ func (r *providerCircuitBreakerRegistry) checkBeforeAttempt(provider, model, sco
 	}
 	if !now.Before(entry.openUntil) {
 		entry.openUntil = time.Time{}
-		entry.failures = nil
+		entry.coolingFailures = nil
+		entry.exhaustedFailures = nil
 		entry.reportedSeconds = 0
 		entry.lastCause = nil
 		return nil
@@ -354,7 +359,8 @@ func (r *providerCircuitBreakerRegistry) recordSuccess(scopeKey string) {
 	}
 	r.mu.Lock()
 	if entry, ok := r.entries[scopeKey]; ok {
-		entry.failures = nil
+		entry.coolingFailures = nil
+		entry.exhaustedFailures = nil
 		entry.openUntil = time.Time{}
 		entry.reportedSeconds = 0
 		entry.lastCause = nil
@@ -362,7 +368,17 @@ func (r *providerCircuitBreakerRegistry) recordSuccess(scopeKey string) {
 	r.mu.Unlock()
 }
 
-func (r *providerCircuitBreakerRegistry) recordFailure(provider, model, scopeKey string, err error, now time.Time) (*ProviderCooldownError, time.Duration, bool) {
+func pruneFailureTimestamps(timestamps []time.Time, cutoff time.Time) []time.Time {
+	kept := timestamps[:0]
+	for _, ts := range timestamps {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	return kept
+}
+
+func (r *providerCircuitBreakerRegistry) recordFailure(provider, model, scopeKey string, err error, finalAttempt bool, now time.Time) (*ProviderCooldownError, time.Duration, bool) {
 	var alreadyCooldown *ProviderCooldownError
 	if errors.As(err, &alreadyCooldown) {
 		return alreadyCooldown, 0, true
@@ -370,6 +386,13 @@ func (r *providerCircuitBreakerRegistry) recordFailure(provider, model, scopeKey
 	hint := parseProviderRateLimitHint(err)
 	if !hint.is429 {
 		return nil, 0, false
+	}
+
+	// Explicit short RPM retry hints (0 < retryDuration < 120s) without hard
+	// billing exhaustion or realm-wide cooling tell the caller exactly how long
+	// to sleep on transient retry; never accumulate them toward a fatal scan abort.
+	if hint.retryDuration > 0 && hint.retryDuration < providerBreakerLongCooldownThreshold && !hint.hardQuota && !hint.realmCooling {
+		return nil, hint.retryDuration, true
 	}
 
 	r.mu.Lock()
@@ -380,22 +403,28 @@ func (r *providerCircuitBreakerRegistry) recordFailure(provider, model, scopeKey
 		r.entries[scopeKey] = entry
 	}
 
-	cutoff := now.Add(-providerBreakerSlidingWindow)
-	kept := entry.failures[:0]
-	for _, ts := range entry.failures {
-		if !ts.Before(cutoff) {
-			kept = append(kept, ts)
+	tripLongCooldown := hint.retryDuration >= providerBreakerLongCooldownThreshold
+	tripHardQuota := hint.hardQuota
+	tripConsecutive := false
+
+	if hint.realmCooling {
+		entry.coolingFailures = append(pruneFailureTimestamps(entry.coolingFailures, now.Add(-providerBreakerSlidingWindow)), now)
+		if len(entry.coolingFailures) >= providerBreakerConsecutiveThreshold {
+			tripConsecutive = true
+		}
+	} else if finalAttempt && !tripLongCooldown && !tripHardQuota {
+		// For generic unannotated 429s, only count complete outer retry-loop
+		// exhaustions so 3-4 concurrent workers hitting a brief RPM spike do not
+		// multiply inner attempts (3 * 4 = 12) into a false fatal abort.
+		entry.exhaustedFailures = append(pruneFailureTimestamps(entry.exhaustedFailures, now.Add(-providerBreakerExhaustedWindow)), now)
+		if len(entry.exhaustedFailures) >= providerBreakerConsecutiveThreshold {
+			tripConsecutive = true
 		}
 	}
-	entry.failures = append(kept, now)
-
-	tripLongCooldown := hint.retryDuration >= providerBreakerLongCooldownThreshold
-	tripConsecutive := len(entry.failures) >= providerBreakerConsecutiveThreshold
-	tripHardQuota := hint.hardQuota
 
 	if tripLongCooldown || tripConsecutive || tripHardQuota {
 		ttl := providerBreakerDefaultOpenTTL
-		if hint.retryDuration > 0 {
+		if hint.retryDuration >= providerBreakerLongCooldownThreshold {
 			ttl = minDuration(hint.retryDuration, providerBreakerMaxOpenTTL)
 		}
 		openUntil := now.Add(ttl)

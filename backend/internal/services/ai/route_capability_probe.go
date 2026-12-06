@@ -3,10 +3,15 @@ package ai
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -101,10 +106,148 @@ type RouteCapabilitySnapshot struct {
 	UpdatedAt                 time.Time              `json:"updated_at"`
 }
 
+const (
+	routeCapabilitySnapshotTTL = 7 * 24 * time.Hour
+	routeCapabilityCacheEnvVar = "AICR_ROUTE_CAPABILITY_CACHE_FILE"
+)
+
+type persistedRouteCapabilityFile struct {
+	Version int                                `json:"version"`
+	Entries map[string]RouteCapabilitySnapshot `json:"entries"`
+}
+
 var routeCapabilityCache = struct {
 	sync.Mutex
-	entries map[string]RouteCapabilitySnapshot
-}{entries: make(map[string]RouteCapabilitySnapshot)}
+	entries      map[string]RouteCapabilitySnapshot
+	loopbackKeys map[string]bool
+	loadedPath   string
+}{
+	entries:      make(map[string]RouteCapabilitySnapshot),
+	loopbackKeys: make(map[string]bool),
+}
+
+// ResetRouteCapabilityMemoryForTest clears in-memory route capability state so
+// tests can simulate a fresh backend process reload from disk.
+func ResetRouteCapabilityMemoryForTest() {
+	routeCapabilityCache.Lock()
+	clear(routeCapabilityCache.entries)
+	clear(routeCapabilityCache.loopbackKeys)
+	routeCapabilityCache.loadedPath = ""
+	routeCapabilityCache.Unlock()
+}
+
+func isLoopbackRouteURL(baseURL string) bool {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		lower := strings.ToLower(trimmed)
+		return strings.Contains(lower, "://localhost") || strings.Contains(lower, "://127.0.0.1") || strings.Contains(lower, "://[::1]")
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
+}
+
+func routeCapabilityCacheFilePath() string {
+	if envPath := strings.TrimSpace(os.Getenv(routeCapabilityCacheEnvVar)); envPath != "" {
+		if strings.EqualFold(envPath, "off") || strings.EqualFold(envPath, "none") {
+			return ""
+		}
+		return envPath
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && strings.TrimSpace(cacheDir) != "" {
+		return filepath.Join(cacheDir, "aicr", "route_capabilities_v1.json")
+	}
+	return filepath.Join(os.TempDir(), "aicr_route_capabilities_v1.json")
+}
+
+func ensureRouteCapabilityDiskLoadedLocked(now time.Time) {
+	cachePath := routeCapabilityCacheFilePath()
+	if cachePath == "" || routeCapabilityCache.loadedPath == cachePath {
+		return
+	}
+	routeCapabilityCache.loadedPath = cachePath
+	raw, err := os.ReadFile(cachePath)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var persisted persistedRouteCapabilityFile
+	if err := json.Unmarshal(raw, &persisted); err != nil {
+		return
+	}
+	for k, snap := range persisted.Entries {
+		if k == "" || snap.UpdatedAt.IsZero() || now.Sub(snap.UpdatedAt) > routeCapabilitySnapshotTTL {
+			continue
+		}
+		if existing, ok := routeCapabilityCache.entries[k]; ok && !existing.UpdatedAt.Before(snap.UpdatedAt) {
+			continue
+		}
+		if len(routeCapabilityCache.entries) >= completionRecoveryStateLimit {
+			break
+		}
+		snap.RouteKey = k
+		routeCapabilityCache.entries[k] = snap
+	}
+}
+
+func persistRouteCapabilityCacheLocked(now time.Time) {
+	cachePath := routeCapabilityCacheFilePath()
+	if cachePath == "" {
+		return
+	}
+	out := persistedRouteCapabilityFile{
+		Version: 1,
+		Entries: make(map[string]RouteCapabilitySnapshot, len(routeCapabilityCache.entries)),
+	}
+	for k, snap := range routeCapabilityCache.entries {
+		if routeCapabilityCache.loopbackKeys[k] || now.Sub(snap.UpdatedAt) > routeCapabilitySnapshotTTL {
+			continue
+		}
+		out.Entries[k] = snap
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return
+	}
+	dir := filepath.Dir(cachePath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		// Fall back to os.TempDir() only when default cache dir is unwritable.
+		if strings.TrimSpace(os.Getenv(routeCapabilityCacheEnvVar)) != "" {
+			return
+		}
+		cachePath = filepath.Join(os.TempDir(), "aicr_route_capabilities_v1.json")
+		dir = filepath.Dir(cachePath)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return
+		}
+	}
+	tmpFile, err := os.CreateTemp(dir, "route_capabilities_*.tmp")
+	if err != nil {
+		return
+	}
+	tmpName := tmpFile.Name()
+	if _, err := tmpFile.Write(raw); err != nil {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	if err := tmpFile.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return
+	}
+	_ = os.Chmod(tmpName, 0o600)
+	if err := os.Rename(tmpName, cachePath); err != nil {
+		_ = os.Remove(tmpName)
+	}
+}
 
 func isCompatibleOpenAIProviderName(name string) bool {
 	normalized := strings.ToLower(strings.TrimSpace(name))
@@ -200,15 +343,23 @@ func updateRouteCapability(provider, baseURL, model string, mutate func(*RouteCa
 	if key == "" {
 		return RouteCapabilitySnapshot{}, false
 	}
+	loopback := isLoopbackRouteURL(baseURL)
 	routeCapabilityCache.Lock()
 	defer routeCapabilityCache.Unlock()
 	now := time.Now()
+	if !loopback {
+		ensureRouteCapabilityDiskLoadedLocked(now)
+	}
 	for k, entry := range routeCapabilityCache.entries {
-		if now.Sub(entry.UpdatedAt) > completionRecoveryStateTTL {
+		if now.Sub(entry.UpdatedAt) > routeCapabilitySnapshotTTL {
 			delete(routeCapabilityCache.entries, k)
+			delete(routeCapabilityCache.loopbackKeys, k)
 		}
 	}
 	entry, exists := routeCapabilityCache.entries[key]
+	prevUpdatedAt := entry.UpdatedAt
+	prevComparable := entry
+	prevComparable.UpdatedAt = time.Time{}
 	if !exists {
 		entry = RouteCapabilitySnapshot{
 			RouteKey: key,
@@ -217,8 +368,13 @@ func updateRouteCapability(provider, baseURL, model string, mutate func(*RouteCa
 		}
 	}
 	mutate(&entry)
+	nextComparable := entry
+	nextComparable.UpdatedAt = time.Time{}
 	entry.UpdatedAt = now
 	routeCapabilityCache.entries[key] = entry
+	if loopback {
+		routeCapabilityCache.loopbackKeys[key] = true
+	}
 	if len(routeCapabilityCache.entries) > completionRecoveryStateLimit {
 		oldestKey, oldest := "", now
 		for k, item := range routeCapabilityCache.entries {
@@ -228,7 +384,11 @@ func updateRouteCapability(provider, baseURL, model string, mutate func(*RouteCa
 		}
 		if oldestKey != "" && oldestKey != key {
 			delete(routeCapabilityCache.entries, oldestKey)
+			delete(routeCapabilityCache.loopbackKeys, oldestKey)
 		}
+	}
+	if !loopback && (!exists || prevComparable != nextComparable || now.Sub(prevUpdatedAt) > time.Hour) {
+		persistRouteCapabilityCacheLocked(now)
 	}
 	return entry, true
 }
@@ -239,14 +399,20 @@ func GetRouteCapabilitySnapshot(provider, baseURL, model string) (RouteCapabilit
 	if key == "" {
 		return RouteCapabilitySnapshot{}, false
 	}
+	loopback := isLoopbackRouteURL(baseURL)
 	routeCapabilityCache.Lock()
 	defer routeCapabilityCache.Unlock()
+	now := time.Now()
+	if !loopback {
+		ensureRouteCapabilityDiskLoadedLocked(now)
+	}
 	entry, ok := routeCapabilityCache.entries[key]
 	if !ok {
 		return RouteCapabilitySnapshot{}, false
 	}
-	if time.Since(entry.UpdatedAt) > completionRecoveryStateTTL {
+	if now.Sub(entry.UpdatedAt) > routeCapabilitySnapshotTTL {
 		delete(routeCapabilityCache.entries, key)
+		delete(routeCapabilityCache.loopbackKeys, key)
 		return RouteCapabilitySnapshot{}, false
 	}
 	return entry, true

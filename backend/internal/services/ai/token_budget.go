@@ -553,18 +553,6 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		if err == nil && strings.TrimSpace(response) == "" {
 			err = errors.New("LLM provider returned an empty response")
 		}
-		var shortRetryAfter time.Duration
-		is429 := false
-		if err == nil {
-			defaultProviderCircuitBreaker.recordSuccess(breakerScope)
-		} else {
-			var cooldownErr *ProviderCooldownError
-			cooldownErr, shortRetryAfter, is429 = defaultProviderCircuitBreaker.recordFailure(providerName, modelName, breakerScope, err, time.Now())
-			if cooldownErr != nil {
-				rememberFatalOnAdapter(adapter, cooldownErr)
-				return "", cooldownErr
-			}
-		}
 		delays := llmTransientRetryDelays
 		// An isolated stale connection gets a quick retry. Consecutive socket
 		// resets from the HTTP peer need the upstream outage interval, except
@@ -583,6 +571,19 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 			delays = llmGatewayRetryDelays
 		}
 		previousReset = reset
+		var shortRetryAfter time.Duration
+		is429 := false
+		if err == nil {
+			defaultProviderCircuitBreaker.recordSuccess(breakerScope)
+		} else {
+			finalAttempt := !isTransientLLMError(err) || attempt >= len(delays)
+			var cooldownErr *ProviderCooldownError
+			cooldownErr, shortRetryAfter, is429 = defaultProviderCircuitBreaker.recordFailure(providerName, modelName, breakerScope, err, finalAttempt, time.Now())
+			if cooldownErr != nil {
+				rememberFatalOnAdapter(adapter, cooldownErr)
+				return "", cooldownErr
+			}
+		}
 		if err == nil || !isTransientLLMError(err) || attempt >= len(delays) {
 			return response, err
 		}

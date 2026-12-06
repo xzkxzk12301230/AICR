@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -594,5 +596,152 @@ func TestBreaker1205DiscoveryExpansionDoesNotPolluteRequestedAgainAndShowsSuppli
 	}
 	if !strings.Contains(prompts[1], "controllers/paymentController/update.js:1-3") {
 		t.Fatalf("round 2 prompt missing newly supplied update.js interval in supplied_current_source: %s", prompts[1])
+	}
+}
+
+func TestBreaker1205ShortRetryHintsAndBareQuotaExceededNeverTripFatalCooldown(t *testing.T) {
+	ResetProviderCircuitBreakersForTest()
+	t.Cleanup(ResetProviderCircuitBreakersForTest)
+
+	origDelays := llmTransientRetryDelays
+	llmTransientRetryDelays = []time.Duration{0, 0, 0}
+	defer func() { llmTransientRetryDelays = origDelays }()
+
+	// 1. Bare "429: quota exceeded" without long cooldown is treated as transient RPM throttling, not instant hardQuota.
+	bareQuotaAdapter := &modelAwareSequenceLLM{
+		provider: "openai",
+		model:    "gpt-5-bare-quota",
+		errs: []error{
+			errors.New("LLM error 429: quota exceeded"),
+			errors.New("LLM error 429: quota exceeded"),
+			nil,
+		},
+		responses: []string{"", "", "bare-quota-recovered"},
+	}
+	got, err := ChatWithTransientRetry(context.Background(), bareQuotaAdapter, []Message{{Role: "user", Content: "hi"}})
+	if err != nil || got != "bare-quota-recovered" || bareQuotaAdapter.CallCount() != 3 {
+		t.Fatalf("bare quota exceeded without duration should retry transiently: got=%q calls=%d err=%v", got, bareQuotaAdapter.CallCount(), err)
+	}
+
+	// 2. Explicit billing exhaustion without duration STILL trips hardQuota on attempt 1 with 5m TTL.
+	billingAdapter := &modelAwareSequenceLLM{
+		provider: "openai",
+		model:    "gpt-5-billing-dead",
+		errs: []error{
+			errors.New("LLM error 429: insufficient_quota (billing_hard_limit_reached)"),
+		},
+	}
+	_, billingErr := ChatWithTransientRetry(context.Background(), billingAdapter, []Message{{Role: "user", Content: "hi"}})
+	var cooldownErr *ProviderCooldownError
+	if !errors.As(billingErr, &cooldownErr) || billingAdapter.CallCount() != 1 || cooldownErr.Cooldown != 5*time.Minute {
+		t.Fatalf("explicit insufficient_quota should trip on attempt 1 with 5m TTL: calls=%d err=%v", billingAdapter.CallCount(), billingErr)
+	}
+
+	// 3. Twenty short "retry in 1s" 429s (5 outer calls * 4 attempts = 20 physical 429s) NEVER trip fatal cooldown.
+	synctest.Test(t, func(t *testing.T) {
+		ResetProviderCircuitBreakersForTest()
+		llmTransientRetryDelays = []time.Duration{0, 0, 0}
+		shortErrs := make([]error, 24)
+		for i := range shortErrs {
+			shortErrs[i] = errors.New("LLM error 429: per-minute rate limit, retry in 1s")
+		}
+		shortBurstAdapter := &modelAwareSequenceLLM{
+			provider: "openai",
+			model:    "deepseek-v4.1-flash",
+			errs:     shortErrs,
+		}
+		for call := 1; call <= 5; call++ {
+			_, burstErr := ChatWithTransientRetry(context.Background(), shortBurstAdapter, []Message{{Role: "user", Content: "burst"}})
+			if burstErr == nil || IsFatalLLMProviderError(burstErr) {
+				t.Fatalf("outer call %d (physical=%d) with short retry-in hint falsely tripped fatal breaker: %v", call, shortBurstAdapter.CallCount(), burstErr)
+			}
+		}
+		if shortBurstAdapter.CallCount() != 20 {
+			t.Fatalf("expected all 20 physical short-hint attempts to execute without breaker short-circuit, got %d", shortBurstAdapter.CallCount())
+		}
+	})
+	llmTransientRetryDelays = []time.Duration{0, 0, 0}
+
+	// 4. Four concurrent workers exhausting generic unannotated 429s (4 * 4 = 16 physical 429s, 4 outer exhaustions)
+	// must NOT trip the fatal breaker, whereas 12 full outer exhaustions DO trip with 5m TTL.
+	genericErrs := make([]error, 60)
+	for i := range genericErrs {
+		genericErrs[i] = errors.New("LLM error 429: Too Many Requests")
+	}
+	genericAdapter := &modelAwareSequenceLLM{
+		provider: "openai",
+		model:    "gpt-5-generic-burst",
+		errs:     genericErrs,
+	}
+	for outer := 1; outer <= 11; outer++ {
+		_, gErr := ChatWithTransientRetry(context.Background(), genericAdapter, []Message{{Role: "user", Content: "u"}})
+		if gErr == nil || IsFatalLLMProviderError(gErr) {
+			t.Fatalf("outer call %d (physical=%d) should remain non-fatal transient exhaustion, got %v", outer, genericAdapter.CallCount(), gErr)
+		}
+	}
+	if genericAdapter.CallCount() != 44 {
+		t.Fatalf("expected 11 * 4 = 44 physical calls before 12th outer exhaustion, got %d", genericAdapter.CallCount())
+	}
+	_, twelfthErr := ChatWithTransientRetry(context.Background(), genericAdapter, []Message{{Role: "user", Content: "u12"}})
+	if !errors.As(twelfthErr, &cooldownErr) || !IsFatalLLMProviderError(twelfthErr) || cooldownErr.Cooldown != 5*time.Minute {
+		t.Fatalf("12th consecutive outer exhaustion should trip breaker with 5m TTL, got %v", twelfthErr)
+	}
+}
+
+func TestRouteCapability1205NonLoopbackDialectPersistsAcrossSimulatedRestart(t *testing.T) {
+	cacheFile := filepath.Join(t.TempDir(), "aicr_route_caps_test.json")
+	t.Setenv(routeCapabilityCacheEnvVar, cacheFile)
+	ResetRouteCapabilityMemoryForTest()
+	t.Cleanup(ResetRouteCapabilityMemoryForTest)
+
+	prodAdapter := &OpenAIAdapter{
+		provider: "deepseek",
+		baseURL:  "https://llm-gateway.corp.example/v1",
+		apiKey:   "super-secret-api-key-never-persist",
+		model:    "deepseek-v4.1-flash",
+	}
+	markRouteJSONObjectSupport(prodAdapter, true)
+	recordRouteAcceptedMaxTokens(prodAdapter, 32768)
+	markRouteEmitsReasoning(prodAdapter)
+	_, ok := advanceRouteThinkingDialect(prodAdapter, ThinkingDialectChatTemplateKwargs, true)
+	if !ok {
+		t.Fatal("expected advanceRouteThinkingDialect to advance to ThinkingDialectThinkingDisabled")
+	}
+	markRouteThinkingDialectVerified(prodAdapter, ThinkingDialectThinkingDisabled)
+
+	// Loopback httptest route must NOT be written to the persistent cache file.
+	loopbackAdapter := &OpenAIAdapter{
+		provider: "openai",
+		baseURL:  "http://127.0.0.1:19999/v1",
+		apiKey:   "test-key",
+		model:    "loopback-ephemeral-model",
+	}
+	markRouteThinkingDialectVerified(loopbackAdapter, ThinkingDialectReasoningEffortLow)
+
+	rawDisk, err := os.ReadFile(cacheFile)
+	if err != nil {
+		t.Fatalf("expected persistent route capability cache file to be written: %v", err)
+	}
+	if strings.Contains(string(rawDisk), prodAdapter.apiKey) || strings.Contains(string(rawDisk), "llm-gateway.corp.example") || strings.Contains(string(rawDisk), "loopback-ephemeral-model") {
+		t.Fatalf("persistent route cache leaked secret, raw URL, or loopback route: %s", string(rawDisk))
+	}
+
+	// Simulate backend restart by wiping all in-memory state.
+	ResetRouteCapabilityMemoryForTest()
+
+	if _, loopbackOK := GetRouteCapabilitySnapshot("openai", loopbackAdapter.baseURL, loopbackAdapter.model); loopbackOK {
+		t.Fatal("loopback route should not reload from persistent disk cache")
+	}
+
+	snap, loaded := GetRouteCapabilitySnapshot("deepseek", prodAdapter.baseURL, prodAdapter.model)
+	if !loaded {
+		t.Fatal("expected non-loopback route capability snapshot to reload from disk after simulated restart")
+	}
+	if !snap.ThinkingDialectVerified || snap.ThinkingDialect != ThinkingDialectThinkingDisabled || !snap.JSONObjectSupported || snap.MaxAcceptedOutputTokens != 32768 {
+		t.Fatalf("unexpected reloaded capability snapshot: %+v", snap)
+	}
+	dialect, usable := currentRouteThinkingDialect(prodAdapter)
+	if !usable || dialect != ThinkingDialectThinkingDisabled {
+		t.Fatalf("expected restarted adapter to immediately select thinking.disabled, got usable=%t dialect=%s", usable, dialect.String())
 	}
 }
