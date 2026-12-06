@@ -48,12 +48,17 @@ func dependencyNavigationForInput(input AgentInput) string {
 		return dependencyNavigationInstruction
 	}
 	raw, _ := json.Marshal(unique)
-	return dependencyNavigationInstruction + "\nHost-selected dependency manifest observations (navigation only; bounded list):\n" + string(raw)
+	out := dependencyNavigationInstruction + "\nHost-selected dependency manifest observations (navigation only; bounded list):\n" + string(raw)
+	if securityFacts := deterministicDependencySecurityFacts(unique); securityFacts != "" {
+		out += "\n" + securityFacts
+	}
+	return out
 }
 
 func dependencyFactCovers(fact RepositoryDependencyFact, file string) bool {
 	file = strings.TrimPrefix(strings.ReplaceAll(file, `\`, "/"), "./")
-	return fact.Scope == "." || file == fact.Scope || strings.HasPrefix(file, fact.Scope+"/")
+	scope := strings.TrimSpace(fact.Scope)
+	return scope == "" || scope == "." || file == scope || strings.HasPrefix(file, scope+"/")
 }
 
 func dependencyNavigationForBatch(input AgentInput, batch []string) string {

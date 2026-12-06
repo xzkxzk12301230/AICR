@@ -32,7 +32,7 @@ func findingRequiresLogicEvidence(key string, finding models.Finding) bool {
 	// Weak randomness is intrinsic, whichever detector raised it: on
 	// 2026-10-14 a logic-scanner CWE-330 reset-token finding (shortid) was held
 	// to the business-chain contract, which it can never satisfy.
-	if findingHasExactCWE(finding, "601", "330", "331", "338") {
+	if key == "class:weak_random" || findingHasExactCWE(finding, "601", "330", "331", "338") {
 		return false
 	}
 	if findingIsDirectSecurityConfigurationWeakness(finding) {
@@ -74,23 +74,64 @@ func findingHasVerifiedLogicChain(finding models.Finding, key string) bool {
 		return roles["state_check"] && roles["commit"]
 	case "class:concurrency_sync":
 		return (roles["state_check"] || roles["object"]) && (roles["commit"] || roles["effect"])
-	case "class:workflow", "class:single_use", "class:business_logic", "class:interaction_frequency", "class:client_controlled_parameter":
+	case "class:workflow", "class:single_use", "class:business_logic", "class:price_tampering", "class:interaction_frequency", "class:client_controlled_parameter":
 		return (roles["object"] || roles["state_check"]) && (roles["effect"] || roles["commit"])
 	default:
 		return roles["object"] && (roles["effect"] || roles["commit"])
 	}
 }
 
+func findingHasBlindReviewedLogicChain(finding models.Finding) bool {
+	key, _ := findingTaxonomy(finding)
+	if findingHasVerifiedLogicChain(finding, key) || findingHasVerifiedLogicChain(finding, "") {
+		return true
+	}
+	nodes := modelChainNodesToAgent(firstNonEmpty(finding.ChainNodes, finding.DataFlowPath))
+	if len(nodes) < 2 {
+		return false
+	}
+	hasEntryOrSource := false
+	hasEffectOrSink := false
+	matched := 0
+	for _, node := range nodes {
+		role := strings.ToLower(strings.TrimSpace(node.Role))
+		evidence := strings.TrimSpace(node.Evidence)
+		code := firstNonEmpty(node.FunctionCode, finding.FunctionCode, finding.CodeSnippet)
+		if evidence == "" || code == "" || !flowEvidenceMatchesSource(evidence, code) || nonExecutableEvidenceLine(evidence) {
+			continue
+		}
+		matched++
+		switch role {
+		case "entry", "source":
+			hasEntryOrSource = true
+		case "effect", "commit", "sink":
+			hasEffectOrSink = true
+		}
+	}
+	return matched >= 2 && hasEntryOrSource && hasEffectOrSink
+}
+
 func findingLogicCounterexamplesInspected(finding models.Finding) bool {
 	if normalizeAgentVerificationStatus(finding.VerificationStatus) != "confirmed" {
 		return false
+	}
+	method := strings.TrimSpace(finding.VerificationMethod)
+	passedBlindReview := strings.EqualFold(method, "independent_blind_review") ||
+		strings.Contains(strings.ToLower(method), "independent_blind_review") ||
+		strings.Contains(strings.ToLower(finding.FindingMetadata), "independent_blind_review") ||
+		strings.Contains(strings.ToLower(finding.EvidenceJSON), "independent_blind_review") ||
+		strings.Contains(method, "盲审")
+	if passedBlindReview && findingHasBlindReviewedLogicChain(finding) {
+		return true
 	}
 	text := strings.ToLower(strings.Join([]string{
 		finding.VerificationReason, finding.AIExplanation, finding.DataFlow, finding.Description,
 	}, " "))
 	return textContainsAny(text,
 		"middleware", "aop", "global", "tenant", "owner", "policy", "plugin", "database constraint", "unique constraint", "transaction", "lock", "version",
+		"schema", "joi", "zod", "yup", "validator", "validate", "validation", "whitelist", "allowlist", "idempot",
 		"中间件", "全局", "租户", "归属", "策略", "插件", "数据库约束", "唯一约束", "事务", "行锁", "版本号", "反例",
+		"校验", "验证", "白名单", "上下限", "最小", "最大", "负数", "负值", "状态", "幂等",
 	)
 }
 

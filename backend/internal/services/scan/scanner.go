@@ -359,6 +359,11 @@ func StartScan(db *gorm.DB, task *models.ScanTask) {
 			markScanCancelled(db, task)
 			return
 		}
+		var cooldownErr *ai.ProviderCooldownError
+		if errors.As(err, &cooldownErr) {
+			failScanWithProviderCooldown(db, task, cooldownErr)
+			return
+		}
 		failScan(db, task, err.Error())
 		return
 	}
@@ -552,7 +557,83 @@ func cleanupUploadedSourceAfterCompletion(db *gorm.DB, task *models.ScanTask, pr
 	cleanupUploadedSourceAfterScan(db, project)
 }
 
+var rateLimitedProjectPreservation sync.Map
+
+func formatProviderCooldownDurationText(reportedSeconds int, cooldown time.Duration) string {
+	secs := reportedSeconds
+	if secs <= 0 && cooldown > 0 {
+		secs = int(cooldown.Round(time.Second) / time.Second)
+	}
+	if secs <= 0 {
+		return "未知时长"
+	}
+	if secs >= 3600 {
+		return fmt.Sprintf("%d 秒（约 %.1f 小时）", secs, float64(secs)/3600.0)
+	}
+	if secs >= 60 {
+		return fmt.Sprintf("%d 秒（约 %.1f 分钟）", secs, float64(secs)/60.0)
+	}
+	return fmt.Sprintf("%d 秒", secs)
+}
+
+func formatProviderCooldownScanError(cooldownErr *ai.ProviderCooldownError) string {
+	if cooldownErr == nil {
+		return "模型服务商触发 429 限流熔断；已保留所有已完成的审计检查点（agent_checkpoints），待冷却恢复后重新运行将自动从断点续跑。"
+	}
+	provider := firstNonEmpty(cooldownErr.Provider, "unknown")
+	model := firstNonEmpty(cooldownErr.Model, "default")
+	causeText := ""
+	if cooldownErr.Cause != nil {
+		causeText = "；上游详情：" + strings.TrimSpace(cooldownErr.Cause.Error())
+	}
+	if cooldownErr.ReportedSeconds > 0 {
+		return fmt.Sprintf(
+			"模型服务商触发长周期 429 限流熔断（provider=%s, model=%s，上游返回冷却时间 %s）；已快速中止扫描并完整保留所有已完成的审计检查点（agent_checkpoints），待上游冷却结束后重新运行即可从已保存检查点自动续跑%s",
+			provider, model, formatProviderCooldownDurationText(cooldownErr.ReportedSeconds, cooldownErr.Cooldown), causeText,
+		)
+	}
+	return fmt.Sprintf(
+		"模型服务商连续触发 429 限流熔断（provider=%s, model=%s，熔断冷却窗口 %s）；已快速中止扫描并完整保留所有已完成的审计检查点（agent_checkpoints），待上游限流恢复后重新运行即可从已保存检查点自动续跑%s",
+		provider, model, formatProviderCooldownDurationText(0, cooldownErr.Cooldown), causeText,
+	)
+}
+
+func failScanWithProviderCooldown(db *gorm.DB, task *models.ScanTask, cooldownErr *ai.ProviderCooldownError) {
+	if task == nil {
+		return
+	}
+	errMsg := formatProviderCooldownScanError(cooldownErr)
+	if strings.TrimSpace(task.ProjectID) != "" {
+		rateLimitedProjectPreservation.Store(task.ProjectID, true)
+		defer rateLimitedProjectPreservation.Delete(task.ProjectID)
+	}
+	failScan(db, task, errMsg)
+	if task.Status != "failed" {
+		return
+	}
+	if db != nil {
+		_ = db.Model(&models.ScanTask{}).Where("id = ? AND status = ?", task.ID, "failed").Updates(map[string]interface{}{
+			"phase":     "provider_rate_limited",
+			"error_msg": errMsg,
+		}).Error
+	}
+	task.Phase = "provider_rate_limited"
+	task.ErrorMsg = errMsg
+	events.PublishScanEvent(context.Background(), task.ID, map[string]interface{}{
+		"event":   "failed",
+		"status":  "failed",
+		"phase":   "provider_rate_limited",
+		"message": errMsg,
+	})
+}
+
 func cleanupUploadedSourceAfterScan(db *gorm.DB, project *models.Project) {
+	if project != nil && strings.TrimSpace(project.ID) != "" {
+		if _, keep := rateLimitedProjectPreservation.Load(project.ID); keep {
+			log.Printf("[Scan] keeping uploaded source after provider_rate_limited fast stop for project %s", project.ID)
+			return
+		}
+	}
 	if db == nil || project == nil || project.RepoType != "upload" || !shouldDeleteUploadedSourceAfterScan(db) {
 		return
 	}

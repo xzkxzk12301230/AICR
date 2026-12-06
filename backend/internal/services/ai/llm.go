@@ -230,7 +230,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 				body = []byte(strings.ReplaceAll(string(body), a.apiKey, "[REDACTED]"))
 			}
 			if a.singleAttempt {
-				return "", openAIProviderError(resp.StatusCode, body)
+				return "", attachHTTPRetryAfter(openAIProviderError(resp.StatusCode, body), resp.Header)
 			}
 			if _, requested := reqBody["response_format"]; requested && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && strings.Contains(strings.ToLower(string(body)), "response_format") {
 				delete(reqBody, "response_format")
@@ -277,7 +277,7 @@ func (a *OpenAIAdapter) Chat(ctx context.Context, messages []Message) (string, e
 					continue
 				}
 			}
-			return "", openAIProviderError(resp.StatusCode, body)
+			return "", attachHTTPRetryAfter(openAIProviderError(resp.StatusCode, body), resp.Header)
 		}
 
 		_, requestedJSONMode := reqBody["response_format"]
@@ -357,7 +357,7 @@ func (a *OpenAIAdapter) ChatStream(ctx context.Context, messages []Message, onCh
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return openAIProviderError(resp.StatusCode, body)
+		return attachHTTPRetryAfter(openAIProviderError(resp.StatusCode, body), resp.Header)
 	}
 	idleBody := newIdleTimeoutBody(resp.Body)
 	idleBody.arm(llmSSEIdleTimeout())
@@ -519,7 +519,7 @@ func (a *ClaudeAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("Claude error %d: %s", resp.StatusCode, string(body))
+		return "", attachHTTPRetryAfter(fmt.Errorf("Claude error %d: %s", resp.StatusCode, string(body)), resp.Header)
 	}
 
 	var result struct {
@@ -1298,7 +1298,7 @@ func (a *GeminiAdapter) Chat(ctx context.Context, messages []Message) (string, e
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("Gemini error %d: %s", resp.StatusCode, string(body))
+		return "", attachHTTPRetryAfter(fmt.Errorf("Gemini error %d: %s", resp.StatusCode, string(body)), resp.Header)
 	}
 
 	var result struct {
@@ -1598,7 +1598,7 @@ func (a *MinimaxAdapter) Chat(ctx context.Context, messages []Message) (string, 
 	body, _ := io.ReadAll(resp.Body)
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("MiniMax API 错误 %d: %s", resp.StatusCode, string(body))
+		return "", attachHTTPRetryAfter(fmt.Errorf("MiniMax API 错误 %d: %s", resp.StatusCode, string(body)), resp.Header)
 	}
 
 	var result struct {

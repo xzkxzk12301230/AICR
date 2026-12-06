@@ -80,8 +80,10 @@ func legacyIntrinsicEvidence(finding FindingInput) bool {
 		"aes", "rsa", "dsa", "pbkdf2", "cipher", "initialization vector", "cryptographic padding", "signature algorithm",
 		"cleartext keyset", "cleartext storage", "cleartext transmission", "hard-coded credential", "hardcoded credential",
 		"missing httponly", "missing secure flag", "security misconfiguration",
+		"prng", "math.random", "shortid", "insufficient entropy", "weak random", "predictable token",
 		"弱加密", "不安全的加密", "弱哈希", "口令哈希", "密码哈希", "硬编码加密密钥", "加密实现", "初始化向量", "签名算法", "迭代次数过低", "明文存储", "明文传输",
 		"硬编码凭据", "日志中写入敏感信息", "cookie 安全属性", "安全配置不当",
+		"随机数", "弱随机", "伪随机", "随机源",
 	)
 }
 
@@ -267,8 +269,11 @@ func isRemediationOnlyFindingIdentity(normalized string) bool {
 		"injection", "xss", "cross-site", "traversal", "ssrf", "csrf", "xxe", "deserial",
 		"exposure", "leak", "hard-coded", "hardcoded", "broken access", "missing authorization",
 		"improper authorization", "open redirect", "unsafe upload", "weak crypt", "insecure crypt",
+		"broken or risky cryptographic", "pseudo-random", "prng", "weak random", "insufficiently random",
+		"insufficient entropy", "weak hash", "password hash",
 		"注入", "跨站", "遍历", "穿越", "伪造", "反序列化", "泄露", "硬编码", "越权",
 		"缺少授权", "授权检查错误", "开放重定向", "文件上传", "弱加密", "不安全的加密",
+		"随机数", "伪随机", "弱随机", "弱哈希", "口令哈希", "加密密钥",
 	} {
 		if strings.Contains(normalized, marker) {
 			return false
@@ -516,6 +521,12 @@ func LocalizedCWEIdentity(value, language string) string {
 	}
 	trimmed := strings.TrimSpace(value)
 	if trimmed != "" {
+		if strings.EqualFold(trimmed, "随机数安全性不足") || strings.EqualFold(trimmed, "弱随机数") || strings.EqualFold(trimmed, "不安全的随机数") {
+			if strings.EqualFold(strings.TrimSpace(language), "en-US") {
+				return identities["338"].en
+			}
+			return identities["338"].zh
+		}
 		keys := make([]string, 0, len(identities))
 		for k := range identities {
 			keys = append(keys, k)
@@ -534,17 +545,52 @@ func LocalizedCWEIdentity(value, language string) string {
 	return ""
 }
 
+// InferFindingCWE deterministically resolves canonical CWE identifiers when a
+// candidate carries a concrete weakness label (such as "随机数安全性不足") with
+// an empty CWE field. Existing non-empty CWE values are preserved verbatim.
+func InferFindingCWE(finding FindingInput) string {
+	if existing := strings.TrimSpace(finding.CWE); existing != "" {
+		return existing
+	}
+	text := strings.ToLower(strings.Join([]string{
+		finding.Title,
+		finding.Category,
+		finding.VulnerabilityType,
+	}, " "))
+	if textContainsAnyAgent(text,
+		"随机数安全性不足",
+		"使用不安全的伪随机数生成器",
+		"伪随机数",
+		"伪随机",
+		"弱随机数",
+		"弱随机",
+		"随机源",
+		"随机数",
+		"math.random",
+		"shortid",
+		"weak random",
+		"weak prng",
+		"cryptographically weak pseudo-random",
+		"predictable token",
+		"prng",
+	) {
+		return "CWE-338"
+	}
+	return ""
+}
+
 func inferredFindingIdentity(finding FindingInput, input AgentInput) string {
 	for _, value := range []string{finding.Title, finding.Category} {
 		if IsSpecificFindingIdentity(value) {
 			return strings.TrimSpace(value)
 		}
 	}
-	if identity := LocalizedCWEIdentity(finding.CWE, outputLanguage(input)); identity != "" {
+	cwe := InferFindingCWE(finding)
+	if identity := LocalizedCWEIdentity(cwe, outputLanguage(input)); identity != "" {
 		return identity
 	}
 	text := strings.ToLower(strings.Join([]string{
-		finding.CWE,
+		cwe,
 		finding.Description,
 		finding.DataFlow,
 		finding.Suggestion,
@@ -563,6 +609,8 @@ func inferredFindingIdentity(finding FindingInput, input AgentInput) string {
 		{[]string{"cwe-611", "xml external entity", "xxe", "外部实体"}, identity{"XML external entity injection (XXE)", "XML 外部实体注入（XXE）"}},
 		{[]string{"cwe-502", "unsafe deserialization", "insecure deserialization", "反序列化"}, identity{"Unsafe deserialization", "不安全反序列化"}},
 		{[]string{"cwe-798", "hard-coded credential", "hardcoded credential", "硬编码凭据", "硬编码密码"}, identity{"Hard-coded credentials", "硬编码凭据"}},
+		{[]string{"cwe-338", "cwe-330", "随机数安全性不足", "伪随机", "弱随机", "随机数", "随机源", "math.random", "shortid", "weak random", "predictable token", "prng"}, identity{"Use of cryptographically weak pseudo-random number generator", "使用不安全的伪随机数生成器"}},
+		{[]string{"cwe-331", "insufficient entropy", "熵值不足"}, identity{"Insufficient entropy", "熵值不足"}},
 		{[]string{"cwe-862", "cwe-863", "cwe-639", "broken access control", "missing authorization", "improper authorization", "越权", "权限校验", "访问控制"}, identity{"Broken access control", "访问控制缺陷"}},
 		{[]string{"cwe-840", "cwe-841", "amount_integrity", "金额篡改", "价格篡改", "状态流转", "状态机绕过"}, identity{"Business logic workflow or integrity flaw", "业务逻辑与状态完整性缺陷"}},
 		{[]string{"cwe-799", "cwe-837", "idempotency", "幂等", "重复提交", "重放"}, identity{"Improper idempotency enforcement", "业务操作频率与幂等控制不当"}},

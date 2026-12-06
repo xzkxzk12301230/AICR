@@ -55,12 +55,28 @@ type RepositoryValueTransfer struct {
 }
 
 func prepareRepositoryFindingEvidence(ctx context.Context, input AgentInput) AgentInput {
-	if input.PrepareFindingEvidence == nil {
+	needsCWEInference := false
+	for _, f := range input.Findings {
+		if strings.TrimSpace(f.CWE) == "" && InferFindingCWE(f) != "" {
+			needsCWEInference = true
+			break
+		}
+	}
+	if input.PrepareFindingEvidence == nil && !needsCWEInference {
 		return input
 	}
 	// Deterministic results stay in the output, but do not need a repository
 	// call graph. Never bypass heuristic tools, including mixed provenance.
 	result := append([]FindingInput(nil), input.Findings...)
+	for i := range result {
+		if strings.TrimSpace(result[i].CWE) == "" {
+			result[i].CWE = InferFindingCWE(result[i])
+		}
+	}
+	if input.PrepareFindingEvidence == nil {
+		input.Findings = result
+		return input
+	}
 	var pending []FindingInput
 	var positions []int
 	for i, finding := range result {
@@ -75,6 +91,9 @@ func prepareRepositoryFindingEvidence(ctx context.Context, input AgentInput) Age
 		// A malformed callback must not silently drop or misalign candidates.
 		if len(prepared) == len(positions) {
 			for i, position := range positions {
+				if strings.TrimSpace(prepared[i].CWE) == "" {
+					prepared[i].CWE = InferFindingCWE(prepared[i])
+				}
 				result[position] = prepared[i]
 			}
 		}
@@ -201,7 +220,7 @@ repository_evidence contains locally indexed source, positional call-argument/fo
 		{[]string{"918", "22", "434", "ssrf", "上传", "路径"}, "URL/path/upload: trace URL components, redirects, DNS/private-network checks, canonical directory containment and symlinks; for upload verify content/extension policy, storage location, serving headers and execution conditions. Normalization or a suffix check alone is not a complete defense."},
 		{[]string{"639", "862", "863", "306", "915", "越权", "授权", "批量"}, "Authorization/mass assignment: reconstruct authenticated user/tenant -> protected object -> operation -> guard. Include route groups, exclusions, inherited class/method authorization, Policy/Gate invocation, scoped model queries and fillable/guarded versus forceFill/unguard. Authentication alone does not prove ownership. A Policy declaration alone does not prove invocation."},
 		{[]string{"840", "841", "362", "367", "logic", "支付", "退款", "库存", "验证码", "逻辑"}, "Business state: identify the exact state transition and server-side invariant; inspect amount/currency/order/payee binding, signature verification, one-time consumption, idempotency, transactions/locks and affected-row checks. Follow queued Jobs separately from the request; do not assume shared authentication or atomicity. State required runtime/database evidence explicitly."},
-		{[]string{"327", "326", "330", "338", "798", "321", "922", "614", "1004", "1275", "crypto", "密钥", "加密", "会话", "配置"}, "Intrinsic weaknesses: inspect actual algorithms/modes, key origin and storage, randomness purpose, cookie/session flags and active configuration. Public keys, hashes used as non-security identifiers, test-only data and inactive configurations are not automatically vulnerabilities. Prove the unsafe statement and impact prerequisites without manufacturing a taint chain."},
+		{[]string{"327", "326", "330", "338", "798", "321", "922", "614", "1004", "1275", "crypto", "random", "prng", "shortid", "密钥", "加密", "随机", "会话", "配置"}, "Intrinsic weaknesses: inspect actual algorithms/modes, key origin and storage, randomness purpose, cookie/session flags and active configuration. Public keys, hashes used as non-security identifiers, test-only data and inactive configurations are not automatically vulnerabilities. Prove the unsafe statement and impact prerequisites without manufacturing a taint chain."},
 		{[]string{"cve-", "dependency", "依赖"}, "Dependency findings: separately state affected installed version, patched version from supplied advisory, feature use, reachable path and exploit prerequisites. Missing reachability evidence is unknown, not proof of safety or exploitation; do not invent versions."},
 	}
 	for _, c := range checks {
@@ -231,4 +250,39 @@ func renderRepositoryFactsInstruction(facts []string) string {
 		return ""
 	}
 	return "Host architecture inventory from readable selected source. Pattern matches are navigation hints. A missing match does not establish absence from the repository or deployment, and a listed file does not establish runtime protection.\n" + strings.Join(lines, "\n")
+}
+
+func deterministicDependencySecurityFacts(facts []RepositoryDependencyFact) string {
+	if len(facts) == 0 {
+		return ""
+	}
+	seen := map[string]bool{}
+	var lines []string
+	for _, fact := range facts {
+		pkg := strings.ToLower(strings.TrimSpace(fact.Package))
+		if pkg == "" || seen[pkg] {
+			continue
+		}
+		switch pkg {
+		case "shortid":
+			seen[pkg] = true
+			lines = append(lines, "- shortid: deprecated package using Math.random() internally (NOT a CSPRNG; predictable output, CWE-338 when used for reset tokens/credentials — do not treat shortid implementation entropy as an external/cross_repository unknown).")
+		case "nanoid":
+			seen[pkg] = true
+			lines = append(lines, "- nanoid: v4/default random generator uses OS CSPRNG (crypto); only nanoid/non-secure uses Math.random().")
+		case "uuid":
+			seen[pkg] = true
+			lines = append(lines, "- uuid: v4/default random generator uses OS CSPRNG (crypto).")
+		case "bcryptjs":
+			seen[pkg] = true
+			lines = append(lines, "- bcryptjs: adaptive salted password hashing.")
+		case "bcrypt":
+			seen[pkg] = true
+			lines = append(lines, "- bcrypt: adaptive salted password hashing.")
+		}
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	return "Deterministic security primitive facts for manifest packages present in scope:\n" + strings.Join(lines, "\n")
 }

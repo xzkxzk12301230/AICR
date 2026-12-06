@@ -44,11 +44,49 @@ func loadScanHealthInput(db *gorm.DB, task models.ScanTask, findings []models.Fi
 // nothing. Rows of a hidden scan are read as they were when it finished;
 // findings a restart replaced during the scan stay out.
 func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInput {
-	var prior models.ScanTask
+	var priors []models.ScanTask
 	if err := db.Unscoped().Where("project_id = ? AND scan_type = ? AND id <> ? AND created_at < ? AND status IN ?", task.ProjectID, task.ScanType, task.ID, task.CreatedAt, []string{"completed", "completed_with_warnings"}).
-		Order("created_at DESC").First(&prior).Error; err != nil {
+		Order("created_at DESC").Limit(10).Find(&priors).Error; err != nil || len(priors) == 0 {
 		return nil
 	}
+	if len(priors) == 1 {
+		return loadPriorScanHealthCandidate(db, task, priors[0])
+	}
+
+	var fallbackLoaded *ScanHealthInput
+	fallbackTried := false
+	for i, prior := range priors {
+		if healthy, decided := priorTaskHealthyFromMetrics(prior); decided {
+			if !healthy {
+				continue
+			}
+			if candidate := loadPriorScanHealthCandidate(db, task, prior); candidate != nil {
+				return candidate
+			}
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(prior.Status), "completed") {
+			candidate := loadPriorScanHealthCandidate(db, task, prior)
+			if i == 0 {
+				fallbackLoaded = candidate
+				fallbackTried = true
+			}
+			if candidate != nil {
+				before := collectScanHealthFacts(*candidate)
+				if isHealthyBaselineChains(prior.Status, before.chains) {
+					return candidate
+				}
+			}
+		}
+	}
+
+	if fallbackTried {
+		return fallbackLoaded
+	}
+	return loadPriorScanHealthCandidate(db, task, priors[0])
+}
+
+func loadPriorScanHealthCandidate(db *gorm.DB, task *models.ScanTask, prior models.ScanTask) *ScanHealthInput {
 	scoped := db
 	if prior.DeletedAt.Valid {
 		finished := prior.UpdatedAt
@@ -64,6 +102,36 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 	}
 	input := loadScanHealthInput(scoped, prior, priorFindings)
 	return &input
+}
+
+func priorTaskHealthyFromMetrics(prior models.ScanTask) (healthy bool, decided bool) {
+	raw := strings.TrimSpace(prior.QualityMetricsJSON)
+	if raw == "" {
+		return false, false
+	}
+	var outer map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &outer) != nil {
+		return false, false
+	}
+	shRaw, ok := outer["scan_health"]
+	if !ok || len(shRaw) == 0 || string(shRaw) == "null" {
+		return false, false
+	}
+	var sh map[string]json.RawMessage
+	if json.Unmarshal(shRaw, &sh) != nil {
+		return false, false
+	}
+	chainsRaw, hasChains := sh["business_chains"]
+	if !hasChains {
+		chainsRaw, hasChains = sh["chains"]
+	}
+	if hasChains && len(chainsRaw) > 0 && string(chainsRaw) != "null" {
+		var chains ScanHealthChains
+		if json.Unmarshal(chainsRaw, &chains) == nil {
+			return isHealthyBaselineChains(prior.Status, chains), true
+		}
+	}
+	return strings.EqualFold(strings.TrimSpace(prior.Status), "completed"), true
 }
 
 // recordScanHealth builds the report when an agent scan finishes and stores

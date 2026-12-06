@@ -17,10 +17,11 @@ var blindConfirmationInstruction = promptText("blind_confirmation.md")
 // previous model's verdict into the independent judge. Source-owned references
 // are retained; generated chain quotations/PoC/description are not source.
 func blindConfirmationFinding(f FindingInput) FindingInput {
-	identity := firstNonEmpty(LocalizedCWEIdentity(f.CWE, "zh-CN"), f.VulnerabilityType, f.Category, f.Title)
+	cwe := InferFindingCWE(f)
+	identity := firstNonEmpty(LocalizedCWEIdentity(cwe, "zh-CN"), f.VulnerabilityType, f.Category, f.Title)
 	return FindingInput{
 		CandidateID: f.CandidateID, FilePath: f.FilePath, LineNumber: f.LineNumber, EndLine: f.EndLine,
-		Category: identity, VulnerabilityType: identity, Title: identity, CWE: f.CWE, CVE: f.CVE, Dimension: f.Dimension,
+		Category: identity, VulnerabilityType: identity, Title: identity, CWE: cwe, CVE: f.CVE, Dimension: f.Dimension,
 		FunctionName: f.FunctionName, ClassName: f.ClassName,
 		RepositoryEvidence: f.RepositoryEvidence,
 	}
@@ -148,6 +149,8 @@ func categoryConfirmationInstruction(f FindingInput) string {
 		return `AUTHORIZATION CONFIRMATION CONTRACT: provide entry, object and effect/commit nodes. Explain the concrete forbidden actor, protected object and unauthorized action. Inspect actual route/middleware registration, exclusions, invoked policy and object/tenant scope. Authentication alone does not establish ownership; a policy declaration alone does not establish enforcement. Public operations and intended admin capabilities are not missing authorization. For rejection cite the applicable guard or disproved protected operation, not an unrelated login check. Unknown route activation or actor/object policy needs exact local retrieval.`
 	case "business_state":
 		return `BUSINESS-STATE CONFIRMATION CONTRACT: provide entry, object/state_check and effect/commit nodes. State the concrete invariant and invalid transition/amount/object binding, not only a missing keyword. Trace trusted server recomputation, validation and the final write/commit on this exact path. User-supplied display totals or prices recomputed before persistence are not price manipulation; intentional authorized transitions are not workflow bypasses. Check transaction/locking/idempotency only when relevant to this claim; explain the actual counterexample and why protections fail. An unknown business requirement is not proof of a violation.`
+	case "intrinsic":
+		return `INTRINSIC CONFIRMATION CONTRACT: intrinsic weaknesses (weak PRNG CWE-330/338, weak cryptography, hard-coded secrets/credentials, cleartext storage, missing cookie/security flags, insecure configuration) are proven directly by the unsafe primitive/configuration and its security-sensitive usage in supplied source. They do NOT require attacker-controlled taint input or variable propagation, so external_controllability="unknown" (or "not_applicable") and variable_connectivity="unknown" MUST NOT block returning verification_status="confirmed" when dangerous_call="proven" and defense_effectiveness is "absent" or "bypassable". Provide at least one source-bound chain_node with role="sink", "effect", or "commit" quoting the exact unsafe primitive/configuration statement; do not invent attacker input. Evaluate the applicable counterexample (for example CSPRNG usage, non-security identifier context, or active encryption/flag enforcement) in verification_reason. For hard-coded credential claims decide whether the quoted value is a real secret: reject placeholders, sample/test/default-template values, public keys or certificates, hashes and non-secret identifiers; confirm only a value that grants access in a deployed component.`
 	default:
 		return "SOURCE CONFIRMATION CONTRACT: supply exact source-bound nodes for your decision. For intrinsic claims supply the actual unsafe operation/configuration as sink/effect; do not invent attacker input. Traditional taint confirmation requires source and sink. The reason must explain the relevant counterevidence, not merely repeat four positive flags. For hard-coded credential claims decide whether the quoted value is a real secret: reject placeholders, sample/test/default-template values, public keys or certificates, hashes and non-secret identifiers; confirm only a value that grants access in a deployed component."
 	}
@@ -621,6 +624,7 @@ func confirmationNodeQuote(f FindingInput, n FindingChainNode) (window, executab
 func independentDecisionBase(f FindingInput) FindingInput {
 	// A minimal decision must not silently inherit the Analyzer's chain or
 	// positive facets when mergeVerificationUpdate skips empty fields.
+	f.CWE = InferFindingCWE(f)
 	f.Status, f.VerificationStatus, f.VerificationReason = "open", "", ""
 	f.ExternalControllability, f.VariableConnectivity, f.DangerousCall, f.DefenseEffectiveness = "", "", "", ""
 	f.MissingEvidence, f.ChainNodes = nil, nil
@@ -671,6 +675,14 @@ func enforceConfirmationContract(f FindingInput, d findingVerificationDecision) 
 func stageEvidenceRecoveryNeeded(f FindingInput, d findingVerificationDecision, stage AgentType) bool {
 	if stage == AgentConfirmer && len(confirmationContractErrors(f, d)) > 0 {
 		return true
+	}
+	if stage == AgentConfirmer && len(d.EvidenceRequests) == 0 {
+		fNorm := f
+		fNorm.CWE = InferFindingCWE(fNorm)
+		resolved := normalizeFindingVerificationDecision(resolveVerificationEvidenceIDs(fNorm, d))
+		if resolved.VerificationStatus == "needs_review" && canPromoteIntrinsicBlindReview(fNorm, resolved) {
+			return false
+		}
 	}
 	return evidenceRecoveryNeeded(f, d)
 }

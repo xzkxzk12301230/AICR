@@ -457,13 +457,75 @@ func recoveryGapsAllExternal(f FindingInput, decision findingVerificationDecisio
 	return len(gaps) > 0
 }
 
+func canPromoteIntrinsicBlindReview(base FindingInput, decision findingVerificationDecision) bool {
+	if !findingUsesIntrinsicEvidence(base) || isNonProductionFinding(base) {
+		return false
+	}
+	if verificationDecisionHasExternalGap(decision) || containsChainString(decision.MissingEvidence, "invalid_evidence_id") {
+		return false
+	}
+	if decision.DangerousCall != "proven" || (decision.DefenseEffectiveness != "absent" && decision.DefenseEffectiveness != "bypassable") {
+		return false
+	}
+	if len(decision.ChainNodes) == 0 {
+		return false
+	}
+	if base.RepositoryEvidence != nil {
+		if containsChainString(base.RepositoryEvidence.Gaps, "repository_evidence_prompt_budget") {
+			return false
+		}
+		bound := 0
+		for _, n := range decision.ChainNodes {
+			if _, _, ok := confirmationNodeSource(base, n); ok {
+				bound++
+				continue
+			}
+			if !confirmationNodeQuotesComment(base, n) {
+				return false
+			}
+		}
+		return bound > 0
+	}
+	for _, n := range decision.ChainNodes {
+		if n.Line > 0 && strings.TrimSpace(n.Evidence) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func removeMissingEvidenceKeys(values []string, dropKeys ...string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	drop := make(map[string]bool, len(dropKeys))
+	for _, k := range dropKeys {
+		drop[strings.ToLower(strings.TrimSpace(k))] = true
+	}
+	kept := make([]string, 0, len(values))
+	for _, v := range values {
+		if !drop[strings.ToLower(strings.TrimSpace(v))] {
+			kept = append(kept, v)
+		}
+	}
+	if len(kept) == 0 {
+		return nil
+	}
+	return kept
+}
+
 func tightenVerificationDecisionForCoverage(base FindingInput, decision findingVerificationDecision, input AgentInput) (findingVerificationDecision, string) {
+	base.CWE = InferFindingCWE(base)
 	decision = resolveVerificationEvidenceIDs(base, decision)
 	decision = normalizeFindingVerificationDecision(decision)
 	if base.VerificationMethod == "independent_blind_review" && decision.VerificationStatus == "needs_review" {
 		// Coverage and inherited positive facets cannot override an incomplete
 		// independent source contract or convert it into a false-positive verdict.
-		return decision, "independent_review_incomplete"
+		// Intrinsic weaknesses with source-bound proof of the unsafe statement and
+		// absent/bypassable defense proceed to intrinsic promotion.
+		if !canPromoteIntrinsicBlindReview(base, decision) {
+			return decision, "independent_review_incomplete"
+		}
 	}
 	if isNonProductionFinding(base) {
 		decision.VerificationStatus = "rejected"
@@ -502,12 +564,18 @@ func tightenVerificationDecisionForCoverage(base FindingInput, decision findingV
 		if !verificationSourceCoverageCompleteForFinding(input, base) {
 			decision.VerificationStatus = "needs_review"
 			decision.VerificationReason = "模型未完整回答外部可控性、变量连通性、危险调用和防护有效性，不能采纳确认结论；该候选的证据完整性也尚未闭合（不等同于全项目文件未扫描）。"
-			decision.MissingEvidence = append(decision.MissingEvidence, "automated_verification_incomplete")
+			decision.MissingEvidence = normalizeMissingEvidence(append(decision.MissingEvidence, "automated_verification_incomplete"))
+			if base.EvidenceRecovery != nil && base.EvidenceRecovery.StopReason == "decision_reached" {
+				base.EvidenceRecovery.StopReason = "incomplete_verification_fields"
+			}
 			return decision, "incomplete_confirmation_downgraded"
 		}
 		decision.VerificationStatus = "needs_review"
 		decision.VerificationReason = "模型返回确认但四项验证字段不完整，不能将未知字段当作反证；需补齐该候选的自动验证。"
-		decision.MissingEvidence = append(decision.MissingEvidence, "automated_verification_incomplete")
+		decision.MissingEvidence = normalizeMissingEvidence(append(decision.MissingEvidence, "automated_verification_incomplete"))
+		if base.EvidenceRecovery != nil && base.EvidenceRecovery.StopReason == "decision_reached" {
+			base.EvidenceRecovery.StopReason = "incomplete_verification_fields"
+		}
 		return decision, "incomplete_confirmation_downgraded"
 	}
 	if decision.VerificationStatus != "needs_review" {
@@ -598,20 +666,23 @@ func tightenIntrinsicVerificationDecisionForCoverage(base FindingInput, decision
 			decision.MissingEvidence = nil
 			return decision, "intrinsic_contradiction_rejected"
 		}
+		decision.MissingEvidence = removeMissingEvidenceKeys(decision.MissingEvidence, "automated_verification_incomplete", "independent_confirmation_evidence_incomplete")
 		return decision, "intrinsic_confirmation_preserved"
 	case "needs_review":
 		if verificationDecisionHasExternalGap(decision) {
 			return decision, "external_review_preserved"
 		}
-		if !verificationSourceCoverageCompleteForFinding(input, base) {
-			return decision, "incomplete_coverage_preserved"
-		}
 		if decision.DangerousCall == "proven" &&
-			(decision.DefenseEffectiveness == "absent" || decision.DefenseEffectiveness == "bypassable") {
+			(decision.DefenseEffectiveness == "absent" || decision.DefenseEffectiveness == "bypassable") &&
+			(verificationSourceCoverageCompleteForFinding(input, base) || (base.VerificationMethod == "independent_blind_review" && canPromoteIntrinsicBlindReview(base, decision))) {
 			decision.VerificationStatus = "confirmed"
 			decision.VerificationReason = firstNonEmpty(decision.VerificationReason, "不安全原语或配置及其防护缺失已由本地源码直接证明。")
+			decision.MissingEvidence = removeMissingEvidenceKeys(decision.MissingEvidence, "automated_verification_incomplete", "independent_confirmation_evidence_incomplete")
 			decision.MissingEvidence = nil
 			return decision, "intrinsic_review_confirmed"
+		}
+		if !verificationSourceCoverageCompleteForFinding(input, base) {
+			return decision, "incomplete_coverage_preserved"
 		}
 		decision.VerificationStatus = "rejected"
 		decision.VerificationReason = "完整本地源码范围内仍未证明存在具体的不安全原语或配置，按未证明候选驳回。"
@@ -652,6 +723,11 @@ func tightenLogicVerificationDecisionForCoverage(base FindingInput, decision fin
 }
 
 func tightenFindingInputForCoverage(finding FindingInput, input AgentInput) (FindingInput, string) {
+	finding.CWE = InferFindingCWE(finding)
+	if finding.EvidenceRecovery != nil {
+		trace := *finding.EvidenceRecovery
+		finding.EvidenceRecovery = &trace
+	}
 	decision := findingVerificationDecision{
 		VerificationStatus:      finding.VerificationStatus,
 		VerificationReason:      finding.VerificationReason,
@@ -670,6 +746,10 @@ func tightenFindingInputForCoverage(finding FindingInput, input AgentInput) (Fin
 	finding.VariableConnectivity = decision.VariableConnectivity
 	finding.DangerousCall = decision.DangerousCall
 	finding.DefenseEffectiveness = decision.DefenseEffectiveness
+	if (outcome == "incomplete_confirmation_downgraded" || (finding.VerificationStatus == "needs_review" && containsChainString(finding.MissingEvidence, "automated_verification_incomplete"))) &&
+		finding.EvidenceRecovery != nil && finding.EvidenceRecovery.StopReason == "decision_reached" {
+		finding.EvidenceRecovery.StopReason = "incomplete_verification_fields"
+	}
 	switch decision.VerificationStatus {
 	case "confirmed":
 		finding.Status = "confirmed"
@@ -774,7 +854,15 @@ func normalizeMissingEvidence(values []string) []string {
 }
 
 func applyFindingVerificationDecision(base FindingInput, decision findingVerificationDecision, input AgentInput, allowEnrichment bool) FindingInput {
+	base.CWE = InferFindingCWE(base)
 	decision = resolveVerificationEvidenceIDs(base, decision)
+	if normalizeVerificationStatus(decision.VerificationStatus) == "needs_review" &&
+		containsChainString(decision.MissingEvidence, "automated_verification_incomplete") &&
+		base.EvidenceRecovery != nil && base.EvidenceRecovery.StopReason == "decision_reached" {
+		trace := *base.EvidenceRecovery
+		trace.StopReason = "incomplete_verification_fields"
+		base.EvidenceRecovery = &trace
+	}
 	incoming := FindingInput{
 		VerificationStatus: decision.VerificationStatus,
 		VerificationReason: decision.VerificationReason,

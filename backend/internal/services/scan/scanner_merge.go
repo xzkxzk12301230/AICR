@@ -63,6 +63,7 @@ func mergeScanFindingsObserved(findings []models.Finding, db *gorm.DB, task *mod
 	findings = append([]models.Finding(nil), findings...)
 	for i := range findings {
 		findings[i] = RestoreToolFindingPresentation(findings[i])
+		findings[i] = ensureDeterministicWeakRandomCWE(findings[i])
 	}
 	sort.SliceStable(findings, func(i, j int) bool {
 		return stableFindingOrderKey(findings[i]) < stableFindingOrderKey(findings[j])
@@ -449,10 +450,10 @@ func verificationEvidenceTier(f models.Finding) int {
 func mergeEvidenceJSON(base, incoming string) string {
 	base, incoming = strings.TrimSpace(base), strings.TrimSpace(incoming)
 	if base == "" {
-		return incoming
+		return slimRawEvidenceJSON(incoming)
 	}
 	if incoming == "" || incoming == base {
-		return base
+		return slimRawEvidenceJSON(base)
 	}
 	var left, right map[string]interface{}
 	if json.Unmarshal([]byte(base), &left) != nil || json.Unmarshal([]byte(incoming), &right) != nil {
@@ -469,17 +470,72 @@ func mergeEvidenceJSON(base, incoming string) string {
 	scanners := append(EvidenceScannersFromJSON(base), EvidenceScannersFromJSON(incoming)...)
 	resultJSON, err := json.Marshal(result)
 	if err != nil {
-		return base
+		return slimRawEvidenceJSON(base)
 	}
 	return withEvidenceScanners(string(resultJSON), scanners)
 }
 
+func shouldStripEvidenceRawOutput(source map[string]interface{}) bool {
+	if ft, _ := source["finding_type"].(string); strings.EqualFold(strings.TrimSpace(ft), "dependency") {
+		return true
+	}
+	if rawOut, ok := source["raw_output"].(string); ok && len(rawOut) > 2048 {
+		return true
+	}
+	return false
+}
+
+func slimRawEvidenceJSON(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !strings.Contains(raw, "raw_output") {
+		return raw
+	}
+	var payload map[string]interface{}
+	if json.Unmarshal([]byte(raw), &payload) != nil {
+		return raw
+	}
+	changed := false
+	if _, hasRaw := payload["raw_output"]; hasRaw && shouldStripEvidenceRawOutput(payload) {
+		delete(payload, "raw_output")
+		changed = true
+	}
+	if existing, ok := payload["evidence_sources"].([]interface{}); ok {
+		cleaned := make([]interface{}, 0, len(existing))
+		for _, item := range existing {
+			if child, ok := item.(map[string]interface{}); ok {
+				if _, hasRaw := child["raw_output"]; hasRaw && shouldStripEvidenceRawOutput(child) {
+					changed = true
+				}
+				cleaned = append(cleaned, evidenceMapWithoutSources(child))
+			} else {
+				cleaned = append(cleaned, item)
+			}
+		}
+		if changed {
+			payload["evidence_sources"] = deduplicateEvidenceSources(cleaned)
+		}
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return string(out)
+}
+
 func evidenceMapWithoutSources(source map[string]interface{}) map[string]interface{} {
+	stripRaw := shouldStripEvidenceRawOutput(source)
 	result := make(map[string]interface{}, len(source))
 	for key, value := range source {
-		if key != "evidence_sources" {
-			result[key] = value
+		if key == "evidence_sources" {
+			continue
 		}
+		if key == "raw_output" && stripRaw {
+			continue
+		}
+		result[key] = value
 	}
 	return result
 }
@@ -487,7 +543,13 @@ func evidenceMapWithoutSources(source map[string]interface{}) map[string]interfa
 func evidenceSourceEntries(source map[string]interface{}) []interface{} {
 	entries := []interface{}{evidenceMapWithoutSources(source)}
 	if existing, ok := source["evidence_sources"].([]interface{}); ok {
-		entries = append(entries, existing...)
+		for _, item := range existing {
+			if child, ok := item.(map[string]interface{}); ok {
+				entries = append(entries, evidenceMapWithoutSources(child))
+			} else {
+				entries = append(entries, item)
+			}
+		}
 	}
 	return entries
 }
@@ -541,6 +603,7 @@ func EvidenceScannersFromJSON(raw string) []string {
 }
 
 func withEvidenceScanners(raw string, scanners []string) string {
+	raw = slimRawEvidenceJSON(raw)
 	payload := map[string]interface{}{}
 	_ = json.Unmarshal([]byte(strings.TrimSpace(raw)), &payload)
 	seen := map[string]bool{}
@@ -676,6 +739,14 @@ func findingTaxonomy(finding models.Finding) (string, string) {
 		label := firstNonEmpty(ai.LocalizedCWEIdentity(canonicalCWE, "zh-CN"), canonicalCWE)
 		return "cwe:" + strings.ToLower(canonicalCWE), label
 	}
+	identityText := strings.ToLower(strings.Join([]string{
+		finding.Title,
+		finding.Category,
+		finding.VulnerabilityType,
+	}, " "))
+	if textContainsAny(identityText, "随机数安全性不足", "不安全的随机数", "弱随机数", "随机数熵值不足", "weak random", "weak_random", "weak_randomness", "predictable random", "insufficient entropy") {
+		return "class:weak_random", "随机数安全性不足"
+	}
 	text := strings.ToLower(strings.Join([]string{
 		finding.Title,
 		finding.Category,
@@ -783,6 +854,25 @@ func findingTaxonomy(finding models.Finding) (string, string) {
 		return "title:" + normalizeFindingText(title), title
 	}
 	return "", ""
+}
+
+func ensureDeterministicWeakRandomCWE(finding models.Finding) models.Finding {
+	if strings.TrimSpace(finding.CWE) != "" {
+		return finding
+	}
+	switch ToolFindingTypeFromEvidence(finding.EvidenceJSON) {
+	case "dependency", "misconfiguration", "license":
+		return finding
+	}
+	identity := strings.ToLower(strings.Join([]string{finding.Title, finding.Category, finding.VulnerabilityType}, " "))
+	if textContainsAny(identity, "随机数安全性不足", "不安全的随机数", "弱随机数", "随机数熵值不足", "weak random", "weak_random", "weak_randomness", "predictable random", "insufficient entropy") {
+		finding.CWE = "CWE-338"
+		return finding
+	}
+	if key, _ := findingTaxonomy(finding); key == "class:weak_random" || key == "class:weak_randomness" {
+		finding.CWE = "CWE-338"
+	}
+	return finding
 }
 
 func findingExactCWETaxonomy(finding models.Finding) (string, string) {

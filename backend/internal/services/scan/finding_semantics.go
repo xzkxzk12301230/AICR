@@ -30,6 +30,7 @@ var (
 func PrepareFindingForDetail(finding models.Finding) models.Finding {
 	finding = guardCandidateResources(finding)
 	finding = RestoreToolFindingPresentation(finding)
+	finding = ensureDeterministicWeakRandomCWE(finding)
 	finding = normalizeFindingCWEIdentityPresentation(finding)
 	finding = normalizeAIFindingIdentityPresentation(finding)
 	finding = normalizeSourceFindingIdentityPresentation(finding)
@@ -1064,27 +1065,64 @@ func sameEnclosingFunctionForCluster(left, right models.Finding) bool {
 		left.LineNumber >= right.FunctionStartLine && left.LineNumber <= right.FunctionEndLine {
 		return true
 	}
-	leftCode := normalizeSourceText(left.FunctionCode)
-	rightCode := normalizeSourceText(right.FunctionCode)
-	if leftCode != "" && rightCode != "" {
-		return leftCode == rightCode
+	if left.LineNumber > 0 && left.LineNumber == right.LineNumber {
+		return true
 	}
 	leftFn := strings.TrimSpace(left.FunctionName)
 	rightFn := strings.TrimSpace(right.FunctionName)
-	if leftFn != "" && rightFn != "" {
-		if !strings.EqualFold(leftFn, rightFn) {
-			return false
+	if leftFn != "" && rightFn != "" && !strings.EqualFold(leftFn, rightFn) {
+		return false
+	}
+	lineDelta := absLineDistance(left.LineNumber, right.LineNumber)
+	leftCode := normalizeSourceText(left.FunctionCode)
+	rightCode := normalizeSourceText(right.FunctionCode)
+	if leftCode != "" && rightCode != "" {
+		if leftCode == rightCode {
+			return true
 		}
+		if left.LineNumber > 0 && right.LineNumber > 0 && lineDelta <= 5 &&
+			(strings.Contains(leftCode, rightCode) || strings.Contains(rightCode, leftCode) ||
+				(left.FunctionStartLine == 0 && right.FunctionStartLine == 0 && leftFn == "" && rightFn == "")) {
+			return true
+		}
+		return false
+	}
+	if leftFn != "" && rightFn != "" {
 		if left.LineNumber > 0 && right.LineNumber > 0 {
-			delta := left.LineNumber - right.LineNumber
-			if delta < 0 {
-				delta = -delta
-			}
-			return delta <= 25
+			return lineDelta <= 25
 		}
 		return true
 	}
+	if (left.FunctionStartLine == 0 || right.FunctionStartLine == 0) && left.LineNumber > 0 && right.LineNumber > 0 {
+		return lineDelta <= 5
+	}
 	return false
+}
+
+func absLineDistance(a, b int) int {
+	if a <= 0 || b <= 0 {
+		return 1 << 30
+	}
+	if a >= b {
+		return a - b
+	}
+	return b - a
+}
+
+func findingIsBusinessLogicSibling(finding models.Finding) bool {
+	if findingHasExactCWE(finding, "840", "841", "837") {
+		return true
+	}
+	if strings.TrimSpace(finding.CWE) != "" {
+		return false
+	}
+	key, _ := findingTaxonomy(finding)
+	switch key {
+	case "class:business_logic", "class:price_tampering", "class:workflow", "class:single_use":
+		return true
+	default:
+		return false
+	}
 }
 
 func isConcurrencyAtomicityFinding(finding models.Finding, hasSiblingConcurrencyInFn bool) bool {
@@ -1211,6 +1249,66 @@ func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Fin
 			replacementAt[anchor] = merged
 			for _, idx := range atomicityIndices[1:] {
 				consumed[idx] = true
+			}
+		}
+
+		// (b1) business_logic_sibling absorption across CWE-840/841/837 in the same function (or ±5 lines):
+		// when a confirmed CWE-840/841/837 finding coexists with needs_review sibling(s), absorb the
+		// needs_review sibling(s) into the closest confirmed finding while keeping distinct confirmed
+		// vulnerabilities at separate lines unmerged.
+		var confirmedBizSiblings []int
+		var reviewBizSiblings []int
+		for _, idx := range members {
+			if consumed[idx] {
+				continue
+			}
+			if _, replaced := replacementAt[idx]; replaced {
+				continue
+			}
+			f := findings[idx]
+			if !findingIsBusinessLogicSibling(f) {
+				continue
+			}
+			vStatus := normalizeAgentVerificationStatus(f.VerificationStatus)
+			status := strings.ToLower(strings.TrimSpace(f.Status))
+			if vStatus == "rejected" || status == "false_positive" || status == "ignored" {
+				continue
+			}
+			switch vStatus {
+			case "confirmed":
+				confirmedBizSiblings = append(confirmedBizSiblings, idx)
+			case "needs_review":
+				reviewBizSiblings = append(reviewBizSiblings, idx)
+			}
+		}
+		if len(confirmedBizSiblings) >= 1 && len(reviewBizSiblings) >= 1 {
+			assigned := make(map[int][]int, len(confirmedBizSiblings))
+			for _, cIdx := range confirmedBizSiblings {
+				assigned[cIdx] = []int{cIdx}
+			}
+			for _, rIdx := range reviewBizSiblings {
+				bestC := confirmedBizSiblings[0]
+				bestDist := absLineDistance(findings[rIdx].LineNumber, findings[bestC].LineNumber)
+				for _, cIdx := range confirmedBizSiblings[1:] {
+					if d := absLineDistance(findings[rIdx].LineNumber, findings[cIdx].LineNumber); d < bestDist {
+						bestC = cIdx
+						bestDist = d
+					}
+				}
+				assigned[bestC] = append(assigned[bestC], rIdx)
+			}
+			for _, cIdx := range confirmedBizSiblings {
+				clusterIdxs := assigned[cIdx]
+				if len(clusterIdxs) < 2 {
+					continue
+				}
+				merged := mergeBusinessLogicSiblingCluster(findings, cIdx, clusterIdxs)
+				replacementAt[cIdx] = merged
+				for _, idx := range clusterIdxs {
+					if idx != cIdx {
+						consumed[idx] = true
+					}
+				}
 			}
 		}
 
@@ -1540,6 +1638,131 @@ func mergeBusinessRuleReviewCluster(all []models.Finding, indices []int) models.
 	meta["merged_cwes"] = cweOrder
 	meta["merged_count"] = len(locations)
 	meta["merged_duplicate_count"] = len(locations)
+	rep.FindingMetadata = marshalFindingObject(meta)
+	return rep
+}
+
+func mergeBusinessLogicSiblingCluster(all []models.Finding, winnerIdx int, indices []int) models.Finding {
+	rep := all[winnerIdx]
+	winCWE := strings.TrimSpace(rep.CWE)
+	winVerdict := normalizeAgentVerificationStatus(rep.VerificationStatus)
+	winStatus := statusWithVerification(rep.Status, winVerdict)
+	winReason := rep.VerificationReason
+	winMethod := rep.VerificationMethod
+	winMissing := "[]"
+
+	locations := findingMetadataLocations(parseFindingObject(rep.FindingMetadata))
+	locations = appendUniqueFindingLocation(locations, rep)
+	cweOrder := make([]string, 0, len(indices))
+	cweSeen := map[string]bool{}
+	scanners := map[string]bool{}
+	addCWEs := func(raw string) {
+		for _, match := range findingCWEIDPattern.FindAllStringSubmatch(raw, -1) {
+			if len(match) > 1 {
+				cwe := "CWE-" + match[1]
+				if !cweSeen[cwe] {
+					cweSeen[cwe] = true
+					cweOrder = append(cweOrder, cwe)
+				}
+			}
+		}
+	}
+	addCWEs(rep.CWE)
+	if strings.TrimSpace(rep.Scanner) != "" {
+		scanners[strings.TrimSpace(rep.Scanner)] = true
+	}
+
+	mergedNodes := modelChainNodesToAgent(firstNonEmpty(rep.ChainNodes, rep.DataFlowPath))
+	seenNodes := map[string]bool{}
+	for _, node := range mergedNodes {
+		seenNodes[strings.ToLower(node.Role)+"|"+normalizeRelativePath(node.FilePath)+"|"+fmt.Sprint(node.Line)+"|"+normalizeSourceText(node.Evidence)] = true
+	}
+
+	for _, idx := range indices {
+		if idx == winnerIdx {
+			continue
+		}
+		other := all[idx]
+		if scanSeverityRank(other.Severity) > scanSeverityRank(rep.Severity) {
+			rep.Severity = other.Severity
+		}
+		if other.Confidence > rep.Confidence {
+			rep.Confidence = other.Confidence
+		}
+		rep.FunctionName = firstNonEmpty(rep.FunctionName, other.FunctionName)
+		if rep.FunctionStartLine == 0 && other.FunctionStartLine > 0 {
+			rep.FunctionStartLine = other.FunctionStartLine
+			rep.FunctionEndLine = other.FunctionEndLine
+		}
+		rep.FunctionCode = longerFindingText(rep.FunctionCode, other.FunctionCode)
+		rep.CodeContext = longerFindingText(rep.CodeContext, other.CodeContext)
+		rep.Suggestion = longerFindingText(rep.Suggestion, other.Suggestion)
+		rep.FixCode = longerFindingText(rep.FixCode, other.FixCode)
+		rep.POC = longerFindingText(rep.POC, other.POC)
+		rep.References = mergeFindingStringLists(rep.References, other.References)
+		rep.Tags = mergeFindingStringLists(rep.Tags, other.Tags)
+		rep.EvidenceJSON = mergeEvidenceJSON(rep.EvidenceJSON, other.EvidenceJSON)
+		for _, loc := range findingMetadataLocations(parseFindingObject(other.FindingMetadata)) {
+			locations = appendUniqueFindingLocationRecord(locations, loc)
+		}
+		locations = appendUniqueFindingLocation(locations, other)
+		addCWEs(other.CWE)
+		if strings.TrimSpace(other.Scanner) != "" {
+			scanners[strings.TrimSpace(other.Scanner)] = true
+		}
+		for _, node := range modelChainNodesToAgent(firstNonEmpty(other.ChainNodes, other.DataFlowPath)) {
+			sig := strings.ToLower(node.Role) + "|" + normalizeRelativePath(node.FilePath) + "|" + fmt.Sprint(node.Line) + "|" + normalizeSourceText(node.Evidence)
+			if !seenNodes[sig] {
+				seenNodes[sig] = true
+				mergedNodes = append(mergedNodes, node)
+			}
+		}
+	}
+
+	if winCWE != "" {
+		rep.CWE = winCWE
+	} else if len(cweOrder) > 0 {
+		rep.CWE = cweOrder[0]
+	}
+	for _, cwe := range cweOrder {
+		rep.References = ensureFindingReferenceJSON(rep.References, cwe, "")
+	}
+	if len(mergedNodes) > 0 {
+		if raw, err := json.Marshal(mergedNodes); err == nil {
+			rep.ChainNodes = string(raw)
+			rep.DataFlowPath = string(raw)
+		}
+	}
+	rep.VerificationStatus = winVerdict
+	rep.Status = winStatus
+	rep.VerificationReason = winReason
+	rep.VerificationMethod = winMethod
+	rep.MissingEvidence = winMissing
+	rep.EvidenceJSON = withEvidenceScanners(rep.EvidenceJSON, sortedMapKeys(scanners, 0))
+
+	mergedCount := max(len(locations), len(indices))
+	clusterID := findingRootCauseClusterID(rep, "business_logic_sibling")
+	meta := parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "business_logic_sibling"
+	meta["merged_locations"] = locations
+	meta["merged_cwes"] = cweOrder
+	meta["merged_count"] = mergedCount
+	meta["merged_duplicate_count"] = mergedCount
+	rep.FindingMetadata = marshalFindingObject(meta)
+	rep.Fingerprint = ""
+	rep = PrepareFindingForDetail(rep)
+	if winCWE != "" {
+		rep.CWE = winCWE
+	}
+
+	meta = parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "business_logic_sibling"
+	meta["merged_locations"] = locations
+	meta["merged_cwes"] = cweOrder
+	meta["merged_count"] = mergedCount
+	meta["merged_duplicate_count"] = mergedCount
 	rep.FindingMetadata = marshalFindingObject(meta)
 	return rep
 }

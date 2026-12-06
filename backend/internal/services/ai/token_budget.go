@@ -505,6 +505,11 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	providerName, modelName, breakerScope := adapterCircuitBreakerIdentity(adapter)
+	if cooldownErr := defaultProviderCircuitBreaker.checkBeforeAttempt(providerName, modelName, breakerScope, time.Now()); cooldownErr != nil {
+		rememberFatalOnAdapter(adapter, cooldownErr)
+		return "", cooldownErr
+	}
 	var response string
 	var err error
 	previousReset := false
@@ -513,6 +518,12 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
+		}
+		if attempt > 0 {
+			if cooldownErr := defaultProviderCircuitBreaker.checkBeforeAttempt(providerName, modelName, breakerScope, time.Now()); cooldownErr != nil {
+				rememberFatalOnAdapter(adapter, cooldownErr)
+				return "", cooldownErr
+			}
 		}
 		physicalTiming.Reset()
 		attemptCtx := withLLMRetryAttempt(retryCtx, attempt+1)
@@ -541,6 +552,18 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 		// empty batch and later flooding the manual-review queue.
 		if err == nil && strings.TrimSpace(response) == "" {
 			err = errors.New("LLM provider returned an empty response")
+		}
+		var shortRetryAfter time.Duration
+		is429 := false
+		if err == nil {
+			defaultProviderCircuitBreaker.recordSuccess(breakerScope)
+		} else {
+			var cooldownErr *ProviderCooldownError
+			cooldownErr, shortRetryAfter, is429 = defaultProviderCircuitBreaker.recordFailure(providerName, modelName, breakerScope, err, time.Now())
+			if cooldownErr != nil {
+				rememberFatalOnAdapter(adapter, cooldownErr)
+				return "", cooldownErr
+			}
 		}
 		delays := llmTransientRetryDelays
 		// An isolated stale connection gets a quick retry. Consecutive socket
@@ -571,6 +594,9 @@ func ChatWithTransientRetry(ctx context.Context, adapter LLMAdapter, messages []
 			// Infrastructure saturation is not a bad prompt. Give the upstream
 			// time to recover instead of repeatedly resending within 19 seconds.
 			delay = time.Duration(15*(1<<min(attempt, 2))) * time.Second
+		}
+		if is429 && shortRetryAfter >= time.Second && shortRetryAfter < providerBreakerLongCooldownThreshold {
+			delay = minDuration(providerBreakerMaxShortRetryDelay, maxDuration(delay, shortRetryAfter))
 		}
 		metadata := llmRequestMetadata(ctx)
 		log.Printf("[LLM retry] task=%s stage=%s unit=%s provider=%s transient_error=%q attempt=%d/%d delay=%s", llmTaskID(ctx), metadata.Stage, metadata.UnitID, adapter.Name(), compactLLMLogError(err), attempt+2, len(delays)+1, delay)
@@ -613,6 +639,10 @@ func isTransientLLMError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
+	var cooldownErr *ProviderCooldownError
+	if errors.As(err, &cooldownErr) || IsFatalLLMProviderError(err) {
+		return false
+	}
 	var finishErr *completionFinishError
 	if errors.As(err, &finishErr) {
 		return finishErr.retryable()
@@ -639,6 +669,9 @@ func isTransientLLMError(err error) bool {
 	}
 	if IsContextOverflow(err) {
 		return false
+	}
+	if isRateLimit429Error(err) {
+		return true
 	}
 	if errors.Is(err, errEmptyCompletion) {
 		return true
@@ -685,6 +718,10 @@ func IsFatalLLMProviderError(err error) bool {
 	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || IsContextOverflow(err) {
 		return false
 	}
+	var cooldownErr *ProviderCooldownError
+	if errors.As(err, &cooldownErr) {
+		return true
+	}
 	var providerErr *completionProviderError
 	if errors.As(err, &providerErr) {
 		return providerErr.kind == "authentication" || providerErr.kind == "quota"
@@ -706,7 +743,7 @@ func IsFatalLLMProviderError(err error) bool {
 		"llm error 401", "llm error 403", "api 错误 401", "api 错误 403",
 		"invalid api key", "invalid_api_key", "api key is invalid", "api key invalid",
 		"authentication failed", "authorization failed", "unauthorized", "forbidden",
-		"insufficient_quota", "billing hard limit", "account quota exhausted",
+		"insufficient_quota", "billing_hard_limit_reached", "billing hard limit", "account quota exhausted",
 	} {
 		if strings.Contains(message, marker) {
 			return true

@@ -169,6 +169,10 @@ func modelFindingFromExternalTool(task *models.ScanTask, codePath string, result
 		// Scanner stdout can contain the literal secret and unrelated hits.
 		// The line-bound proof above is the only evidence persisted per finding.
 		evidence.RawOutput = ""
+	} else if findingType == "dependency" && (strings.TrimSpace(tf.PackageName) != "" || strings.TrimSpace(tf.RuleID) != "") {
+		// Dependency scanners such as osv-scanner emit full lockfile JSON in
+		// stdout; structured package/version/advisory fields carry the per-finding proof.
+		evidence.RawOutput = ""
 	}
 	evidence.Original = &originalToolPresentation{Title: title, Description: description, Suggestion: suggestion}
 	evidenceJSON, _ := json.Marshal(evidence)

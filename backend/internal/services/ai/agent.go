@@ -75,7 +75,8 @@ type AgentInput struct {
 	confirmationSourceBatches    map[string][]string
 	// WorkerLimit bounds parallel LLM work inside one scan task. Provider-wide
 	// fairness is enforced independently by the shared scheduler.
-	WorkerLimit int `json:"-"`
+	WorkerLimit     int `json:"-"`
+	FullWorkerLimit int `json:"-"`
 }
 
 type AgentProgress struct {
@@ -501,13 +502,15 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	scannerInput := input
 	scannerInput.Context = cloneAgentContext(input.Context)
 
-	totalWorkerLimit := min(max(1, input.WorkerLimit), max(1, len(input.Files)))
+	totalUnits := max(1, max(len(input.Files), len(input.BusinessChainJobs)))
+	totalWorkerLimit := min(max(1, input.WorkerLimit), totalUnits)
 	// While source discovery is active, reserve roughly 75% of the task's LLM
 	// workers for Scanner and let Analyzer consume the remaining 25%. Previously
 	// both stages each spawned WorkerLimit workers and reported eight "running"
 	// requests while they were actually queued behind a four-slot task gate.
 	scannerWorkerLimit, initialAnalyzerWorkers := pipelineStageWorkerAllocation(totalWorkerLimit)
 	scannerInput.WorkerLimit = scannerWorkerLimit
+	scannerInput.FullWorkerLimit = totalWorkerLimit
 	workerCount := initialAnalyzerWorkers
 	jobs := make(chan analyzerPipelineJob, len(input.Files)+len(seed)+len(input.ScannerResumeFindings)+16)
 	results := make([]analyzerPipelineResult, 0)

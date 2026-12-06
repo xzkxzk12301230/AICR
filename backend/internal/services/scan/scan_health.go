@@ -857,6 +857,16 @@ func healthChainClosurePercent(chains ScanHealthChains) float64 {
 	return chains.ClosureRate * 100.0
 }
 
+func isHealthyBaselineChains(status string, chains ScanHealthChains) bool {
+	if chains.ExecutionFailed > 0 {
+		return false
+	}
+	if chains.Total > 0 {
+		return healthChainClosurePercent(chains) >= 95.0
+	}
+	return !strings.EqualFold(strings.TrimSpace(status), "completed_with_warnings")
+}
+
 func crossClassCWERelocationOffset(driftedRows []ScanHealthVerdicts, now, before scanHealthFacts) (int, bool) {
 	if len(driftedRows) == 0 {
 		return 0, false
@@ -1087,14 +1097,24 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 
 	priorClosurePct := healthChainClosurePercent(before.chains)
 	currClosurePct := healthChainClosurePercent(now.chains)
-	incompleteBaseline := previous != nil && (strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings") ||
-		before.chains.ExecutionFailed > 0 ||
-		(before.chains.Total > 0 && priorClosurePct < 95.0))
-	openGapIncompleteBaseline := previous != nil && (strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings") ||
-		before.chains.ExecutionFailed > 0 ||
+	incompleteBaseline := previous != nil && !isHealthyBaselineChains(previous.Task.Status, before.chains)
+	openGapIncompleteBaseline := previous != nil && (before.chains.ExecutionFailed > 0 ||
+		(before.chains.Total == 0 && strings.EqualFold(strings.TrimSpace(previous.Task.Status), "completed_with_warnings")) ||
 		(before.chains.Total > 0 && priorClosurePct < 95.0 && currClosurePct >= 95.0))
+	displayClosurePct := priorClosurePct
+	if before.chains.Total == 0 {
+		displayClosurePct = 0
+	}
 
 	// Alerts, most actionable first.
+	if previous != nil && incompleteBaseline {
+		report.Alerts = append(report.Alerts, ScanHealthAlert{
+			Level:  "info",
+			Kind:   "baseline_not_comparable",
+			Title:  fmt.Sprintf("上次基线未完整闭合（闭合率 %.1f%%），跨轮次对比仅作参考", displayClosurePct),
+			Detail: fmt.Sprintf("上次基线状态为 %s（业务链闭合率 %.1f%%，执行异常 %d 条），跨轮次重复检索与阶段耗时对比已抑制，其余对比项仅作提示参考。", firstNonEmpty(previous.Task.Status, "unknown"), displayClosurePct, before.chains.ExecutionFailed),
+		})
+	}
 	if len(minorDrift) > 0 {
 		sort.Strings(minorDrift)
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "verdict_drift_small_sample", Title: "小样本待复核分布变化", Detail: "两次均无确认结果，保留波动记录供抽检；不据此推断质量改善或退化。", Examples: minorDrift})
@@ -1221,7 +1241,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "chain_incomplete", Title: title, Detail: strings.Join(gaps, "，")})
 		}
 	}
-	if repeated := report.RepeatedLookups; previous != nil && repeated.Count-repeated.Previous >= 5 && float64(repeated.Count) >= 1.5*float64(repeated.Previous) {
+	if repeated := report.RepeatedLookups; previous != nil && !incompleteBaseline && repeated.Count-repeated.Previous >= 5 && float64(repeated.Count) >= 1.5*float64(repeated.Previous) {
 		report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "medium", Kind: "repeated_lookup", Title: fmt.Sprintf("重复检索的候选或业务链 %d 个（上次 %d 个）", repeated.Count, repeated.Previous),
 			Detail: "模型反复请求同一目标，通常说明返回的内容没有回答它的问题。", Examples: report.RepeatedLookups.Examples})
 	}
@@ -1230,7 +1250,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 			Detail: "核对是否为真实的提示词注入，还是正常代码被误判。", Examples: report.IntegrityReopen.Examples})
 	}
 	for _, stage := range report.Stages {
-		if stage.PreviousMinutes > 0 && stage.Minutes-stage.PreviousMinutes >= 30 && stage.Minutes >= 1.5*stage.PreviousMinutes {
+		if !incompleteBaseline && stage.PreviousMinutes > 0 && stage.Minutes-stage.PreviousMinutes >= 30 && stage.Minutes >= 1.5*stage.PreviousMinutes {
 			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "info", Kind: "slower_stage", Title: fmt.Sprintf("%s 耗时 %.0f 分钟（上次 %.0f 分钟）", stage.Name, stage.Minutes, stage.PreviousMinutes),
 				Detail: "若调用次数未增加，多为与其他扫描共享并发槽位时的排队。"})
 		}
