@@ -3,6 +3,8 @@ package ai
 // Retrieval status is navigation telemetry, never a security conclusion.
 type EvidenceRequestStatus struct {
 	DiagnosticCode     string               `json:"diagnostic_code,omitempty"`
+	EvidenceID         string               `json:"evidence_id,omitempty"`
+	SuppliedLines      string               `json:"supplied_lines,omitempty"`
 	DeclarationTargets []EvidenceRequest    `json:"declaration_targets,omitempty"`
 	SourceScope        *EvidenceSourceScope `json:"source_scope,omitempty"`
 	Request            EvidenceRequest      `json:"request"`

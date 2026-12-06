@@ -35,6 +35,11 @@ func expectAnalysisHide(mock sqlmock.Sqlmock, table string) *sqlmock.ExpectedExe
 	if table == "finding_review_knowledge" {
 		return mock.ExpectExec(`UPDATE "finding_review_knowledge" SET "deleted_at"=\$1 WHERE \(?deleted_at IS NULL AND source = \$2\)? AND "finding_review_knowledge"\."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg(), "ai_verification")
 	}
+	if table == "agent_checkpoints" {
+		mock.ExpectExec(`DELETE FROM "agent_checkpoints" WHERE COALESCE\(agent_name, ''\) NOT IN \(\$1,\$2,\$3\)`).
+			WithArgs("Independent Business Chain Audit", "Lookup Audit", "Lookup Audit Totals").
+			WillReturnResult(sqlmock.NewResult(0, 3))
+	}
 	return mock.ExpectExec(`UPDATE "` + table + `" SET "deleted_at"=\$1 WHERE deleted_at IS NULL AND "` + table + `"."deleted_at" IS NULL`).WithArgs(sqlmock.AnyArg())
 }
 

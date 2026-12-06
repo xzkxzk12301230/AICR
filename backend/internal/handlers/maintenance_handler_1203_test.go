@@ -32,6 +32,11 @@ func expectAnalysisDeletesWithKnowledgeOption(mock sqlmock.Sqlmock, resetKnowled
 				WillReturnResult(sqlmock.NewResult(0, 2))
 			continue
 		}
+		if table == "agent_checkpoints" {
+			mock.ExpectExec(`DELETE FROM "agent_checkpoints" WHERE COALESCE\(agent_name, ''\) NOT IN \(\$1,\$2,\$3\)`).
+				WithArgs("Independent Business Chain Audit", "Lookup Audit", "Lookup Audit Totals").
+				WillReturnResult(sqlmock.NewResult(0, 3))
+		}
 		mock.ExpectExec(`UPDATE "` + table + `" SET "deleted_at"=\$1 WHERE deleted_at IS NULL AND "` + table + `"."deleted_at" IS NULL`).
 			WithArgs(sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(0, 3))

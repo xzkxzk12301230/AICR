@@ -203,6 +203,41 @@ var completionRecoveryStates = struct {
 	entries map[string]completionRecoveryState
 }{entries: make(map[string]completionRecoveryState)}
 
+var initialOutputBudgetLogStates = struct {
+	sync.Mutex
+	entries map[string]time.Time
+}{entries: make(map[string]time.Time)}
+
+func shouldLogInitialOutputBudgetOnce(taskID, stage string) bool {
+	key := strings.TrimSpace(taskID) + "|" + strings.TrimSpace(stage)
+	now := time.Now()
+	initialOutputBudgetLogStates.Lock()
+	defer initialOutputBudgetLogStates.Unlock()
+	if loggedAt, ok := initialOutputBudgetLogStates.entries[key]; ok {
+		if now.Sub(loggedAt) <= completionRecoveryStateTTL {
+			return false
+		}
+	}
+	for k, ts := range initialOutputBudgetLogStates.entries {
+		if now.Sub(ts) > completionRecoveryStateTTL {
+			delete(initialOutputBudgetLogStates.entries, k)
+		}
+	}
+	if len(initialOutputBudgetLogStates.entries) >= completionRecoveryStateLimit {
+		oldestKey, oldest := "", now
+		for k, ts := range initialOutputBudgetLogStates.entries {
+			if oldestKey == "" || ts.Before(oldest) {
+				oldestKey, oldest = k, ts
+			}
+		}
+		if oldestKey != "" {
+			delete(initialOutputBudgetLogStates.entries, oldestKey)
+		}
+	}
+	initialOutputBudgetLogStates.entries[key] = now
+	return true
+}
+
 func completionRecoveryAdapterIdentity(ctx context.Context, adapter LLMAdapter) string {
 	seed, seeded := deterministicSeedFromContext(ctx)
 	identity := ""
@@ -493,9 +528,14 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 	ceiling := min(completionOutputCeiling(adapter, route), budget.ContextWindow-budget.SafetyMargin-EstimateMessageTokens(messages))
 	standard := min(completionStandardCeiling, ceiling)
 	if start := verificationInitialOutput(ctx, adapter, messages, output, ceiling); start > output {
-		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=initial_budget_experiment output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, start)
+		taskID := llmTaskID(ctx)
+		stage := llmRequestMetadata(ctx).Stage
+		if shouldLogInitialOutputBudgetOnce(taskID, stage) {
+			log.Printf("[LLM budget] task=%s stage=%s event=initial_output_budget output_tokens_before=%d output_tokens_after=%d", taskID, stage, output, start)
+		}
 		output = start
 	}
+	baseOutput := output
 	if learned := learnedStageStartBudget(stageScope, output, standard); learned > output {
 		log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=stage_budget_learned output_tokens_before=%d output_tokens_after=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output, learned)
 		output = learned
@@ -762,7 +802,7 @@ func chatWithCompletionRecoveryObserved(ctx context.Context, adapter LLMAdapter,
 			log.Printf("[LLM completion recovery] task=%s stage=%s unit=%s event=thinking_disabled_first output_tokens=%d", llmTaskID(ctx), llmRequestMetadata(ctx).Stage, llmRequestMetadata(ctx).UnitID, output)
 			continue
 		}
-		if err == nil && (truncated || output > budget.MaxOutput) {
+		if err == nil && (truncated || output > baseOutput) {
 			// Remember an accepted numeric budget, never a model failure or verdict.
 			// Later calls still contact the provider so a recovered gateway can answer.
 			rememberCompletionRecovery(scope, output)

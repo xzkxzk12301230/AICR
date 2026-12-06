@@ -38,6 +38,10 @@ type findingEvidencePolicy struct {
 	// stage). They are copied onto affected findings so the review queue never
 	// falls back to a generic "AI needs review" label.
 	ReviewBlockers []string
+	// BusinessInvariants holds project/task-configured business_rule and
+	// runtime_configuration declarations used to deterministically resolve
+	// matching open policy/deployment gaps on needs_review findings.
+	BusinessInvariants []string
 }
 
 func (policy findingEvidencePolicy) autoRejectUnprovenForFinding(finding models.Finding) bool {
@@ -167,6 +171,11 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 			findings[i].ChainNodes = preserveSourceVerifiedChainNodes(priorChainNodes, findings[i].ChainNodes, findings[i])
 		}
 		findings[i].DataFlowPath = findings[i].ChainNodes
+		if invDecision, matchedInvs, ok := resolveFindingWithBusinessInvariants(findings[i], policy.BusinessInvariants); ok &&
+			(invDecision.Action != "confirmed" || len(policy.ReviewBlockers) == 0) {
+			findings[i] = applyBusinessInvariantResolution(findings[i], invDecision, matchedInvs)
+			continue
+		}
 		candidatePolicy := policy
 		candidatePolicy.AutoRejectUnproven = policy.autoRejectUnprovenForFinding(findings[i])
 		decision := evaluateFindingEvidenceContractWithPolicy(findings[i], candidatePolicy)
@@ -652,7 +661,9 @@ func agentAutomatedEvidenceReviewComplete(db *gorm.DB, task *models.ScanTask) bo
 }
 
 func agentAutomatedEvidenceReviewPolicy(db *gorm.DB, task *models.ScanTask) findingEvidencePolicy {
-	policy := findingEvidencePolicy{}
+	policy := findingEvidencePolicy{
+		BusinessInvariants: loadEffectiveTaskBusinessInvariants(db, task),
+	}
 	if db == nil || task == nil || task.ScanType != "agent" || strings.TrimSpace(task.ID) == "" {
 		return policy
 	}
@@ -1070,4 +1081,515 @@ func preserveSourceVerifiedChainNodes(priorRaw, rebuiltRaw string, finding model
 		return rebuiltRaw
 	}
 	return agentChainNodesJSON(rebuiltNodes)
+}
+
+func taskDeclaredBusinessInvariants(task models.ScanTask) []string {
+	var combined []string
+	if strings.TrimSpace(task.Config) != "" {
+		combined = append(combined, parseScanSelection(task.Config).BusinessInvariants...)
+	}
+	if strings.TrimSpace(task.SnapshotJSON) != "" {
+		var snap map[string]interface{}
+		if json.Unmarshal([]byte(task.SnapshotJSON), &snap) == nil {
+			if rawList, ok := snap["business_invariants"].([]interface{}); ok {
+				for _, item := range rawList {
+					combined = append(combined, fmt.Sprint(item))
+				}
+			}
+		}
+	}
+	return NormalizeProjectBusinessInvariants(combined)
+}
+
+func loadEffectiveTaskBusinessInvariants(db *gorm.DB, task *models.ScanTask) []string {
+	if task == nil {
+		return nil
+	}
+	invariants := taskDeclaredBusinessInvariants(*task)
+	if len(invariants) == 0 && db != nil && strings.TrimSpace(task.ProjectID) != "" {
+		invariants = LoadProjectBusinessInvariants(db, task.ProjectID)
+	}
+	return invariants
+}
+
+// ResolveFindingsWithBusinessInvariants resolves needs_review findings whose
+// open policy/deployment gaps (business_rule / runtime_configuration /
+// external_dependency) are deterministically answered by declared project
+// business_invariants, while leaving automated_verification_incomplete and
+// local source/recovery failures untouched.
+func ResolveFindingsWithBusinessInvariants(findings []models.Finding, invariants []string) []models.Finding {
+	normalized := NormalizeProjectBusinessInvariants(invariants)
+	if len(findings) == 0 || len(normalized) == 0 {
+		return findings
+	}
+	return applyFindingEvidenceContractWithPolicy(findings, findingEvidencePolicy{
+		BusinessInvariants: normalized,
+	})
+}
+
+type parsedBusinessInvariant struct {
+	raw                 string
+	category            string
+	lhsRaw              string
+	rhsRaw              string
+	cleanNorm           string
+	lhsNorm             string
+	lhsASCIITokens      []string
+	domainASCIITokens   []string
+	cjkBigrams          []string
+	polarity            string // "false_positive" | "confirmed" | ""
+	wrapperEnforcesSafe bool
+}
+
+var (
+	invariantASCIITokenPattern = regexp.MustCompile(`[a-z0-9]+`)
+	invariantASCIIStopwords    = map[string]bool{
+		"business": true, "rule": true, "runtime": true, "configuration": true,
+		"external": true, "dependency": true, "service": true, "deployment": true,
+		"policy": true, "invariant": true, "invariants": true, "allow": true,
+		"allowed": true, "accept": true, "accepted": true, "tolerance": true,
+		"require": true, "required": true, "strict": true, "must": true,
+		"not": true, "forbid": true, "prohibit": true, "true": true, "false": true,
+		"the": true, "and": true, "for": true, "with": true, "from": true,
+	}
+	invariantEntityTokens = map[string]bool{
+		"client": true, "invoice": true, "payment": true, "quote": true,
+		"order": true, "lead": true, "offer": true, "setting": true,
+		"storepersist": true, "customer": true, "supplier": true,
+	}
+	invariantCJKStopPhrases = []string{
+		"确认后可写入", "业务归属与权限约束", "运行与部署配置声明", "外部依赖安全边界声明",
+		"外部或网关部署事实", "的强制配置状态", "的防护约定", "生产环境对", "外部组件",
+		"不允许", "不接受", "不容忍", "不要求", "不需要",
+		"允许", "接受", "容忍", "禁止", "严禁", "不得", "必须", "要求", "无需",
+		"是否", "需产品负责人明确", "需确认", "待确认", "源码未定义该不变量", "未声明该不变量",
+		"不在本次源码范围内", "产品", "业务规则", "不变量", "配置", "部署", "声明",
+	}
+)
+
+func normalizeInvariantMatchText(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	lastSpace := true
+	for _, r := range s {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || (r >= 0x4E00 && r <= 0x9FFF):
+			b.WriteRune(r)
+			lastSpace = false
+		default:
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func extractInvariantASCIITokens(s string) []string {
+	matches := invariantASCIITokenPattern.FindAllString(strings.ToLower(s), -1)
+	seen := map[string]bool{}
+	var out []string
+	for _, tok := range matches {
+		if len(tok) < 3 || invariantASCIIStopwords[tok] || seen[tok] {
+			continue
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+	return out
+}
+
+func extractInvariantCJKBigrams(s string) []string {
+	cleaned := s
+	for _, phrase := range invariantCJKStopPhrases {
+		cleaned = strings.ReplaceAll(cleaned, phrase, " ")
+	}
+	seen := map[string]bool{}
+	var out []string
+	var run []rune
+	flushRun := func() {
+		if len(run) >= 2 {
+			for i := 0; i+1 < len(run); i++ {
+				bg := string(run[i : i+2])
+				if !seen[bg] {
+					seen[bg] = true
+					out = append(out, bg)
+				}
+			}
+		}
+		run = run[:0]
+	}
+	for _, r := range cleaned {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			run = append(run, r)
+		} else {
+			flushRun()
+		}
+	}
+	flushRun()
+	return out
+}
+
+func parseDeclaredBusinessInvariant(raw string) parsedBusinessInvariant {
+	p := parsedBusinessInvariant{raw: strings.TrimSpace(raw)}
+	if p.raw == "" {
+		return p
+	}
+	work := p.raw
+	switch {
+	case strings.HasPrefix(work, "业务归属与权限约束（确认后可写入 business_invariants）："):
+		p.category = "business_rule"
+		work = strings.TrimSpace(strings.TrimPrefix(work, "业务归属与权限约束（确认后可写入 business_invariants）："))
+	case strings.HasPrefix(work, "运行与部署配置声明（确认后可写入 business_invariants）："):
+		p.category = "runtime_configuration"
+		p.wrapperEnforcesSafe = true
+		work = strings.TrimSpace(strings.TrimPrefix(work, "运行与部署配置声明（确认后可写入 business_invariants）："))
+		work = strings.TrimSpace(strings.TrimPrefix(work, "生产环境对"))
+		work = strings.TrimSpace(strings.TrimSuffix(work, "的强制配置状态"))
+	case strings.HasPrefix(work, "外部依赖安全边界声明（确认后可写入 business_invariants）："):
+		p.category = "external_dependency"
+		p.wrapperEnforcesSafe = true
+		work = strings.TrimSpace(strings.TrimPrefix(work, "外部依赖安全边界声明（确认后可写入 business_invariants）："))
+		work = strings.TrimSpace(strings.TrimPrefix(work, "外部组件/服务对"))
+		work = strings.TrimSpace(strings.TrimSuffix(work, "的防护约定"))
+	case strings.HasPrefix(work, "外部或网关部署事实（确认后可写入 business_invariants）："):
+		p.category = "external_or_deployment"
+		p.wrapperEnforcesSafe = true
+		work = strings.TrimSpace(strings.TrimPrefix(work, "外部或网关部署事实（确认后可写入 business_invariants）："))
+	}
+
+	lowerWork := strings.ToLower(work)
+	for _, cat := range []string{"business_rule", "runtime_configuration", "external_dependency", "external_service", "external_or_deployment"} {
+		if strings.HasPrefix(lowerWork, cat+":") || strings.HasPrefix(lowerWork, cat+"：") {
+			if p.category == "" {
+				p.category = cat
+			}
+			work = strings.TrimSpace(work[len(cat):])
+			work = strings.TrimLeft(work, ":： ")
+			break
+		}
+	}
+
+	if idx := strings.IndexAny(work, ":："); idx > 0 {
+		candidateLHS := strings.TrimSpace(work[:idx])
+		sepLen := 1
+		if strings.HasPrefix(work[idx:], "：") {
+			sepLen = len("：")
+		}
+		candidateRHS := strings.TrimSpace(work[idx+sepLen:])
+		if len([]rune(candidateLHS)) <= 56 && !strings.ContainsAny(candidateLHS, "。；！？\n") && candidateRHS != "" {
+			p.lhsRaw = candidateLHS
+			p.rhsRaw = candidateRHS
+		}
+	}
+	if p.rhsRaw == "" {
+		p.rhsRaw = work
+	}
+
+	p.cleanNorm = normalizeInvariantMatchText(work)
+	p.lhsNorm = normalizeInvariantMatchText(p.lhsRaw)
+	p.lhsASCIITokens = extractInvariantASCIITokens(p.lhsRaw)
+	p.domainASCIITokens = extractInvariantASCIITokens(work)
+	p.cjkBigrams = extractInvariantCJKBigrams(work)
+	p.polarity = inferBusinessInvariantPolarity(p)
+	return p
+}
+
+func inferBusinessInvariantPolarity(p parsedBusinessInvariant) string {
+	policyLower := strings.ToLower(strings.TrimSpace(firstNonEmpty(p.rhsRaw, p.raw)))
+	lhsLower := strings.ToLower(strings.TrimSpace(p.lhsRaw))
+
+	externalMitigated := textContainsAny(policyLower,
+		"同源无", "无第三方不可信", "无不可信", "已由网关", "网关已", "反向代理已",
+		"生产环境已", "已在生产环境", "数据库已", "已强制剥离", "已配置", "已开启", "已隔离",
+	)
+	strictProhibition := !externalMitigated && (textContainsAny(policyLower,
+		"不允许", "不接受", "不容忍", "禁止", "严禁", "不得", "不可变",
+		"必须唯一", "必须原子", "必须全部生效或全部回滚", "只能由服务端", "必须校验", "必须拦截",
+		"must_not", "must not", "forbid", "prohibit", "disallow", "not_allowed",
+	) || strings.HasPrefix(lhsLower, "strict_") || strings.HasSuffix(lhsLower, "_required") && !textContainsAny(policyLower, "允许", "接受", "无需", "不要求"))
+
+	if strictProhibition {
+		return "confirmed"
+	}
+
+	acceptance := externalMitigated || p.wrapperEnforcesSafe ||
+		textContainsAny(policyLower,
+			"允许", "接受", "容忍", "可重复", "无需", "不需要", "不要求",
+			"共享", "可下调", "可修改", "正常业务", "预期行为", "风险可接受",
+			"allow", "accept", "tolerat", "permit", "shared", "by_design", "safe", "trusted",
+		) ||
+		textContainsAny(lhsLower, "tolerance", "allowed", "accepted", "shared_ledger", "shared_admin")
+	if acceptance {
+		return "false_positive"
+	}
+	return ""
+}
+
+func classifyPolicyEvidenceGap(raw string) (category, body string, ok bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	norm := strings.NewReplacer("-", "_", " ", "_").Replace(strings.ToLower(trimmed))
+	for _, cat := range []string{"business_rule", "runtime_configuration", "external_dependency", "external_service", "external_or_deployment"} {
+		if norm == cat || strings.HasPrefix(norm, cat+":") || strings.HasPrefix(norm, cat+"：") || strings.HasPrefix(norm, cat+"_") {
+			rest := trimmed
+			if len(trimmed) >= len(cat) {
+				rest = strings.TrimLeft(trimmed[len(cat):], " :：-_")
+			}
+			return cat, firstNonEmpty(rest, trimmed), true
+		}
+	}
+	return "", "", false
+}
+
+func invariantTopicMatchesGap(inv parsedBusinessInvariant, gapCat, gapBody string, finding models.Finding) bool {
+	if inv.cleanNorm == "" {
+		return false
+	}
+	if inv.category != "" && gapCat != "" && inv.category != gapCat &&
+		inv.category != "external_or_deployment" && gapCat != "external_or_deployment" {
+		isBizInv := inv.category == "business_rule"
+		isBizGap := gapCat == "business_rule"
+		if isBizInv != isBizGap && inv.lhsNorm == "" {
+			return false
+		}
+	}
+
+	gapNorm := normalizeInvariantMatchText(gapBody)
+	fileNorm := normalizeInvariantMatchText(finding.FilePath + " " + finding.FunctionName)
+	contextNorm := normalizeInvariantMatchText(strings.Join([]string{
+		gapBody, finding.FilePath, finding.FunctionName, finding.Title, finding.Description, finding.VerificationReason,
+	}, " "))
+
+	if len([]rune(inv.cleanNorm)) >= 6 && (strings.Contains(gapNorm, inv.cleanNorm) || strings.Contains(inv.cleanNorm, gapNorm)) {
+		return true
+	}
+	if len(inv.lhsNorm) >= 6 && (strings.Contains(gapNorm, inv.lhsNorm) || strings.Contains(contextNorm, inv.lhsNorm)) {
+		return true
+	}
+
+	// Guard against cross-entity false matches (e.g. client_create invariant vs invoiceController/create.js).
+	var entityReqs []string
+	for _, tok := range inv.lhsASCIITokens {
+		if invariantEntityTokens[tok] {
+			entityReqs = append(entityReqs, tok)
+		}
+	}
+
+	matchedCJK := 0
+	for _, bg := range inv.cjkBigrams {
+		if strings.Contains(gapNorm, bg) || strings.Contains(contextNorm, bg) {
+			matchedCJK++
+		}
+	}
+	cjkRatio := 0.0
+	if len(inv.cjkBigrams) > 0 {
+		cjkRatio = float64(matchedCJK) / float64(len(inv.cjkBigrams))
+	}
+
+	if len(entityReqs) > 0 {
+		entityHit := false
+		for _, ent := range entityReqs {
+			if strings.Contains(contextNorm, ent) {
+				entityHit = true
+				break
+			}
+		}
+		if !entityHit && !(matchedCJK >= 4 && cjkRatio >= 0.65) {
+			return false
+		}
+	}
+
+	if len(inv.lhsASCIITokens) >= 2 {
+		allLHS := true
+		anchorHit := false
+		for _, tok := range inv.lhsASCIITokens {
+			if !strings.Contains(contextNorm, tok) {
+				allLHS = false
+				break
+			}
+			if strings.Contains(gapNorm, tok) || strings.Contains(fileNorm, tok) {
+				anchorHit = true
+			}
+		}
+		if allLHS && anchorHit {
+			return true
+		}
+	}
+
+	matchedASCII := 0
+	for _, tok := range inv.domainASCIITokens {
+		if strings.Contains(gapNorm, tok) || strings.Contains(fileNorm, tok) {
+			matchedASCII++
+		}
+	}
+
+	if len(inv.cjkBigrams) >= 3 && matchedCJK >= 3 && cjkRatio >= 0.5 {
+		return true
+	}
+	if matchedASCII >= 2 && (len(inv.cjkBigrams) == 0 || matchedCJK >= 1) {
+		return true
+	}
+	if matchedASCII >= 1 && matchedCJK >= 2 {
+		return true
+	}
+	return false
+}
+
+func resolveFindingWithBusinessInvariants(finding models.Finding, invariants []string) (findingEvidenceDecision, []string, bool) {
+	if len(invariants) == 0 {
+		return findingEvidenceDecision{}, nil, false
+	}
+	if normalizeAgentVerificationStatus(finding.VerificationStatus) != "needs_review" {
+		return findingEvidenceDecision{}, nil, false
+	}
+	status := strings.ToLower(strings.TrimSpace(finding.Status))
+	if status == "false_positive" || status == "ignored" {
+		return findingEvidenceDecision{}, nil, false
+	}
+	// Never weaken automated_verification_incomplete, rejection_integrity,
+	// unverified blind-review proof gaps, deferred batches, or missing scan source.
+	if findingHasAutomatedVerificationFailure(finding) {
+		return findingEvidenceDecision{}, nil, false
+	}
+	if _, reopened := findingMetadataObject(finding.FindingMetadata)["rejection_integrity"]; reopened {
+		return findingEvidenceDecision{}, nil, false
+	}
+	if len(findingSourceNotInScanFiles(finding)) > 0 {
+		return findingEvidenceDecision{}, nil, false
+	}
+	if strings.Contains(finding.MissingEvidence, "independent_confirmation_evidence_incomplete") ||
+		containsAnyString(parseFindingStringList(finding.MissingEvidence), "analyzer_budget_deferred") {
+		return findingEvidenceDecision{}, nil, false
+	}
+
+	rawMissing := parseFindingStringList(finding.MissingEvidence)
+	type policyGap struct {
+		category string
+		body     string
+	}
+	var gaps []policyGap
+	for _, item := range rawMissing {
+		if strings.TrimSpace(item) == "" || isEvidenceContractReviewPlaceholder(item) {
+			continue
+		}
+		cat, body, ok := classifyPolicyEvidenceGap(item)
+		if !ok {
+			return findingEvidenceDecision{}, nil, false
+		}
+		gaps = append(gaps, policyGap{category: cat, body: body})
+	}
+	if len(gaps) == 0 {
+		return findingEvidenceDecision{}, nil, false
+	}
+
+	parsedInvs := make([]parsedBusinessInvariant, 0, len(invariants))
+	for _, inv := range invariants {
+		parsed := parseDeclaredBusinessInvariant(inv)
+		if parsed.polarity != "" && parsed.cleanNorm != "" {
+			parsedInvs = append(parsedInvs, parsed)
+		}
+	}
+	if len(parsedInvs) == 0 {
+		return findingEvidenceDecision{}, nil, false
+	}
+
+	hasConcreteAnchor := strings.TrimSpace(finding.FilePath) != "" &&
+		finding.LineNumber > 0 &&
+		(strings.TrimSpace(finding.CodeSnippet) != "" || strings.TrimSpace(finding.FunctionCode) != "")
+
+	var matchedInvariants []string
+	anyConfirmed := false
+	for _, g := range gaps {
+		gapMatched := false
+		for _, inv := range parsedInvs {
+			if inv.polarity == "confirmed" && !hasConcreteAnchor {
+				continue
+			}
+			if invariantTopicMatchesGap(inv, g.category, g.body, finding) {
+				gapMatched = true
+				matchedInvariants = appendUniqueFindingString(matchedInvariants, inv.raw)
+				if inv.polarity == "confirmed" {
+					anyConfirmed = true
+				}
+			}
+		}
+		if !gapMatched {
+			return findingEvidenceDecision{}, nil, false
+		}
+	}
+
+	if anyConfirmed {
+		return findingEvidenceDecision{
+			Action: "confirmed",
+			Reason: "项目已配置业务/部署不变量明确要求该安全约束（" + strings.Join(matchedInvariants, "；") + "），结合当前源码证据收敛为已确认漏洞。",
+		}, matchedInvariants, true
+	}
+	return findingEvidenceDecision{
+		Action:        "false_positive",
+		Reason:        "项目已配置业务/部署不变量明确接受该行为或声明外部安全边界满足（" + strings.Join(matchedInvariants, "；") + "），待复核缺口已按项目策略收敛关闭。",
+		ConfidenceCap: 0.35,
+	}, matchedInvariants, true
+}
+
+func applyBusinessInvariantResolution(finding models.Finding, decision findingEvidenceDecision, matchedInvariants []string) models.Finding {
+	contractAction := "false_positive"
+	if decision.Action == "confirmed" {
+		contractAction = "pass"
+		finding.Status = "confirmed"
+		finding.VerificationStatus = "confirmed"
+		finding.IsVerified = true
+		if finding.Confidence < 0.85 {
+			finding.Confidence = 0.85
+		}
+	} else {
+		finding.Status = "false_positive"
+		finding.VerificationStatus = "rejected"
+		finding.IsVerified = false
+		finding.FixCode = ""
+		if decision.ConfidenceCap > 0 && finding.Confidence > decision.ConfidenceCap {
+			finding.Confidence = decision.ConfidenceCap
+		}
+	}
+	finding.MissingEvidence = "[]"
+	finding = ApplyFindingEvidenceDecisionMetadata(finding, contractAction, decision.Reason, nil)
+	meta := parseFindingObject(finding.FindingMetadata)
+	meta["business_invariant_resolution"] = map[string]interface{}{
+		"resolved":           true,
+		"action":             decision.Action,
+		"matched_invariants": matchedInvariants,
+	}
+	finding.FindingMetadata = marshalFindingObject(meta)
+	note := findingEvidenceContractNote(findingEvidenceDecision{
+		Action: contractAction,
+		Reason: decision.Reason,
+	})
+	if strings.TrimSpace(note) == "" {
+		note = decision.Reason
+	}
+	finding.Description = appendTextBlock(finding.Description, note)
+	finding.VerificationReason = appendTextBlock(finding.VerificationReason, note)
+	return finding
+}
+
+func businessChainFactResolvedByInvariants(factText, dimension string, invariants []string) bool {
+	if strings.TrimSpace(factText) == "" || len(invariants) == 0 {
+		return false
+	}
+	synthetic := models.Finding{
+		Description: dimension,
+	}
+	for _, raw := range invariants {
+		inv := parseDeclaredBusinessInvariant(raw)
+		if inv.polarity == "" || inv.cleanNorm == "" {
+			continue
+		}
+		if invariantTopicMatchesGap(inv, "external_or_deployment", factText, synthetic) {
+			return true
+		}
+	}
+	return false
 }

@@ -18,20 +18,23 @@ type originalToolPresentation struct {
 }
 
 type toolFindingEvidence struct {
-	Tool             string                    `json:"tool"`
-	FindingType      string                    `json:"finding_type,omitempty"`
-	RuleID           string                    `json:"rule_id"`
-	PackageName      string                    `json:"package_name,omitempty"`
-	Version          string                    `json:"installed_version,omitempty"`
-	FixedVersion     string                    `json:"fixed_version,omitempty"`
-	RawOutput        string                    `json:"raw_output,omitempty"`
-	Code             string                    `json:"code,omitempty"`
-	Original         *originalToolPresentation `json:"original,omitempty"`
-	Scanner          string                    `json:"scanner,omitempty"`
-	EvidenceFrom     []string                  `json:"evidence_scanners,omitempty"`
-	ContextTruncated bool                      `json:"context_truncated,omitempty"`
-	SecretProof      bool                      `json:"secret_proof,omitempty"`
-	SecretVerified   bool                      `json:"secret_verified,omitempty"`
+	Tool              string                    `json:"tool"`
+	FindingType       string                    `json:"finding_type,omitempty"`
+	RuleID            string                    `json:"rule_id"`
+	PackageName       string                    `json:"package_name,omitempty"`
+	Version           string                    `json:"installed_version,omitempty"`
+	InstalledVersions []string                  `json:"installed_versions,omitempty"`
+	FixedVersion      string                    `json:"fixed_version,omitempty"`
+	ManifestPaths     []string                  `json:"manifest_paths,omitempty"`
+	AffectedLocations []string                  `json:"affected_locations,omitempty"`
+	RawOutput         string                    `json:"raw_output,omitempty"`
+	Code              string                    `json:"code,omitempty"`
+	Original          *originalToolPresentation `json:"original,omitempty"`
+	Scanner           string                    `json:"scanner,omitempty"`
+	EvidenceFrom      []string                  `json:"evidence_scanners,omitempty"`
+	ContextTruncated  bool                      `json:"context_truncated,omitempty"`
+	SecretProof       bool                      `json:"secret_proof,omitempty"`
+	SecretVerified    bool                      `json:"secret_verified,omitempty"`
 }
 
 var jdbcPasswordParameter = regexp.MustCompile(`(?i)(?:[?;&]|\b)(?:password|passwd|pwd)\s*=\s*([^;&\s"']+)`)
@@ -342,11 +345,46 @@ func toolDependencyIdentityFromEvidence(evidenceJSON string) (packageName, versi
 }
 
 func toolDependencyMetadataFromEvidence(evidenceJSON string) (packageName, installedVersion, fixedVersion string) {
-	var evidence toolFindingEvidence
-	if json.Unmarshal([]byte(strings.TrimSpace(evidenceJSON)), &evidence) != nil {
+	trimmed := strings.TrimSpace(evidenceJSON)
+	if trimmed == "" {
 		return "", "", ""
 	}
-	return strings.TrimSpace(evidence.PackageName), strings.TrimSpace(evidence.Version), strings.TrimSpace(evidence.FixedVersion)
+	var evidence toolFindingEvidence
+	if json.Unmarshal([]byte(trimmed), &evidence) == nil {
+		packageName = strings.TrimSpace(evidence.PackageName)
+		installedVersion = strings.TrimSpace(evidence.Version)
+		fixedVersion = strings.TrimSpace(evidence.FixedVersion)
+	}
+	if packageName != "" && installedVersion != "" {
+		return packageName, installedVersion, fixedVersion
+	}
+	var payload map[string]interface{}
+	if json.Unmarshal([]byte(trimmed), &payload) == nil {
+		if sources, ok := payload["evidence_sources"].([]interface{}); ok {
+			for _, item := range sources {
+				child, ok := item.(map[string]interface{})
+				if !ok {
+					continue
+				}
+				if packageName == "" {
+					if v, ok := child["package_name"].(string); ok && strings.TrimSpace(v) != "" {
+						packageName = strings.TrimSpace(v)
+					}
+				}
+				if installedVersion == "" {
+					if v, ok := child["installed_version"].(string); ok && strings.TrimSpace(v) != "" {
+						installedVersion = strings.TrimSpace(v)
+					}
+				}
+				if fixedVersion == "" {
+					if v, ok := child["fixed_version"].(string); ok && strings.TrimSpace(v) != "" {
+						fixedVersion = strings.TrimSpace(v)
+					}
+				}
+			}
+		}
+	}
+	return packageName, installedVersion, fixedVersion
 }
 
 func restoredToolEvidenceJSON(scanner, ruleID, title, description, suggestion string) string {

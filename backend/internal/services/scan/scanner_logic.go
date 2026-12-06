@@ -128,7 +128,7 @@ var logicDiscoveryCache = struct {
 }{entries: make(map[string]logicDiscoveryCacheEntry)}
 
 var (
-	logicFunctionDeclaration = regexp.MustCompile(`(?i)^\s*(?:func\s+(?:\([^)]*\)\s*)?[A-Za-z_$][\w$]*\s*\(|def\s+[A-Za-z_$][\w$]*\s*\(|(?:(?:public|protected|private|internal|static|final|synchronized|async|export|virtual|override|open|suspend|abstract)\s+)+[\w<>,.?\[\]:&$*]+\s+[A-Za-z_$][\w$]*\s*\(|(?:void|int|long|boolean|bool|string|float|double|char|byte|short|auto)\s+[A-Za-z_$][\w$]*\s*\(|(?:export\s+)?(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(|(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle|use)\s*\(|(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|Route::(?:get|post|put|patch|delete|any|match|rule|resource|apiresource|resources|apiresources)\s*\()`)
+	logicFunctionDeclaration = regexp.MustCompile(`(?i)^\s*(?:func\s+(?:\([^)]*\)\s*)?[A-Za-z_$][\w$]*\s*\(|def\s+[A-Za-z_$][\w$]*\s*\(|(?:(?:public|protected|private|internal|static|final|synchronized|async|export|virtual|override|open|suspend|abstract)\s+)+[\w<>,.?\[\]:&$*]+\s+[A-Za-z_$][\w$]*\s*\(|(?:void|int|long|boolean|bool|string|float|double|char|byte|short|auto)\s+[A-Za-z_$][\w$]*\s*\(|(?:export\s+(?:default\s+)?)?(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(|(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:[^=]+)?\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)(?:\s*:[^=]+)?\s*=>|(?:module\.exports|exports\.[A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|export\s+default\s+(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>|(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle|use)\s*\(|(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|Route::(?:get|post|put|patch|delete|any|match|rule|resource|apiresource|resources|apiresources)\s*\()`)
 	logicRoutePattern        = regexp.MustCompile(`(?i)@(Get|Post|Put|Patch|Delete|Request)Mapping\b|@(GET|POST|PUT|PATCH|DELETE)\b|\b(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle)\s*\(|\b(?:router|app|r|group|engine)\.route\s*\([^)]*\)\.(?:get|post|put|patch|delete)\s*\(|\bRoute::(?:get|post|put|patch|delete|any|match|rule|resource|apiresource|resources|apiresources)\s*\(|HandleFunc\s*\(|Methods\s*\(`)
 	logicExternalInput       = regexp.MustCompile(`(?i)@(RequestBody|RequestParam|PathVariable)\b|\b(?:req|request|ctx|context|c)\.(?:body|query|params|param|form|json|bind|shouldbind|getparameter|getquery|getform)|\b(?:ShouldBindJSON|BindJSON|FormValue|QueryParam|PathParam)\s*\(|\b(?:request\.args|request\.form|request\.json|req\.body|req\.query|req\.params)\b|\$request\s*->\s*(?:input|get|post|query|route|all)\s*\(|\brequest\s*\(\s*(?:\)|["'])|\brequest\s*\(\s*\)\s*->`)
 	// IDOR requires an externally controlled object identifier, not merely any
@@ -213,7 +213,7 @@ func discoverBusinessLogicCandidates(rootPath string, files []string, task *mode
 
 func buildBusinessSemanticGraph(rootPath string, files []string, selection scanSelectionConfig, indexes ...*repositorySemanticIndex) (businessSemanticGraph, []logicFunction) {
 	coverage, fingerprint := processLogicSourceShards(rootPath, files, selection.LogicScanMode, nil, indexes...)
-	cacheKey := "logic-graph-v7-scoped-callback:" + selection.LogicScanMode + ":" + fingerprint
+	cacheKey := "logic-graph-v8-arrow-recall:" + selection.LogicScanMode + ":" + fingerprint
 	logicDiscoveryCache.Lock()
 	if cached, ok := logicDiscoveryCache.entries[cacheKey]; ok {
 		logicDiscoveryCache.Unlock()
@@ -237,7 +237,7 @@ func buildBusinessSemanticGraph(rootPath string, files []string, selection scanS
 	}, indexes...)
 	if parsedFingerprint != fingerprint {
 		coverage, fingerprint = parsedCoverage, parsedFingerprint
-		cacheKey = "logic-graph-v7-scoped-callback:" + selection.LogicScanMode + ":" + fingerprint
+		cacheKey = "logic-graph-v8-arrow-recall:" + selection.LogicScanMode + ":" + fingerprint
 	}
 	sort.SliceStable(functions, func(i, j int) bool {
 		if functions[i].filePath != functions[j].filePath {
@@ -258,7 +258,7 @@ func buildBusinessSemanticGraph(rootPath string, files []string, selection scanS
 	moduleCoverage := finalizedLogicModuleCoverage(coverage)
 	coveragePercent := percentage(coverage.ProcessedFiles, coverage.EligibleFiles)
 	graph := businessSemanticGraph{
-		Version: "logic-graph-v7-scoped-callback", Mode: selection.LogicScanMode, SourceFingerprint: fingerprint,
+		Version: "logic-graph-v8-arrow-recall", Mode: selection.LogicScanMode, SourceFingerprint: fingerprint,
 		Files: coverage.ProcessedFiles, EligibleFiles: coverage.EligibleFiles,
 		SkippedFiles:     coverage.EligibleFiles - coverage.ProcessedFiles,
 		CoverageComplete: coverage.ProcessedFiles == coverage.EligibleFiles,
@@ -514,7 +514,8 @@ func extractLogicFunctions(snapshot logicSourceSnapshot, mode string) []logicFun
 		if strings.HasPrefix(trimmed, "*") || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "--") || strings.HasPrefix(trimmed, ";") {
 			continue
 		}
-		if !logicFunctionDeclaration.MatchString(rawLines[index]) {
+		fnName, matched := matchLogicFunctionHeader(rawLines, index, snapshot.path)
+		if !matched {
 			continue
 		}
 		end := logicFunctionEnd(rawLines, index, maxLines)
@@ -535,7 +536,7 @@ func extractLogicFunctions(snapshot logicSourceSnapshot, mode string) []logicFun
 			lines = append(lines, logicLine{number: cursor + 1, text: strings.TrimSpace(rawLines[cursor])})
 		}
 		fn := logicFunction{
-			filePath: snapshot.path, name: logicFunctionName(rawLines[index]),
+			filePath: snapshot.path, name: fnName,
 			startLine: start + 1, endLine: end + 1, lines: lines,
 		}
 		fn.decorate()
@@ -547,10 +548,76 @@ func extractLogicFunctions(snapshot logicSourceSnapshot, mode string) []logicFun
 	return result
 }
 
+var (
+	jsMultilineFuncPrefixRE  = regexp.MustCompile(`(?i)^\s*(?:export\s+(?:default\s+)?)?(?:(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:[^=]+)?\s*=|(?:module\.exports|exports\.[A-Za-z_$][\w$]*)\s*=|export\s+default)\s*(?:async\s*)?\(`)
+	jsMultilineNamedFuncRE   = regexp.MustCompile(`(?i)^\s*(?:export\s+(?:default\s+)?)?(?:async\s+)?function(?:\s+[A-Za-z_$][\w$]*)?\s*\(`)
+	logicRouteCallStartRE    = regexp.MustCompile(`(?i)^\s*(?:(?:router|app|r|group|engine)\.(?:get|post|put|patch|delete|handle|use|route)\s*\(|Route::(?:get|post|put|patch|delete|any|match|rule|resource|apiresource|resources|apiresources)\s*\()`)
+	logicArrowAssignPrefixRE = regexp.MustCompile(`(?i)^\s*(?:export\s+(?:default\s+)?)?(?:(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:[^=]+)?\s*=|(?:module\.exports|exports\.[A-Za-z_$][\w$]*)\s*=|export\s+default\s+(?:async\s*)?(?:\(|[A-Za-z_$][\w$]*\s*=>))`)
+	logicAssignFuncKeywordRE = regexp.MustCompile(`(?i)=\s*(?:async\s+)?function\b`)
+)
+
+func isJavaScriptOrTypeScriptLogicPath(filePath string) bool {
+	switch strings.ToLower(filepath.Ext(filePath)) {
+	case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue", ".svelte":
+		return true
+	default:
+		return false
+	}
+}
+
+func matchLogicFunctionHeader(rawLines []string, index int, filePath string) (string, bool) {
+	line := rawLines[index]
+	if logicFunctionDeclaration.MatchString(line) {
+		return logicFunctionNameForFile(line, filePath), true
+	}
+	if !isJavaScriptOrTypeScriptLogicPath(filePath) {
+		return "", false
+	}
+	isArrowPrefix := jsMultilineFuncPrefixRE.MatchString(line)
+	isNamedFuncPrefix := !isArrowPrefix && jsMultilineNamedFuncRE.MatchString(line)
+	if !isArrowPrefix && !isNamedFuncPrefix {
+		return "", false
+	}
+	limit := min(len(rawLines)-1, index+14)
+	joinedParts := make([]string, 0, limit-index+1)
+	parenDepth := 0
+	openedParen := false
+	for cursor := index; cursor <= limit; cursor++ {
+		part := strings.TrimSpace(rawLines[cursor])
+		joinedParts = append(joinedParts, part)
+		for _, ch := range part {
+			switch ch {
+			case '(':
+				parenDepth++
+				openedParen = true
+			case ')':
+				if parenDepth > 0 {
+					parenDepth--
+				}
+			}
+		}
+		if openedParen && parenDepth == 0 {
+			joined := strings.Join(joinedParts, " ")
+			if isArrowPrefix && strings.Contains(joined, "=>") {
+				return logicFunctionNameForFile(joined, filePath), true
+			}
+			if isArrowPrefix && cursor+1 <= limit && strings.HasPrefix(strings.TrimSpace(rawLines[cursor+1]), "=>") {
+				joined += " " + strings.TrimSpace(rawLines[cursor+1])
+				return logicFunctionNameForFile(joined, filePath), true
+			}
+			if isNamedFuncPrefix && (strings.Contains(joined, "{") || (cursor+1 <= limit && strings.HasPrefix(strings.TrimSpace(rawLines[cursor+1]), "{"))) {
+				return logicFunctionNameForFile(joined, filePath), true
+			}
+			break
+		}
+	}
+	return "", false
+}
+
 func logicFunctionEnd(lines []string, start, maxLines int) int {
 	limit := min(len(lines)-1, start+maxLines-1)
 	trimmed := strings.TrimSpace(lines[start])
-	if strings.HasSuffix(trimmed, ";") && !strings.Contains(trimmed, "{") {
+	if strings.HasSuffix(trimmed, ";") && !strings.Contains(trimmed, "{") && strings.Count(trimmed, "(") <= strings.Count(trimmed, ")") {
 		return start
 	}
 	if strings.HasPrefix(strings.ToLower(trimmed), "def ") {
@@ -567,19 +634,113 @@ func logicFunctionEnd(lines []string, start, maxLines int) int {
 		}
 		return limit
 	}
-	depth, parenDepth, opened := 0, 0, false
+	isRouteCall := logicRouteCallStartRE.MatchString(lines[start])
+	isArrowAssign := !isRouteCall && logicArrowAssignPrefixRE.MatchString(lines[start]) && !logicAssignFuncKeywordRE.MatchString(lines[start])
+
+	parenDepth := 0
+	totalBraceDepth := 0
+	bodyBraceDepth := 0
+	sawOpenParen := false
+	sawArrowAtTopLevel := false
+	bodyOpened := false
+	conciseArrowBody := false
+	inBlockComment := false
+	quote := byte(0)
+
 	for index := start; index <= limit; index++ {
 		rawLine := lines[index]
-		depth += strings.Count(rawLine, "{")
-		if strings.Contains(rawLine, "{") {
-			opened = true
+		for i := 0; i < len(rawLine); i++ {
+			ch := rawLine[i]
+			if inBlockComment {
+				if ch == '*' && i+1 < len(rawLine) && rawLine[i+1] == '/' {
+					inBlockComment = false
+					i++
+				}
+				continue
+			}
+			if quote != 0 {
+				if ch == '\\' {
+					i++
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				continue
+			}
+			if ch == '/' && i+1 < len(rawLine) {
+				if rawLine[i+1] == '/' {
+					break
+				}
+				if rawLine[i+1] == '*' {
+					inBlockComment = true
+					i++
+					continue
+				}
+			}
+			if ch == '\'' || ch == '"' || ch == '`' {
+				quote = ch
+				continue
+			}
+
+			if isArrowAssign && !sawArrowAtTopLevel && parenDepth == 0 && ch == '=' && i+1 < len(rawLine) && rawLine[i+1] == '>' {
+				sawArrowAtTopLevel = true
+				i++
+				continue
+			}
+			if isArrowAssign && sawArrowAtTopLevel && !bodyOpened && !conciseArrowBody {
+				if ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+					continue
+				}
+				if ch == '{' {
+					bodyOpened = true
+					bodyBraceDepth = 1
+					totalBraceDepth++
+					continue
+				}
+				conciseArrowBody = true
+			}
+
+			switch ch {
+			case '(':
+				parenDepth++
+				sawOpenParen = true
+			case ')':
+				if parenDepth > 0 {
+					parenDepth--
+				}
+			case '{':
+				totalBraceDepth++
+				if isArrowAssign {
+					if bodyOpened {
+						bodyBraceDepth++
+					}
+				} else if !isRouteCall {
+					if bodyOpened || parenDepth == 0 {
+						bodyOpened = true
+						bodyBraceDepth++
+					}
+				}
+			case '}':
+				if totalBraceDepth > 0 {
+					totalBraceDepth--
+				}
+				if bodyOpened {
+					bodyBraceDepth--
+					if bodyBraceDepth <= 0 {
+						return index
+					}
+				}
+			}
+			if isRouteCall && sawOpenParen && parenDepth == 0 && totalBraceDepth == 0 {
+				return index
+			}
 		}
-		depth -= strings.Count(rawLine, "}")
-		parenDepth += strings.Count(rawLine, "(") - strings.Count(rawLine, ")")
-		if opened && depth <= 0 {
+		trimmedLine := strings.TrimSpace(rawLine)
+		if isArrowAssign && conciseArrowBody && parenDepth == 0 && totalBraceDepth == 0 && !strings.HasSuffix(trimmedLine, ".") && !strings.HasSuffix(trimmedLine, "=>") {
 			return index
 		}
-		if !opened && parenDepth <= 0 && strings.HasSuffix(strings.TrimSpace(rawLine), ";") {
+		if !isRouteCall && !isArrowAssign && !bodyOpened && parenDepth == 0 && strings.HasSuffix(trimmedLine, ";") {
 			return index
 		}
 	}
@@ -587,16 +748,28 @@ func logicFunctionEnd(lines []string, start, maxLines int) int {
 }
 
 func logicFunctionName(declaration string) string {
+	return logicFunctionNameForFile(declaration, "")
+}
+
+func logicFunctionNameForFile(declaration, filePath string) string {
 	declaration = strings.TrimSpace(declaration)
 	patterns := []*regexp.Regexp{
 		regexp.MustCompile(`(?i)^func\s+(?:\([^)]*\)\s*)?([A-Za-z_$][\w$]*)\s*\(`),
 		regexp.MustCompile(`(?i)^def\s+([A-Za-z_$][\w$]*)\s*\(`),
-		regexp.MustCompile(`(?i)^(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=`),
+		regexp.MustCompile(`(?i)^(?:export\s+(?:default\s+)?)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=`),
+		regexp.MustCompile(`(?i)^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(`),
+		regexp.MustCompile(`(?i)^exports\.([A-Za-z_$][\w$]*)\s*=`),
 		regexp.MustCompile(`(?i)^(?:router|app|r|group|engine)\.(get|post|put|patch|delete|handle)\s*\(`),
 	}
 	for _, pattern := range patterns {
 		if match := pattern.FindStringSubmatch(declaration); len(match) > 1 {
 			return match[1]
+		}
+	}
+	if regexp.MustCompile(`(?i)^(?:module\.exports\s*=|export\s+default\b)`).MatchString(declaration) && filePath != "" {
+		stem := strings.TrimSuffix(filepath.Base(filePath), filepath.Ext(filePath))
+		if stem != "" && stem != "index" {
+			return stem
 		}
 	}
 	if open := strings.Index(declaration, "("); open > 0 {
@@ -607,6 +780,7 @@ func logicFunctionName(declaration string) string {
 			reserved := map[string]bool{
 				"if": true, "for": true, "while": true, "switch": true, "catch": true,
 				"copyright": true, "license": true, "author": true, "version": true, "package": true,
+				"function": true, "async": true, "default": true, "export": true,
 			}
 			if regexp.MustCompile(`^[A-Za-z_$][\w$]*$`).MatchString(candidate) && !reserved[strings.ToLower(candidate)] {
 				return candidate
@@ -813,6 +987,16 @@ func detectBusinessLogicHypotheses(functions []logicFunction, mode string) []bus
 		if fn.endpoint && input != nil && read != nil && check != nil && mutation != nil && logicRaceDomain.MatchString(text) && !logicAtomicDefense.MatchString(text) && read.number < mutation.number {
 			appendHypothesis(newLogicHypothesis("race_condition", "检查后使用竞态条件（TOCTOU）", "CWE-367", "high", fn, check,
 				"库存、余额、额度、优惠券等读-校验-写操作必须在同一事务中加锁或使用原子条件更新", "发现读-校验-写序列，但未发现事务、行锁、版本号或原子条件更新", input, read, check, mutation))
+		}
+
+		if pwdItem := detectUnverifiedPasswordChangeHypothesis(fn); pwdItem != nil {
+			appendHypothesis(*pwdItem)
+		}
+		if enumItem := detectLoginResponseDiscrepancyHypothesis(fn, functions); enumItem != nil {
+			appendHypothesis(*enumItem)
+		}
+		for _, nullItem := range detectUncheckedFindOneDereferenceHypotheses(fn) {
+			appendHypothesis(nullItem)
 		}
 	}
 
@@ -1299,12 +1483,61 @@ func logicFunctionForHypothesis(functions []logicFunction, hypothesis businessLo
 			return fn
 		}
 	}
+	var best *logicFunction
+	for i := range functions {
+		fn := &functions[i]
+		if fn.filePath != hypothesis.FilePath || hypothesis.Line < fn.startLine || hypothesis.Line > fn.endLine {
+			continue
+		}
+		if best == nil || (fn.endLine-fn.startLine) < (best.endLine-best.startLine) {
+			best = fn
+		}
+	}
+	if best != nil {
+		return *best
+	}
 	return logicFunction{filePath: hypothesis.FilePath, name: hypothesis.Function, startLine: hypothesis.Line, endLine: hypothesis.Line}
+}
+
+func logicHypothesisAnchorSnippet(fn logicFunction, hypothesis businessLogicHypothesis) string {
+	if len(fn.lines) > 0 {
+		window := make([]string, 0, 5)
+		for _, line := range fn.lines {
+			if line.number >= hypothesis.Line-2 && line.number <= hypothesis.Line+2 && strings.TrimSpace(line.text) != "" {
+				window = append(window, line.text)
+			}
+		}
+		if len(window) > 0 {
+			return strings.Join(window, "\n")
+		}
+	}
+	for _, ref := range hypothesis.Evidence {
+		if ref.FilePath == hypothesis.FilePath && ref.Line == hypothesis.Line && strings.TrimSpace(ref.Evidence) != "" {
+			return strings.TrimSpace(ref.Evidence)
+		}
+	}
+	for _, ref := range hypothesis.Evidence {
+		if strings.TrimSpace(ref.Evidence) != "" {
+			return strings.TrimSpace(ref.Evidence)
+		}
+	}
+	if len(fn.lines) > 0 {
+		limit := min(5, len(fn.lines))
+		fallback := make([]string, 0, limit)
+		for i := 0; i < limit; i++ {
+			if strings.TrimSpace(fn.lines[i].text) != "" {
+				fallback = append(fallback, fn.lines[i].text)
+			}
+		}
+		return strings.Join(fallback, "\n")
+	}
+	return ""
 }
 
 func logicHypothesisFinding(task *models.ScanTask, graph businessSemanticGraph, hypothesis businessLogicHypothesis, fn logicFunction, functions []logicFunction, selection scanSelectionConfig, prepared ...*logicPreparationIndex) models.Finding {
 	chainNodes := make([]ai.FindingChainNode, 0, len(hypothesis.Evidence))
 	flowSteps := make([]string, 0, len(hypothesis.Evidence))
+	functionName := firstNonEmpty(hypothesis.Function, fn.name)
 	functionCode := ""
 	if len(fn.lines) > 0 {
 		codeLines := make([]string, 0, len(fn.lines))
@@ -1313,6 +1546,7 @@ func logicHypothesisFinding(task *models.ScanTask, graph businessSemanticGraph, 
 		}
 		functionCode = strings.Join(codeLines, "\n")
 	}
+	snippet := logicHypothesisAnchorSnippet(fn, hypothesis)
 	for _, ref := range hypothesis.Evidence {
 		refCode, refStart := "", 0
 		owners := functions
@@ -1329,7 +1563,7 @@ func logicHypothesisFinding(task *models.ScanTask, graph businessSemanticGraph, 
 			Role: ref.Role, Name: ref.Name, FilePath: ref.FilePath, Line: ref.Line,
 			Evidence: ref.Evidence, FunctionCode: refCode, FunctionStartLine: refStart,
 		})
-		flowSteps = append(flowSteps, fmt.Sprintf("%s: %s in %s (line %d)", ref.Role, ref.Evidence, hypothesis.Function, ref.Line))
+		flowSteps = append(flowSteps, fmt.Sprintf("%s: %s in %s (line %d)", ref.Role, ref.Evidence, functionName, ref.Line))
 	}
 	description := fmt.Sprintf("确定性业务语义分析发现一个需要复核的逻辑漏洞候选。应满足的业务约束：%s。当前证据：%s。", hypothesis.Invariant, hypothesis.MissingControl)
 	if hypothesis.Counterexample != "" {
@@ -1366,8 +1600,9 @@ func logicHypothesisFinding(task *models.ScanTask, graph businessSemanticGraph, 
 		LineNumber: hypothesis.Line, EndLine: hypothesis.Line, Severity: hypothesis.Severity,
 		Dimension: "security", Category: hypothesis.Title, VulnerabilityType: hypothesis.Title,
 		Title: hypothesis.Title, Scanner: "logic_semantic", Description: description,
-		DataFlow: strings.Join(flowSteps, " → "), FunctionName: hypothesis.Function,
-		FunctionCode: functionCode, CodeContext: codeContext, Suggestion: logicRemediation(hypothesis.Kind), POC: poc,
+		DataFlow: strings.Join(flowSteps, " → "), FunctionName: functionName,
+		CodeSnippet: snippet, FunctionCode: functionCode, CodeContext: codeContext,
+		Suggestion: logicRemediation(hypothesis.Kind), POC: poc,
 		CWE: hypothesis.CWE, Status: "open", VerificationStatus: "needs_review",
 		VerificationReason: "逻辑候选尚未完成全局权限、AOP/中间件、租户插件、数据库约束和跨接口反例检查。",
 		Confidence:         hypothesis.Confidence, ChainNodes: string(chainJSON), DataFlowPath: string(chainJSON),
@@ -1464,7 +1699,342 @@ func logicRemediation(kind string) string {
 		return "只接收商品/方案标识和数量，金额、价格、折扣与手续费由服务端可信数据重新计算并在提交前复核。"
 	case "race_condition":
 		return "将读-校验-写放入同一事务，使用行锁、乐观版本或带条件的原子 UPDATE，并检查实际受影响行数。"
+	case "unverified_password_change":
+		return "已登录用户的自助改密接口必须要求提交并服务端校验当前旧密码（如 bcrypt.compare），改密成功后使旧会话或令牌失效。"
+	case "observable_response_discrepancy":
+		return "统一登录失败的 HTTP 状态码、响应结构与提示文案（如统一返回 401 及“账号或密码错误”），并对不存在账户执行等时伪哈希比较。"
+	case "unchecked_null_dereference":
+		return "在解构或访问 findOne 等可能返回 null 的查询结果属性前先执行显式判空（如 if (!doc) return res.status(404)...）或使用可选链安全兜底。"
 	default:
 		return "在敏感效果前集中执行可测试的业务约束，并增加拒绝路径、正常对照和并发回归测试。"
 	}
+}
+
+var (
+	logicPasswordChangeHandlerRE = regexp.MustCompile(`(?i)^(?:updateProfilePassword|changePassword|updatePassword|modifyPassword|changePwd|updatePwd)$`)
+	logicResetTokenFlowRE        = regexp.MustCompile(`(?i)\b(?:resetToken|reset_token|recoveryToken|verifyToken|forgotPassword|forgetPassword|resetPassword)\b`)
+	logicCurrentPasswordCheckRE  = regexp.MustCompile(`(?i)\b(?:oldPassword|old_password|currentPassword|current_password|originalPassword|existingPassword|validPassword|comparePassword|checkPassword|verifyPassword|isPasswordMatch|passwordMatches)\b|bcrypt\.compare(?:Sync)?\s*\(|argon2\.verify\s*\(`)
+	logicPasswordPersistWriteRE  = regexp.MustCompile(`(?i)\b(?:findOneAndUpdate|updateOne|updateById|\.save|setPassword|updatePassword)\s*\(`)
+	logicPasswordHashComputeRE   = regexp.MustCompile(`(?i)\b(?:generateHash|hashSync|bcrypt\.hash|argon2\.hash|pbkdf2(?:Sync)?)\s*\(`)
+
+	logicLoginHandlerRE          = regexp.MustCompile(`(?i)^(?:login|signIn|signin|authenticate|userLogin|adminLogin|memberLogin)$`)
+	logicLoginCredentialInputRE  = regexp.MustCompile(`(?i)\bpassword\b`)
+	logicMissingUserGuardRE      = regexp.MustCompile(`^\s*if\s*\(\s*(?:!\s*([A-Za-z_$][\w$]*)|([A-Za-z_$][\w$]*)\s*(?:===?|==)\s*(?:null|undefined))\s*\)`)
+	logicAccountNotFoundRespRE   = regexp.MustCompile(`(?i)(?:\.status\s*\(\s*404\s*\)|no\s+account\b|user\s+not\s+found|account\s+(?:not\s+found|does\s+not\s+exist)|not\s+registered|账号不存在|用户不存在|未注册)`)
+	logicCredentialMismatchCueRE = regexp.MustCompile(`(?i)(?:\.status\s*\(\s*(?:400|401|403|409)\s*\)|invalid\s+credentials|wrong\s+password|incorrect\s+password|invalid\s+password|account\s+is\s+disabled|密码错误|凭据无效|账号已禁用)`)
+	logicStatusResponseLineRE    = regexp.MustCompile(`(?i)\b(?:res|response|ctx|c)\.(?:status|json|send)\s*\(`)
+
+	logicNullableFindOneAssignRE = regexp.MustCompile(`^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*await\s+[^\n;]*\bfindOne\s*\(`)
+)
+
+func detectUnverifiedPasswordChangeHypothesis(fn logicFunction) *businessLogicHypothesis {
+	if len(fn.lines) == 0 {
+		return nil
+	}
+	stem := strings.TrimSuffix(filepath.Base(fn.filePath), filepath.Ext(fn.filePath))
+	if !logicPasswordChangeHandlerRE.MatchString(fn.name) && !logicPasswordChangeHandlerRE.MatchString(stem) {
+		return nil
+	}
+	bodyText := fn.text()
+	if logicResetTokenFlowRE.MatchString(bodyText) || logicCurrentPasswordCheckRE.MatchString(bodyText) {
+		return nil
+	}
+	if !strings.Contains(strings.ToLower(bodyText), "password") {
+		return nil
+	}
+	writeLine := firstLogicBodyLine(fn.lines, logicPasswordPersistWriteRE)
+	hashLine := firstLogicBodyLine(fn.lines, logicPasswordHashComputeRE)
+	primary := writeLine
+	if primary == nil {
+		primary = hashLine
+	}
+	if primary == nil {
+		return nil
+	}
+	entryLine := fn.entry
+	if entryLine == nil {
+		entryLine = &fn.lines[0]
+	}
+	objectLine := hashLine
+	if objectLine == nil {
+		objectLine = entryLine
+	}
+	refs := []logicEvidenceRef{
+		evidenceRef("entry", entryLine, fn.filePath),
+		{Role: "object", Name: "password", FilePath: fn.filePath, Line: objectLine.number, Evidence: objectLine.text},
+		{Role: "effect", Name: logicEvidenceName(primary.text), FilePath: fn.filePath, Line: primary.number, Evidence: primary.text},
+	}
+	item := newRoleBasedLogicHypothesis(
+		"unverified_password_change",
+		"修改密码未校验当前旧密码",
+		"CWE-620",
+		"high",
+		fn,
+		primary,
+		"已认证用户的密码修改操作必须接收并校验当前旧密码，防止会话劫持或短暂未锁屏场景下直接接管账户",
+		"密码更新处理函数直接哈希并持久化新密码，函数体中未发现 oldPassword/currentPassword 读取或 bcrypt.compare/validPassword 校验",
+		refs,
+	)
+	item.Counterexample = "请核对路由前置中间件、独立鉴权步骤或管理员代改密接口定位（若属于管理员重置下属密码且有严格管理员角色校验则需区分说明）"
+	return &item
+}
+
+func detectLoginResponseDiscrepancyHypothesis(fn logicFunction, allFunctions []logicFunction) *businessLogicHypothesis {
+	if len(fn.lines) == 0 {
+		return nil
+	}
+	stem := strings.TrimSuffix(filepath.Base(fn.filePath), filepath.Ext(fn.filePath))
+	if !logicLoginHandlerRE.MatchString(fn.name) && !logicLoginHandlerRE.MatchString(stem) {
+		return nil
+	}
+	bodyText := fn.text()
+	if !logicLoginCredentialInputRE.MatchString(bodyText) {
+		return nil
+	}
+	var guardLine *logicLine
+	var notFoundRespLine *logicLine
+	for i := 0; i < len(fn.lines); i++ {
+		if !logicMissingUserGuardRE.MatchString(fn.lines[i].text) {
+			continue
+		}
+		windowEnd := min(len(fn.lines)-1, i+6)
+		windowParts := make([]string, 0, windowEnd-i+1)
+		var respCandidate *logicLine
+		for j := i; j <= windowEnd; j++ {
+			windowParts = append(windowParts, fn.lines[j].text)
+			if respCandidate == nil && (strings.Contains(strings.ToLower(fn.lines[j].text), "status(404)") || logicStatusResponseLineRE.MatchString(fn.lines[j].text)) {
+				lineCopy := fn.lines[j]
+				respCandidate = &lineCopy
+			}
+			if j > i && strings.Contains(fn.lines[j].text, "}") && respCandidate != nil {
+				break
+			}
+		}
+		if logicAccountNotFoundRespRE.MatchString(strings.Join(windowParts, " ")) {
+			gCopy := fn.lines[i]
+			guardLine = &gCopy
+			if respCandidate != nil {
+				notFoundRespLine = respCandidate
+			} else {
+				notFoundRespLine = &gCopy
+			}
+			break
+		}
+	}
+	if notFoundRespLine == nil {
+		return nil
+	}
+
+	var contrastRef *logicEvidenceRef
+	for i := 0; i < len(fn.lines); i++ {
+		if fn.lines[i].number >= guardLine.number && fn.lines[i].number <= notFoundRespLine.number+3 {
+			continue
+		}
+		windowEnd := min(len(fn.lines)-1, i+4)
+		joined := fn.lines[i].text
+		for j := i + 1; j <= windowEnd; j++ {
+			joined += " " + fn.lines[j].text
+		}
+		if logicCredentialMismatchCueRE.MatchString(joined) && logicStatusResponseLineRE.MatchString(fn.lines[i].text) {
+			contrastRef = &logicEvidenceRef{
+				Role: "commit", Name: "credential_error_response",
+				FilePath: fn.filePath, Line: fn.lines[i].number, Evidence: fn.lines[i].text,
+			}
+			break
+		}
+	}
+	if contrastRef == nil {
+		for _, call := range fn.calls {
+			for _, candidate := range allFunctions {
+				if !strings.EqualFold(candidate.name, call.name) {
+					continue
+				}
+				for i := 0; i < len(candidate.lines); i++ {
+					windowEnd := min(len(candidate.lines)-1, i+4)
+					joined := candidate.lines[i].text
+					for j := i + 1; j <= windowEnd; j++ {
+						joined += " " + candidate.lines[j].text
+					}
+					if logicCredentialMismatchCueRE.MatchString(joined) && logicStatusResponseLineRE.MatchString(candidate.lines[i].text) {
+						contrastRef = &logicEvidenceRef{
+							Role: "commit", Name: candidate.name,
+							FilePath: candidate.filePath, Line: candidate.lines[i].number, Evidence: candidate.lines[i].text,
+						}
+						break
+					}
+				}
+				if contrastRef != nil {
+					break
+				}
+			}
+			if contrastRef != nil {
+				break
+			}
+		}
+	}
+	if contrastRef == nil {
+		return nil
+	}
+
+	entryLine := fn.entry
+	if entryLine == nil {
+		entryLine = &fn.lines[0]
+	}
+	refs := []logicEvidenceRef{
+		evidenceRef("entry", entryLine, fn.filePath),
+		{Role: "state_check", Name: "missing_account_branch", FilePath: fn.filePath, Line: guardLine.number, Evidence: guardLine.text},
+		{Role: "effect", Name: "account_not_found_response", FilePath: fn.filePath, Line: notFoundRespLine.number, Evidence: notFoundRespLine.text},
+		*contrastRef,
+	}
+	item := newRoleBasedLogicHypothesis(
+		"observable_response_discrepancy",
+		"登录认证响应差异导致账户枚举",
+		"CWE-204",
+		"medium",
+		fn,
+		notFoundRespLine,
+		"认证入口对账户不存在与密码/状态校验失败必须返回一致的状态码与通用错误提示，避免向未认证调用者暴露注册账户集合",
+		"登录分支在 !user 时返回显式 404/账户未注册响应，而在后续密码或账户状态校验分支返回不同的状态码与文案",
+		refs,
+	)
+	item.Counterexample = "请核对网关层或统一响应拦截器是否改写 404/403/409 登录错误响应，以及是否存在强验证码/严格速率限制缓解枚举风险"
+	return &item
+}
+
+func detectUncheckedFindOneDereferenceHypotheses(fn logicFunction) []businessLogicHypothesis {
+	if !isJavaScriptOrTypeScriptLogicPath(fn.filePath) || len(fn.lines) == 0 {
+		return nil
+	}
+	var out []businessLogicHypothesis
+	for i := 0; i < len(fn.lines); i++ {
+		match := logicNullableFindOneAssignRE.FindStringSubmatch(fn.lines[i].text)
+		if len(match) < 2 {
+			continue
+		}
+		varName := match[1]
+		stmtEnd := i
+		parenDepth := strings.Count(fn.lines[i].text, "(") - strings.Count(fn.lines[i].text, ")")
+		for stmtEnd+1 < len(fn.lines) && stmtEnd < i+10 {
+			nextTrim := strings.TrimSpace(fn.lines[stmtEnd+1].text)
+			if parenDepth > 0 || strings.HasPrefix(nextTrim, ".") {
+				stmtEnd++
+				parenDepth += strings.Count(fn.lines[stmtEnd].text, "(") - strings.Count(fn.lines[stmtEnd].text, ")")
+				continue
+			}
+			break
+		}
+
+		rebindRE := regexp.MustCompile(`(?:^|[^\w$.])` + regexp.QuoteMeta(varName) + `\s*=\s*[^=]`)
+		for cursor := stmtEnd + 1; cursor < len(fn.lines); cursor++ {
+			lineText := strings.TrimSpace(fn.lines[cursor].text)
+			if lineText == "" || nonExecutableEvidenceLine(lineText) {
+				continue
+			}
+			guardPos := earliestNullGuardPosition(lineText, varName)
+			derefPos := earliestNullUnsafeDerefPosition(lineText, varName)
+			if guardPos >= 0 && (derefPos < 0 || guardPos < derefPos) {
+				if strings.Contains(lineText, "if") || strings.Contains(lineText, "return") || strings.Contains(lineText, "throw") || strings.Contains(lineText, "assert") {
+					break
+				}
+				continue
+			}
+			if derefPos >= 0 {
+				entryLine := fn.entry
+				if entryLine == nil {
+					entryLine = &fn.lines[0]
+				}
+				assignLine := fn.lines[i]
+				derefLine := fn.lines[cursor]
+				refs := []logicEvidenceRef{
+					evidenceRef("entry", entryLine, fn.filePath),
+					{Role: "state_check", Name: varName, FilePath: fn.filePath, Line: assignLine.number, Evidence: assignLine.text},
+					{Role: "effect", Name: varName, FilePath: fn.filePath, Line: derefLine.number, Evidence: derefLine.text},
+				}
+				item := newRoleBasedLogicHypothesis(
+					"unchecked_null_dereference",
+					"数据库单条查询结果未判空直接解引用",
+					"CWE-476",
+					"medium",
+					fn,
+					&derefLine,
+					"Mongoose findOne 在记录不存在或软删除过滤不命中时返回 null，解构或访问其属性前必须先完成显式判空",
+					fmt.Sprintf("变量 %s 来自 await *.findOne(...)，在完成 if (!%s) 判空或可选链保护前已在第 %d 行直接解构或访问属性", varName, varName, derefLine.number),
+					refs,
+				)
+				item.Counterexample = "请检查前置中间件是否已保证该记录必然存在，或外层 try/catch 是否将其转换为预期业务响应而非 500 未处理异常"
+				out = append(out, item)
+				break
+			}
+			if rebindRE.MatchString(lineText) {
+				break
+			}
+		}
+	}
+	return out
+}
+
+func earliestNullGuardPosition(lineText, varName string) int {
+	escaped := regexp.QuoteMeta(varName)
+	best := -1
+	updateBest := func(pos int) {
+		if pos >= 0 && (best < 0 || pos < best) {
+			best = pos
+		}
+	}
+	bangRE := regexp.MustCompile(`!\s*` + escaped + `\b`)
+	for _, loc := range bangRE.FindAllStringIndex(lineText, -1) {
+		rest := strings.TrimLeft(lineText[loc[1]:], " \t")
+		if strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, "?.") || strings.HasPrefix(rest, "[") {
+			continue
+		}
+		updateBest(loc[0])
+	}
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`\b` + escaped + `\s*(?:===?|!==?)\s*(?:null|undefined)\b`),
+		regexp.MustCompile(`\b(?:null|undefined)\s*(?:===?|!==?)\s*` + escaped + `\b`),
+		regexp.MustCompile(`\bif\s*\(\s*` + escaped + `\s*(?:\)|&&|\|\|)`),
+		regexp.MustCompile(`\b` + escaped + `\s*&&`),
+		regexp.MustCompile(`\b(?:Boolean|assert|invariant)\s*\(\s*` + escaped + `\s*\)`),
+	}
+	for _, re := range patterns {
+		if loc := re.FindStringIndex(lineText); len(loc) == 2 {
+			updateBest(loc[0])
+		}
+	}
+	ternaryRE := regexp.MustCompile(`\b` + escaped + `\s*\?`)
+	for _, loc := range ternaryRE.FindAllStringIndex(lineText, -1) {
+		if loc[1] < len(lineText) && lineText[loc[1]] == '.' {
+			continue
+		}
+		updateBest(loc[0])
+	}
+	return best
+}
+
+func earliestNullUnsafeDerefPosition(lineText, varName string) int {
+	escaped := regexp.QuoteMeta(varName)
+	best := -1
+	updateBest := func(pos int) {
+		if pos >= 0 && (best < 0 || pos < best) {
+			best = pos
+		}
+	}
+	dotRE := regexp.MustCompile(`\b` + escaped + `\s*(\??\.)\s*[A-Za-z_$][\w$]*`)
+	for _, sub := range dotRE.FindAllStringSubmatchIndex(lineText, -1) {
+		if len(sub) >= 4 {
+			op := lineText[sub[2]:sub[3]]
+			if op == "." {
+				updateBest(sub[0])
+			}
+		}
+	}
+	destructRE := regexp.MustCompile(`(?:const|let|var)\s*\{[^}=]+\}\s*=\s*` + escaped + `\b`)
+	for _, loc := range destructRE.FindAllStringIndex(lineText, -1) {
+		rest := strings.TrimLeft(lineText[loc[1]:], " \t")
+		if strings.HasPrefix(rest, "||") || strings.HasPrefix(rest, "??") {
+			continue
+		}
+		updateBest(loc[0])
+	}
+	return best
 }

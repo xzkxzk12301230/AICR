@@ -187,7 +187,7 @@ func TestScanHealthComparesWithAClearedPreviousScan(t *testing.T) {
 			deletedAt, n = cleared, 2
 			args = append([]driver.Value{finished}, args...)
 		}
-		mock.ExpectQuery(`^SELECT \* FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 			WithArgs("proj", "agent", "cur", created, "completed", "completed_with_warnings", 10).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "created_at", "completed_at", "deleted_at"}).
 				AddRow("prev", "proj", "agent", "completed_with_warnings", finished.Add(-4*time.Hour), finished, deletedAt))

@@ -76,6 +76,7 @@ func (a *AnalyzerAgent) executeAnalyzer(ctx context.Context, input AgentInput) (
 	if len(input.Findings) == 0 {
 		return &AgentOutput{NextAgent: AgentReporter, Summary: "无发现需要分析"}, nil
 	}
+	input.Findings = hydrateCandidateFindingSlice(input.Findings)
 	input.Findings = ensureFindingCandidateIDs(input.Findings)
 	reviewable, bypassed := partitionLLMChainAnalysisFindings(input.Findings)
 	if len(bypassed) > 0 {
@@ -655,6 +656,7 @@ func mergeAnalyzerRecoveryCounts(target map[string]int, metadata map[string]inte
 }
 
 func (a *AnalyzerAgent) executeSingleFindingAnalysis(ctx context.Context, input AgentInput, finding FindingInput) (*AgentOutput, error) {
+	finding = hydrateImmutableCandidateSource(finding, finding)
 	unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
 	ctx = WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: unitID, InputCount: 1, BatchLimit: 1})
 	promptFinding := compactFindingForBudget(finding, AdapterPromptBudget(a.llm).MaxInput/2)
@@ -816,7 +818,7 @@ Finding:
 			singleShotFieldRepairRecovered = tighteningOutcome != "incomplete_confirmation_downgraded"
 		}
 	}
-	verified := applyFindingVerificationDecision(finding, decision, validationInput, true)
+	verified := hydrateImmutableCandidateSource(finding, applyFindingVerificationDecision(finding, decision, validationInput, true))
 	normalized, validationErrors := validateFindingInputs([]FindingInput{verified}, validationInput)
 	if len(normalized) == 0 && len(validationErrors) == 0 {
 		// Generic upstream chain labels or explicit negative verdicts on an
@@ -860,7 +862,7 @@ Finding:
 	}
 	baseForMerge := finding
 	baseForMerge.EvidenceRecovery = verified.EvidenceRecovery
-	verified = mergeVerificationUpdate(baseForMerge, normalized[0])
+	verified = hydrateImmutableCandidateSource(baseForMerge, mergeVerificationUpdate(baseForMerge, normalized[0]))
 	tighteningCounts := map[string]int{}
 	if tighteningOutcome != "" && tighteningOutcome != "unchanged" && tighteningOutcome != "not_applicable" {
 		tighteningCounts[tighteningOutcome] = 1
@@ -1668,7 +1670,7 @@ func (a *AnalyzerAgent) tightenAndRepairBatchFindingsForCoverage(
 			}
 			if repairedOK {
 				itemInput := withImmutableFindingEvidence(input, []FindingInput{repairedFinding})
-				applied := applyFindingVerificationDecision(repairedFinding, repairedDecision, itemInput, true)
+				applied := hydrateImmutableCandidateSource(repairedFinding, applyFindingVerificationDecision(repairedFinding, repairedDecision, itemInput, true))
 				tightened, outcome = tightenFindingInputForCoverage(applied, itemInput)
 			} else {
 				tightened.EvidenceRecovery = repairedFinding.EvidenceRecovery
@@ -1683,4 +1685,184 @@ func (a *AnalyzerAgent) tightenAndRepairBatchFindingsForCoverage(
 		}
 	}
 	return result, counts, nil
+}
+
+func hydrateCandidateFindingSlice(findings []FindingInput) []FindingInput {
+	if len(findings) == 0 {
+		return nil
+	}
+	hydrated := make([]FindingInput, len(findings))
+	for i := range findings {
+		hydrated[i] = hydrateImmutableCandidateSource(findings[i], findings[i])
+	}
+	return hydrated
+}
+
+// hydrateImmutableCandidateSource preserves host-owned CodeSnippet, FunctionCode,
+// and CodeContext from base across verification merges, and backfills an empty
+// CodeSnippet from same-file ChainNodes, CodeContext, or RepositoryEvidence when
+// the anchor statement is already present in host-supplied evidence.
+func hydrateImmutableCandidateSource(base, target FindingInput) FindingInput {
+	if strings.TrimSpace(base.FunctionCode) != "" {
+		target.FunctionCode = base.FunctionCode
+	}
+	if strings.TrimSpace(base.CodeContext) != "" {
+		target.CodeContext = base.CodeContext
+	}
+	if strings.TrimSpace(base.CodeSnippet) != "" {
+		target.CodeSnippet = base.CodeSnippet
+	}
+	if target.RepositoryEvidence == nil && base.RepositoryEvidence != nil {
+		target.RepositoryEvidence = base.RepositoryEvidence
+	}
+
+	targetPath := cleanValidatedAgentFilePath(firstNonEmpty(target.FilePath, base.FilePath))
+	sameFile := func(nodePath string) bool {
+		cleaned := cleanValidatedAgentFilePath(nodePath)
+		return cleaned == "" || targetPath == "" || strings.EqualFold(cleaned, targetPath)
+	}
+
+	allNodes := make([]FindingChainNode, 0, len(target.ChainNodes)+len(base.ChainNodes))
+	allNodes = append(allNodes, target.ChainNodes...)
+	allNodes = append(allNodes, base.ChainNodes...)
+
+	if strings.TrimSpace(target.FunctionCode) == "" {
+		for _, node := range allNodes {
+			if !sameFile(node.FilePath) || strings.TrimSpace(node.FunctionCode) == "" {
+				continue
+			}
+			if node.FunctionStartLine > 0 && target.LineNumber >= node.FunctionStartLine {
+				endLine := node.FunctionStartLine + strings.Count(node.FunctionCode, "\n")
+				if target.LineNumber <= endLine {
+					target.FunctionCode = node.FunctionCode
+					break
+				}
+			}
+		}
+		if strings.TrimSpace(target.FunctionCode) == "" {
+			for _, node := range allNodes {
+				if sameFile(node.FilePath) && strings.TrimSpace(node.FunctionCode) != "" {
+					target.FunctionCode = node.FunctionCode
+					break
+				}
+			}
+		}
+	}
+
+	if strings.TrimSpace(target.CodeSnippet) == "" {
+		for _, node := range allNodes {
+			if !sameFile(node.FilePath) {
+				continue
+			}
+			if node.FunctionStartLine > 0 && strings.TrimSpace(node.FunctionCode) != "" && target.LineNumber >= node.FunctionStartLine {
+				if win := snippetWindowFromNumberedCode(node.FunctionCode, node.FunctionStartLine, target.LineNumber, 2); win != "" {
+					target.CodeSnippet = win
+					break
+				}
+			}
+			if target.LineNumber > 0 && node.Line == target.LineNumber {
+				if ev := strings.TrimSpace(node.Evidence); ev != "" && !isNonExecutableIntrinsicEvidence(ev) {
+					target.CodeSnippet = ev
+					break
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(target.CodeSnippet) == "" {
+		for _, node := range allNodes {
+			if !sameFile(node.FilePath) {
+				continue
+			}
+			if ev := strings.TrimSpace(node.Evidence); ev != "" && !isNonExecutableIntrinsicEvidence(ev) {
+				target.CodeSnippet = ev
+				break
+			}
+		}
+	}
+	if strings.TrimSpace(target.CodeSnippet) == "" && strings.TrimSpace(target.CodeContext) != "" {
+		target.CodeSnippet = backfillAnchorSnippetFromCodeContext(target.CodeContext, targetPath, target.LineNumber)
+	}
+	if strings.TrimSpace(target.CodeSnippet) == "" && target.RepositoryEvidence != nil {
+		for _, ref := range target.RepositoryEvidence.References {
+			if !sameFile(ref.FilePath) || strings.TrimSpace(ref.Code) == "" {
+				continue
+			}
+			if ref.Line > 0 && target.LineNumber >= ref.Line && (ref.EndLine == 0 || target.LineNumber <= ref.EndLine) {
+				if win := snippetWindowFromNumberedCode(ref.Code, ref.Line, target.LineNumber, 2); win != "" {
+					target.CodeSnippet = win
+					break
+				}
+			}
+		}
+	}
+	return target
+}
+
+func snippetWindowFromNumberedCode(code string, startLine, anchorLine, radius int) string {
+	lines := strings.Split(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
+	if len(lines) == 0 || startLine < 1 || anchorLine < startLine || anchorLine >= startLine+len(lines) {
+		return ""
+	}
+	idx := anchorLine - startLine
+	lo := max(0, idx-radius)
+	hi := min(len(lines)-1, idx+radius)
+	out := make([]string, 0, hi-lo+1)
+	for i := lo; i <= hi; i++ {
+		if strings.TrimSpace(lines[i]) != "" || i == idx {
+			out = append(out, lines[i])
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
+}
+
+var (
+	codeContextNumberedLineRE     = regexp.MustCompile(`^\s*Line\s+(\d+)\s*\|\s*(.*)$`)
+	codeContextHypothesisHeaderRE = regexp.MustCompile(`^EXACT HYPOTHESIS EVIDENCE\s+(.+):(\d+)\s+\([^)]+\):\s*$`)
+)
+
+func backfillAnchorSnippetFromCodeContext(codeContext, targetPath string, anchorLine int) string {
+	lines := strings.Split(strings.ReplaceAll(codeContext, "\r\n", "\n"), "\n")
+	if anchorLine > 0 {
+		var numberedWindow []string
+		foundExact := false
+		for _, raw := range lines {
+			m := codeContextNumberedLineRE.FindStringSubmatch(raw)
+			if len(m) != 3 {
+				if foundExact {
+					break
+				}
+				numberedWindow = nil
+				continue
+			}
+			var n int
+			_, _ = fmt.Sscanf(m[1], "%d", &n)
+			if n >= anchorLine-2 && n <= anchorLine+2 {
+				numberedWindow = append(numberedWindow, m[2])
+				if n == anchorLine && strings.TrimSpace(m[2]) != "" {
+					foundExact = true
+				}
+			}
+		}
+		if foundExact && len(numberedWindow) > 0 {
+			return strings.TrimSpace(strings.Join(numberedWindow, "\n"))
+		}
+		for i := 0; i < len(lines); i++ {
+			m := codeContextHypothesisHeaderRE.FindStringSubmatch(strings.TrimSpace(lines[i]))
+			if len(m) != 3 {
+				continue
+			}
+			var n int
+			_, _ = fmt.Sscanf(m[2], "%d", &n)
+			headerPath := cleanValidatedAgentFilePath(m[1])
+			if n == anchorLine && (targetPath == "" || headerPath == "" || strings.EqualFold(headerPath, targetPath)) {
+				for j := i + 1; j < len(lines) && j <= i+3; j++ {
+					stmt := strings.TrimSpace(lines[j])
+					if stmt != "" && !isNonExecutableIntrinsicEvidence(stmt) {
+						return stmt
+					}
+				}
+			}
+		}
+	}
+	return ""
 }

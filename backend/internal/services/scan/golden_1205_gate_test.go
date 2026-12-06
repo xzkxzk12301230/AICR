@@ -30,7 +30,7 @@ func TestGolden1205PreviousScanHealthSelectsHealthyBaselineOverCrashedPrior(t *t
 
 	t.Run("skips 37.4%-closure crashed b43d0996 and selects healthy 6cc0fc9b", func(t *testing.T) {
 		db, mock := deletedTaskTestDB(t)
-		mock.ExpectQuery(`^SELECT \* FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 			WithArgs("proj-idurar", "agent", "cur-1205", created, "completed", "completed_with_warnings", 10).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "quality_metrics_json", "created_at", "completed_at", "deleted_at"}).
 				AddRow("b43d0996", "proj-idurar", "agent", "completed_with_warnings", crashedMetrics, crashedFinished.Add(-2*time.Hour), crashedFinished, nil).
@@ -57,7 +57,7 @@ func TestGolden1205PreviousScanHealthSelectsHealthyBaselineOverCrashedPrior(t *t
 	t.Run("falls back to most recent prior scan when no healthy candidate exists", func(t *testing.T) {
 		db, mock := deletedTaskTestDB(t)
 		olderCrashedMetrics := `{"scan_health":{"business_chains":{"total":80,"completed":20,"incomplete":60,"local_incomplete":60,"execution_failed":60,"closure_rate":0.25}}}`
-		mock.ExpectQuery(`^SELECT \* FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 			WithArgs("proj-idurar", "agent", "cur-1205", created, "completed", "completed_with_warnings", 10).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "quality_metrics_json", "created_at", "completed_at", "deleted_at"}).
 				AddRow("b43d0996", "proj-idurar", "agent", "completed_with_warnings", crashedMetrics, crashedFinished.Add(-2*time.Hour), crashedFinished, nil).

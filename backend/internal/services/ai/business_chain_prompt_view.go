@@ -15,35 +15,57 @@ func businessChainPromptPacket(packet BusinessChainPacket) BusinessChainPacket {
 	for i := range view.Summaries {
 		view.Summaries[i].SourceHash = ""
 	}
-	view.SuppliedCurrentSource = businessChainSuppliedIntervals(packet.References)
+	view.SuppliedCurrentSource = businessChainSuppliedIntervals(packet.References, packet.AllSuppliedReferences)
 	return view
 }
 
-func businessChainSuppliedIntervals(refs []RepositorySourceReference) []string {
-	if len(refs) == 0 {
+func businessChainSuppliedManifest(packet BusinessChainPacket) string {
+	return formatSuppliedSourceManifest(packet.References, packet.AllSuppliedReferences)
+}
+
+func businessChainSuppliedIntervals(refs []RepositorySourceReference, cumulative ...[]RepositorySourceReference) []string {
+	if len(refs) == 0 && len(cumulative) == 0 {
 		return nil
 	}
-	const maxIntervals = 32
-	intervals := make([]string, 0, min(len(refs), maxIntervals))
-	seen := make(map[string]bool, len(refs))
-	for _, ref := range refs {
-		file := strings.TrimSpace(ref.FilePath)
-		if file == "" || ref.Line < 1 {
-			continue
+	const maxIntervals = 48
+	intervals := make([]string, 0, min(len(refs)+8, maxIntervals))
+	seen := make(map[string]bool, len(refs)+8)
+	addGroup := func(group []RepositorySourceReference) {
+		for _, ref := range group {
+			if len(intervals) >= maxIntervals {
+				return
+			}
+			file := strings.TrimSpace(ref.FilePath)
+			if file == "" || ref.Line < 1 {
+				continue
+			}
+			end := max(ref.Line, ref.EndLine)
+			var entry string
+			if ref.Truncated {
+				entry = fmt.Sprintf("%s:%d-%d(truncated)", file, ref.Line, end)
+			} else if eid := sourceEvidenceID(ref); eid != "" && strings.TrimSpace(ref.Code) != "" {
+				lines := strings.Split(strings.ReplaceAll(ref.Code, "\r\n", "\n"), "\n")
+				actualEnd := ref.Line + len(lines) - 1
+				if ref.EndLine > 0 {
+					actualEnd = max(ref.Line, min(actualEnd, ref.EndLine))
+				}
+				entry = fmt.Sprintf("%s | %s:%d-%d", eid, file, ref.Line, actualEnd)
+			} else {
+				entry = fmt.Sprintf("%s:%d-%d", file, ref.Line, end)
+			}
+			if seen[entry] {
+				continue
+			}
+			seen[entry] = true
+			intervals = append(intervals, entry)
 		}
-		end := max(ref.Line, ref.EndLine)
-		entry := fmt.Sprintf("%s:%d-%d", file, ref.Line, end)
-		if ref.Truncated {
-			entry += "(truncated)"
-		}
-		if seen[entry] {
-			continue
-		}
-		seen[entry] = true
-		intervals = append(intervals, entry)
-		if len(intervals) >= maxIntervals {
-			break
-		}
+	}
+	addGroup(refs)
+	for _, group := range cumulative {
+		addGroup(group)
+	}
+	if len(intervals) == 0 {
+		return nil
 	}
 	return intervals
 }

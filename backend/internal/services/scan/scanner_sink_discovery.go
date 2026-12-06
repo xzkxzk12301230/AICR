@@ -235,7 +235,7 @@ func discoverSinkCandidatesWithModels(ctx context.Context, task *models.ScanTask
 				}
 				seen[key] = true
 				snippet, endLine := codeSnippet(lines, lineNumber, 2)
-				functionCode, _ := functionCodeFromSourceLines(file, lines, lineNumber)
+				functionCode := hydratedSinkFunctionCode(displayPath, file, content, lines, lineNumber)
 				semantics := map[string]interface{}{"call": sqlDecision.Call, "reason": sqlDecision.Reason, "version": "sink-semantics-v3-executable-operations"}
 				if pattern.ModelID != "" {
 					semantics["security_model"] = pattern.ModelID
@@ -271,6 +271,9 @@ func discoverSinkCandidatesWithModels(ctx context.Context, task *models.ScanTask
 					ChainNodes:         sinkDiscoveryChainNodesJSON(pattern, displayPath, lineNumber, lines),
 				})
 			}
+		}
+		if isJavaScriptSource(file) {
+			findings = append(findings, discoverJSNoSQLSinkCandidates(task, displayPath, file, content, lines, executableLines, maskedLines, seen)...)
 		}
 		report.Coverage.ProcessedFiles++
 		report.Coverage.ProcessedBytes += int64(len(raw))
@@ -397,4 +400,319 @@ func sinkLineEvidence(lines []string, lineNumber int) string {
 func truncateSinkEvidence(value string) string {
 	value = strings.TrimSpace(value)
 	return truncateUTF8Text(value, 220, "...")
+}
+
+func hydratedSinkFunctionCode(displayPath, file, content string, lines []string, lineNumber int) string {
+	if isJavaScriptSource(file) {
+		for _, fn := range extractLogicFunctions(logicSourceSnapshot{path: displayPath, content: content}, "deep") {
+			if lineNumber >= fn.startLine && lineNumber <= fn.endLine && len(fn.lines) > 0 {
+				raw := make([]string, 0, len(fn.lines))
+				for _, l := range fn.lines {
+					raw = append(raw, l.text)
+				}
+				return strings.Join(raw, "\n")
+			}
+		}
+	}
+	functionCode, _ := functionCodeFromSourceLines(file, lines, lineNumber)
+	return functionCode
+}
+
+type jsNoSQLTaintOrigin struct {
+	name     string
+	line     int
+	evidence string
+}
+
+var (
+	jsDestructStartRE     = regexp.MustCompile(`^\s*(?:const|let|var)\s*\{`)
+	jsDestructReqSourceRE = regexp.MustCompile(`(?i)(?:const|let|var)\s*\{([^}=]+)\}\s*=\s*(?:req|request)\.(body|query)\b`)
+	jsDirectReqAssignRE   = regexp.MustCompile(`(?i)^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:req|request)\.(body|query)(?:\.[A-Za-z_$][\w$]*|\[\s*['"][^'"]+['"]\s*\])?\s*;?\s*$`)
+	jsNoSQLReceiverCallRE = regexp.MustCompile(`(?i)\b[A-Za-z_$][\w$]*\s*\.\s*(findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|updateMany|deleteOne|deleteMany|aggregate)\s*\(`)
+	jsNoSQLChainStepRE    = regexp.MustCompile(`(?i)\.(where|equals)\s*\(`)
+	jsNoSQLDirectSourceRE = regexp.MustCompile(`(?i)(?:\b(?:req|request)\.(?:body|query)\b|\$where\b|\$regex\b)`)
+	jsArrayArrowCallback  = regexp.MustCompile(`\.\s*find\s*\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>`)
+)
+
+func discoverJSNoSQLSinkCandidates(
+	task *models.ScanTask,
+	displayPath, file, content string,
+	lines, executableLines, maskedLines []string,
+	seen map[string]bool,
+) []models.Finding {
+	if len(lines) == 0 {
+		return nil
+	}
+	type lineSpan struct {
+		start int
+		end   int
+	}
+	funcs := extractLogicFunctions(logicSourceSnapshot{path: displayPath, content: content}, "deep")
+	spans := make([]lineSpan, 0, len(funcs)+1)
+	coveredByFunc := make([]bool, len(lines)+1)
+	for _, fn := range funcs {
+		if fn.startLine >= 1 && fn.endLine <= len(lines) && fn.startLine <= fn.endLine {
+			spans = append(spans, lineSpan{start: fn.startLine, end: fn.endLine})
+			for ln := fn.startLine; ln <= fn.endLine; ln++ {
+				coveredByFunc[ln] = true
+			}
+		}
+	}
+	topStart := 0
+	for ln := 1; ln <= len(lines); ln++ {
+		if !coveredByFunc[ln] {
+			if topStart == 0 {
+				topStart = ln
+			}
+		} else if topStart > 0 {
+			spans = append(spans, lineSpan{start: topStart, end: ln - 1})
+			topStart = 0
+		}
+	}
+	if topStart > 0 {
+		spans = append(spans, lineSpan{start: topStart, end: len(lines)})
+	}
+
+	var out []models.Finding
+	chainedContinuation := make(map[int]bool)
+
+	for _, span := range spans {
+		tainted := make(map[string]jsNoSQLTaintOrigin)
+		for ln := span.start; ln <= span.end; ln++ {
+			execLine := executableLines[ln-1]
+			if shouldSkipSinkDiscoveryLine(execLine) {
+				continue
+			}
+			if m := jsDirectReqAssignRE.FindStringSubmatch(execLine); len(m) > 1 {
+				id := strings.TrimSpace(m[1])
+				if id != "" {
+					tainted[id] = jsNoSQLTaintOrigin{name: id, line: ln, evidence: strings.TrimSpace(lines[ln-1])}
+				}
+				continue
+			}
+			if jsDestructStartRE.MatchString(execLine) {
+				joined := execLine
+				endJoin := min(span.end, ln+8)
+				for k := ln + 1; k <= endJoin && !strings.Contains(joined, "="); k++ {
+					joined += " " + strings.TrimSpace(executableLines[k-1])
+				}
+				if m := jsDestructReqSourceRE.FindStringSubmatch(joined); len(m) > 1 {
+					for _, id := range parseJSDestructuredIdentifiers(m[1]) {
+						tainted[id] = jsNoSQLTaintOrigin{name: id, line: ln, evidence: strings.TrimSpace(lines[ln-1])}
+					}
+				}
+			}
+		}
+
+		for ln := span.start; ln <= span.end; ln++ {
+			if chainedContinuation[ln] {
+				continue
+			}
+			execLine := executableLines[ln-1]
+			maskedLine := maskedLines[ln-1]
+			if shouldSkipSinkDiscoveryLine(execLine) {
+				continue
+			}
+			isReceiverQuery := jsNoSQLReceiverCallRE.MatchString(maskedLine) || jsNoSQLReceiverCallRE.MatchString(execLine)
+			isStandaloneChain := !isReceiverQuery && (jsNoSQLChainStepRE.MatchString(maskedLine) || jsNoSQLChainStepRE.MatchString(execLine))
+			if !isReceiverQuery && !isStandaloneChain {
+				continue
+			}
+
+			windowLines := []string{strings.TrimSpace(execLine)}
+			sourceLineInChain := 0
+			if jsNoSQLDirectSourceRE.MatchString(execLine) {
+				sourceLineInChain = ln
+			}
+			parenDepth := strings.Count(maskedLine, "(") - strings.Count(maskedLine, ")")
+			for k := ln + 1; k <= min(span.end, ln+12); k++ {
+				nextExec := strings.TrimSpace(executableLines[k-1])
+				nextMasked := strings.TrimSpace(maskedLines[k-1])
+				if parenDepth > 0 || strings.HasPrefix(nextExec, ".") {
+					windowLines = append(windowLines, nextExec)
+					if jsNoSQLChainStepRE.MatchString(nextMasked) || jsNoSQLChainStepRE.MatchString(nextExec) {
+						chainedContinuation[k] = true
+					}
+					if sourceLineInChain == 0 && jsNoSQLDirectSourceRE.MatchString(nextExec) {
+						sourceLineInChain = k
+					}
+					parenDepth += strings.Count(nextMasked, "(") - strings.Count(nextMasked, ")")
+					continue
+				}
+				break
+			}
+			joinedCall := strings.Join(windowLines, " ")
+			if jsArrayArrowCallback.MatchString(joinedCall) && !strings.Contains(joinedCall, "$where") {
+				continue
+			}
+			filterExpr := extractNoSQLQueryFilterPortion(joinedCall)
+
+			matchedSourceLine := 0
+			matchedSourceName := ""
+			matchedSourceEvidence := ""
+			if sourceLineInChain > 0 && jsNoSQLDirectSourceRE.MatchString(filterExpr) {
+				matchedSourceLine = sourceLineInChain
+				matchedSourceName = "req.query/req.body"
+				matchedSourceEvidence = strings.TrimSpace(lines[sourceLineInChain-1])
+			} else {
+				for varName, origin := range tainted {
+					if origin.line > ln {
+						continue
+					}
+					if jsQueryUsesTaintedFilterVar(filterExpr, varName) {
+						if matchedSourceLine == 0 || origin.line < matchedSourceLine {
+							matchedSourceLine = origin.line
+							matchedSourceName = varName
+							matchedSourceEvidence = origin.evidence
+						}
+					}
+				}
+			}
+			if matchedSourceLine == 0 {
+				continue
+			}
+
+			key := strings.ToLower(fmt.Sprintf("%s|%s|%d", "NoSQL Injection", displayPath, ln))
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+
+			snippet, endLine := codeSnippet(lines, ln, 2)
+			functionCode := hydratedSinkFunctionCode(displayPath, file, content, lines, ln)
+			nodes := []sinkDiscoveryNode{
+				{
+					Role:     "source",
+					Name:     matchedSourceName,
+					FilePath: displayPath,
+					Line:     matchedSourceLine,
+					Evidence: truncateSinkEvidence(matchedSourceEvidence),
+				},
+			}
+			if defLine, defEv := nearbySinkCue(lines, ln, sinkDefenseCuePattern); defLine > 0 && defLine != matchedSourceLine {
+				nodes = append(nodes, sinkDiscoveryNode{
+					Role:     "defense",
+					Name:     "Nearby defense cue",
+					FilePath: displayPath,
+					Line:     defLine,
+					Evidence: defEv,
+				})
+			}
+			nodes = append(nodes, sinkDiscoveryNode{
+				Role:     "sink",
+				Name:     "NoSQL query sink",
+				FilePath: displayPath,
+				Line:     ln,
+				Evidence: sinkLineEvidence(lines, ln),
+			})
+			nodesJSON, _ := json.Marshal(nodes)
+			metadata, _ := json.Marshal(map[string]interface{}{
+				"sink_semantics": map[string]interface{}{
+					"call":    "mongoose_query",
+					"reason":  "request_body_or_query_filter",
+					"version": "sink-semantics-v3-executable-operations",
+				},
+			})
+			rule := models.AuditRule{
+				Name:     "NoSQL query sink",
+				Category: "NoSQL Injection",
+				Severity: "high",
+				CWE:      "CWE-943",
+			}
+			out = append(out, models.Finding{
+				ScanTaskID:         task.ID,
+				ProjectID:          task.ProjectID,
+				FilePath:           displayPath,
+				LineNumber:         ln,
+				EndLine:            endLine,
+				Severity:           normalizeRuleSeverity("high"),
+				Category:           "NoSQL Injection",
+				Title:              "[Sink] NoSQL query sink",
+				Scanner:            "sink_discovery",
+				Description:        fmt.Sprintf("Sink discovery matched a NoSQL Injection candidate at %s:%d fed by request query/body input. Confirm only after proving reachability, controllability, and missing or bypassable schema/type defenses.", displayPath, ln),
+				DataFlow:           defaultDataFlowDetailed("NoSQL Injection", "NoSQL query sink", displayPath, ln, content),
+				CodeSnippet:        snippet,
+				FunctionCode:       functionCode,
+				FindingMetadata:    string(metadata),
+				Suggestion:         findingSuggestion(rule),
+				CWE:                "CWE-943",
+				Status:             "open",
+				Confidence:         0.65,
+				VerificationStatus: "unverified",
+				VerificationReason: "Sink discovery produced this as a candidate. Analyzer/Confirmer must verify the source-to-sink triad.",
+				ChainNodes:         string(nodesJSON),
+			})
+		}
+	}
+	return out
+}
+
+func parseJSDestructuredIdentifiers(raw string) []string {
+	var ids []string
+	identRE := regexp.MustCompile(`^[A-Za-z_$][\w$]*$`)
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if eq := strings.Index(part, "="); eq >= 0 {
+			part = strings.TrimSpace(part[:eq])
+		}
+		if colon := strings.Index(part, ":"); colon >= 0 {
+			part = strings.TrimSpace(part[colon+1:])
+		}
+		part = strings.TrimSpace(strings.TrimPrefix(part, "..."))
+		if identRE.MatchString(part) {
+			ids = append(ids, part)
+		}
+	}
+	return ids
+}
+
+func extractNoSQLQueryFilterPortion(callExpr string) string {
+	var parts []string
+	if m := jsNoSQLReceiverCallRE.FindStringSubmatch(callExpr); len(m) > 1 {
+		args := callArgumentsForName(callExpr, m[1])
+		if len(args) > 0 {
+			parts = append(parts, args[0])
+		}
+	}
+	for _, chainFn := range []string{"where", "equals"} {
+		search := callExpr
+		re := regexp.MustCompile(`(?i)\.\s*` + chainFn + `\s*\(`)
+		for {
+			loc := re.FindStringIndex(search)
+			if len(loc) != 2 {
+				break
+			}
+			sub := search[loc[0]+1:]
+			if args := callArgumentsForName(sub, chainFn); len(args) > 0 {
+				parts = append(parts, strings.Join(args, " , "))
+			}
+			search = search[loc[1]:]
+		}
+	}
+	if len(parts) == 0 {
+		return callExpr
+	}
+	return strings.Join(parts, " ; ")
+}
+
+func jsQueryUsesTaintedFilterVar(callExpr, varName string) bool {
+	escaped := regexp.QuoteMeta(varName)
+	coercedRE := regexp.MustCompile(`(?i)\b(?:String|Number|parseInt|parseFloat|Boolean|ObjectId)\s*\(\s*` + escaped + `\s*\)`)
+	if coercedRE.MatchString(callExpr) {
+		return false
+	}
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`:\s*` + escaped + `\b`),
+		regexp.MustCompile(`\{\s*(?:[^{}]*,\s*)?` + escaped + `\s*(?:,|\})`),
+		regexp.MustCompile(`(?i)\.(?:where|equals|find|findOne|findById|countDocuments|deleteOne|deleteMany)\s*\(\s*` + escaped + `\s*(?:,|\))`),
+	}
+	for _, re := range patterns {
+		if re.MatchString(callExpr) {
+			return true
+		}
+	}
+	return false
 }

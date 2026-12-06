@@ -47,6 +47,13 @@ func parseValidatedFindings(ctx context.Context, llm LLMAdapter, messages []Mess
 		}
 		return nil
 	}
+	if len(input.Findings) > 0 {
+		for i := range findings {
+			if base, matched := matchBaseCandidateForHydration(input.Findings, findings[i]); matched {
+				findings[i] = hydrateImmutableCandidateSource(base, findings[i])
+			}
+		}
+	}
 	normalized, validationErrors := validateFindingInputs(findings, input)
 	if len(validationErrors) == 0 {
 		return normalized
@@ -82,25 +89,26 @@ func parseValidatedFindings(ctx context.Context, llm LLMAdapter, messages []Mess
 }
 
 func parseSingleValidatedFinding(ctx context.Context, llm LLMAdapter, messages []Message, raw string, input AgentInput, base FindingInput) (FindingInput, bool) {
+	base = hydrateImmutableCandidateSource(base, base)
 	parsed, ok := parseSingleFinding(raw)
 	if !ok {
 		repaired := repairFindingInputs(ctx, llm, messages, raw, input, []string{"response did not contain one parseable finding object"})
 		if len(repaired) > 0 && sameAgentFindingLocation(base, repaired[0]) {
-			return mergeVerificationUpdate(base, repaired[0]), true
+			return hydrateImmutableCandidateSource(base, mergeVerificationUpdate(base, repaired[0])), true
 		}
 		return FindingInput{}, false
 	}
 	if !sameAgentFindingLocation(base, parsed) {
 		return FindingInput{}, false
 	}
-	merged := mergeVerificationUpdate(base, parsed)
+	merged := hydrateImmutableCandidateSource(base, mergeVerificationUpdate(base, parsed))
 	normalized, validationErrors := validateFindingInputs([]FindingInput{merged}, input)
 	if len(validationErrors) == 0 && len(normalized) > 0 {
-		return mergeVerificationUpdate(base, normalized[0]), true
+		return hydrateImmutableCandidateSource(base, mergeVerificationUpdate(base, normalized[0])), true
 	}
 	repaired := repairFindingInputs(ctx, llm, messages, raw, input, validationErrors)
 	if len(repaired) > 0 && sameAgentFindingLocation(base, repaired[0]) {
-		return mergeVerificationUpdate(base, repaired[0]), true
+		return hydrateImmutableCandidateSource(base, mergeVerificationUpdate(base, repaired[0])), true
 	}
 	return FindingInput{}, false
 }
@@ -247,11 +255,11 @@ func validateFindingInputs(findings []FindingInput, input AgentInput) ([]Finding
 				if !roles["effect"] && !roles["commit"] {
 					itemErrors = append(itemErrors, "logic chain_nodes must identify the sensitive effect or commit")
 				}
-				if !logicFindingHasSubjectMatterRole(finding, roles) {
+				if !LogicRolesSatisfySubjectMatter("", finding, roles) {
 					itemErrors = append(itemErrors, "logic chain_nodes must identify the controlled object, state, or protected field")
 				}
 			} else if findingUsesIntrinsicEvidence(finding) {
-				if strings.TrimSpace(finding.CodeSnippet) == "" && strings.TrimSpace(finding.FunctionCode) == "" {
+				if !findingHasIntrinsicStatementEvidence(finding) {
 					itemErrors = append(itemErrors, "intrinsic weakness must include the exact unsafe primitive or configuration statement")
 				}
 			} else {
@@ -275,4 +283,47 @@ func validateFindingInputs(findings []FindingInput, input AgentInput) ([]Finding
 		normalized = append(normalized, finding)
 	}
 	return normalized, validationErrors
+}
+
+func findingHasIntrinsicStatementEvidence(finding FindingInput) bool {
+	if strings.TrimSpace(finding.CodeSnippet) != "" ||
+		strings.TrimSpace(finding.FunctionCode) != "" ||
+		strings.TrimSpace(finding.CodeContext) != "" {
+		return true
+	}
+	for _, node := range finding.ChainNodes {
+		ev := strings.TrimSpace(node.Evidence)
+		if ev != "" && !isNonExecutableIntrinsicEvidence(ev) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonExecutableIntrinsicEvidence(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	return trimmed == "" ||
+		strings.HasPrefix(trimmed, "//") ||
+		strings.HasPrefix(trimmed, "#") ||
+		strings.HasPrefix(trimmed, "/*") ||
+		strings.HasPrefix(trimmed, "*") ||
+		strings.HasPrefix(trimmed, "--") ||
+		strings.HasPrefix(trimmed, "<!--")
+}
+
+func matchBaseCandidateForHydration(candidates []FindingInput, incoming FindingInput) (FindingInput, bool) {
+	id := strings.ToLower(strings.TrimSpace(incoming.CandidateID))
+	if id != "" {
+		for _, candidate := range candidates {
+			if strings.EqualFold(strings.TrimSpace(candidate.CandidateID), id) {
+				return candidate, true
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if sameAgentFindingLocation(candidate, incoming) {
+			return candidate, true
+		}
+	}
+	return FindingInput{}, false
 }

@@ -12,12 +12,24 @@ import (
 )
 
 type findingMergeGroup struct {
-	finding   models.Finding
-	label     string
-	count     int
-	locations map[string]bool
-	scanners  map[string]bool
-	statuses  map[string]int
+	finding           models.Finding
+	label             string
+	isDependency      bool
+	count             int
+	locations         map[string]bool
+	detailedLocations map[string]bool
+	manifests         map[string]bool
+	versions          map[string]bool
+	scanners          map[string]bool
+	statuses          map[string]int
+}
+
+func normalizeDependencyPackageKey(pkg string) string {
+	pkg = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(pkg, "\\", "/")))
+	if idx := strings.LastIndex(pkg, "node_modules/"); idx >= 0 {
+		pkg = strings.TrimSpace(pkg[idx+len("node_modules/"):])
+	}
+	return strings.Trim(pkg, "/")
 }
 
 func dependencyFindingMergeKey(finding models.Finding) string {
@@ -36,17 +48,19 @@ func dependencyFindingMergeKey(finding models.Finding) string {
 	if externalAdvisoryID(advisory) == "" && !strings.HasPrefix(strings.ToLower(advisory), "go-") && !strings.HasPrefix(strings.ToLower(advisory), "pysec-") {
 		return ""
 	}
-	packageName, version := toolDependencyIdentityFromEvidence(finding.EvidenceJSON)
+	packageName, _ := toolDependencyIdentityFromEvidence(finding.EvidenceJSON)
 	if packageName == "" {
-		if separator := strings.Index(finding.Title, "："); separator > 0 {
-			packageName = strings.TrimSpace(finding.Title[:separator])
-		}
+		packageName = dependencyPackageName(finding)
 	}
+	if packageName == "" {
+		packageName = extractDependencyPackageFromTitle(finding.Title, scanner)
+	}
+	packageName = normalizeDependencyPackageKey(packageName)
 	if packageName == "" {
 		return ""
 	}
 	return strings.Join([]string{
-		"dependency", strings.ToLower(advisory), strings.ToLower(packageName), strings.ToLower(version),
+		"dependency", strings.ToLower(advisory), packageName,
 	}, "|")
 }
 
@@ -100,11 +114,15 @@ func mergeScanFindingsObserved(findings []models.Finding, db *gorm.DB, task *mod
 		group, exists := groups[key]
 		if !exists {
 			group = &findingMergeGroup{
-				finding:   finding,
-				label:     label,
-				locations: map[string]bool{},
-				scanners:  map[string]bool{},
-				statuses:  map[string]int{},
+				finding:           finding,
+				label:             label,
+				isDependency:      dependencyKey != "",
+				locations:         map[string]bool{},
+				detailedLocations: map[string]bool{},
+				manifests:         map[string]bool{},
+				versions:          map[string]bool{},
+				scanners:          map[string]bool{},
+				statuses:          map[string]int{},
 			}
 			groups[key] = group
 			order = append(order, key)
@@ -114,6 +132,15 @@ func mergeScanFindingsObserved(findings []models.Finding, db *gorm.DB, task *mod
 		group.count++
 		if location := findingLocationKey(finding); location != "" {
 			group.locations[location] = true
+		}
+		if detailed := findingDetailedLocationKey(finding); detailed != "" {
+			group.detailedLocations[detailed] = true
+		}
+		if manifest := strings.TrimSpace(normalizeRelativePath(finding.FilePath)); manifest != "" {
+			group.manifests[manifest] = true
+		}
+		if _, ver := toolDependencyIdentityFromEvidence(finding.EvidenceJSON); ver != "" {
+			group.versions[ver] = true
 		}
 		if scanner := strings.TrimSpace(finding.Scanner); scanner != "" {
 			group.scanners[scanner] = true
@@ -127,6 +154,9 @@ func mergeScanFindingsObserved(findings []models.Finding, db *gorm.DB, task *mod
 		finding := group.finding
 		finding.Category = group.label
 		finding.EvidenceJSON = withEvidenceScanners(finding.EvidenceJSON, sortedMapKeys(group.scanners, 0))
+		if group.isDependency {
+			finding.EvidenceJSON = withDependencyMergeLocations(finding.EvidenceJSON, group)
+		}
 		if len(group.scanners) > 1 {
 			finding.Scanner = "verified_merged"
 		}
@@ -228,10 +258,29 @@ func mergeFinding(base, incoming models.Finding) models.Finding {
 	if incoming.Confidence > base.Confidence {
 		base.Confidence = incoming.Confidence
 	}
-	if incoming.LineNumber > 0 && (base.LineNumber == 0 || incoming.LineNumber < base.LineNumber) {
-		base.LineNumber = incoming.LineNumber
+	// Preserve base's original location in merged_locations before any same-file
+	// line span adjustment, and never mix line spans across distinct files or
+	// separate dependency manifest blocks.
+	baseMeta := parseFindingObject(base.FindingMetadata)
+	baseLocations := findingMetadataLocations(baseMeta)
+	if len(baseLocations) == 0 {
+		baseLocations = appendUniqueFindingLocation(baseLocations, base)
+		baseMeta["merged_locations"] = baseLocations
+		base.FindingMetadata = marshalFindingObject(baseMeta)
 	}
-	if incoming.EndLine > base.EndLine {
+	sameFile := normalizeRelativePath(base.FilePath) != "" &&
+		normalizeRelativePath(base.FilePath) == normalizeRelativePath(incoming.FilePath)
+	isDepMerge := ToolFindingTypeFromEvidence(base.EvidenceJSON) == "dependency" ||
+		ToolFindingTypeFromEvidence(incoming.EvidenceJSON) == "dependency"
+	if sameFile && !isDepMerge {
+		if incoming.LineNumber > 0 && (base.LineNumber == 0 || incoming.LineNumber < base.LineNumber) {
+			base.LineNumber = incoming.LineNumber
+		}
+		if incoming.EndLine > base.EndLine {
+			base.EndLine = incoming.EndLine
+		}
+	} else if base.LineNumber == 0 && sameFile && incoming.LineNumber > 0 {
+		base.LineNumber = incoming.LineNumber
 		base.EndLine = incoming.EndLine
 	}
 	if len(strings.TrimSpace(incoming.Description)) > len(strings.TrimSpace(base.Description)) {
@@ -1003,6 +1052,50 @@ func findingLocationKey(finding models.Finding) string {
 		return fmt.Sprintf("%s:%d", pathValue, finding.LineNumber)
 	}
 	return pathValue
+}
+
+func findingDetailedLocationKey(finding models.Finding) string {
+	pathValue := strings.TrimSpace(normalizeRelativePath(finding.FilePath))
+	if pathValue == "" {
+		return ""
+	}
+	if finding.LineNumber > 0 {
+		if finding.EndLine > finding.LineNumber {
+			return fmt.Sprintf("%s:%d-%d", pathValue, finding.LineNumber, finding.EndLine)
+		}
+		return fmt.Sprintf("%s:%d", pathValue, finding.LineNumber)
+	}
+	return pathValue
+}
+
+func withDependencyMergeLocations(raw string, group *findingMergeGroup) string {
+	if group == nil {
+		return raw
+	}
+	payload := map[string]interface{}{}
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &payload) != nil {
+		return raw
+	}
+	locations := sortedMapKeys(group.detailedLocations, 0)
+	if len(locations) == 0 {
+		locations = sortedMapKeys(group.locations, 0)
+	}
+	manifests := sortedMapKeys(group.manifests, 0)
+	versions := sortedMapKeys(group.versions, 0)
+	if len(locations) > 0 {
+		payload["affected_locations"] = locations
+	}
+	if len(manifests) > 0 {
+		payload["manifest_paths"] = manifests
+	}
+	if len(versions) > 0 {
+		payload["installed_versions"] = versions
+	}
+	out, err := json.Marshal(payload)
+	if err != nil {
+		return raw
+	}
+	return string(out)
 }
 
 func findingMergeDisplayCount(group *findingMergeGroup) int {

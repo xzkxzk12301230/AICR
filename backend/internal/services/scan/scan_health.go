@@ -6,6 +6,7 @@ import (
 	"math"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -148,6 +149,7 @@ type scanHealthStageTiming struct {
 type scanHealthFacts struct {
 	verdicts                 map[string]map[string]int  // class -> verdict -> count
 	locations                map[string]string          // location|class -> verdict
+	fileLines                map[string][]int           // normalized file_path -> lines with confirmed/rejected/review findings
 	cwes                     map[string]map[string]bool // location -> CWEs reported there
 	recovery                 map[string]*ScanHealthCount
 	openGaps                 map[string]*ScanHealthCount
@@ -310,14 +312,20 @@ func recoveryRequestLabel(q ai.EvidenceRequest) string {
 
 func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 	facts := scanHealthFacts{
-		verdicts: map[string]map[string]int{}, locations: map[string]string{}, cwes: map[string]map[string]bool{},
+		verdicts: map[string]map[string]int{}, locations: map[string]string{}, fileLines: map[string][]int{}, cwes: map[string]map[string]bool{},
 		recovery: map[string]*ScanHealthCount{}, openGaps: map[string]*ScanHealthCount{},
 		factItems: map[string]*ScanHealthFactItem{},
 		chainGaps: map[string]*ScanHealthCount{}, localChainGaps: map[string]*ScanHealthCount{}, unknownDim: map[string]*ScanHealthCount{},
 		lookups: map[string]*ScanHealthCount{}, stages: map[string]scanHealthStageTiming{},
 	}
+	declaredInvariants := taskDeclaredBusinessInvariants(input.Task)
 	seenFunctionOpenGap := map[string]bool{}
 	for _, f := range input.Findings {
+		if len(declaredInvariants) > 0 && normalizeAgentVerificationStatus(f.VerificationStatus) == "needs_review" {
+			if invDecision, matchedInvs, ok := resolveFindingWithBusinessInvariants(f, declaredInvariants); ok {
+				f = applyBusinessInvariantResolution(f, invDecision, matchedInvs)
+			}
+		}
 		verdict := healthVerdict(f)
 		class := healthClass(f)
 		where := healthLocation(f)
@@ -330,6 +338,12 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 			locKey := where + "|" + class
 			if healthVerdictPrecedence(verdict) > healthVerdictPrecedence(facts.locations[locKey]) {
 				facts.locations[locKey] = verdict
+			}
+			recordHealthFileLine(facts.fileLines, normalizeRelativePath(f.FilePath), f.LineNumber)
+			for _, loc := range findingMetadataLocations(parseFindingObject(f.FindingMetadata)) {
+				locFile := normalizeRelativePath(fmt.Sprint(loc["file_path"]))
+				locLine := healthMetadataLineInt(loc["line_start"])
+				recordHealthFileLine(facts.fileLines, locFile, locLine)
 			}
 		}
 		if cwe := strings.ToUpper(strings.TrimSpace(f.CWE)); cwe != "" {
@@ -488,12 +502,31 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 		result := latestChain[id]
 		facts.chains.Total++
 		facts.chains.Calls += result.Calls
-		facts.chains.ExternalUnknownChecks += result.ExternalUnknownChecks
-		if result.Status == "completed" {
+		externalOnlyChain := chainIsExternalOnlyIncomplete(result)
+		resolvedCheckIdx := map[int]bool{}
+		totalUnknownChecks := 0
+		if len(declaredInvariants) > 0 {
+			for ci, check := range result.Checks {
+				if check.Status != "unknown" {
+					continue
+				}
+				totalUnknownChecks++
+				if strings.EqualFold(strings.TrimSpace(check.GapScope), "external_or_deployment") || strings.TrimSpace(check.MissingFact) != "" || externalOnlyChain {
+					factText := firstNonEmpty(strings.TrimSpace(check.MissingFact), strings.TrimSpace(check.Reason), strings.TrimSpace(check.Dimension))
+					if businessChainFactResolvedByInvariants(factText, check.Dimension, declaredInvariants) {
+						resolvedCheckIdx[ci] = true
+					}
+				}
+			}
+		}
+		effectiveExtUnknown := max(0, result.ExternalUnknownChecks-len(resolvedCheckIdx))
+		facts.chains.ExternalUnknownChecks += effectiveExtUnknown
+		chainResolvedByInvariants := externalOnlyChain && totalUnknownChecks > 0 && len(resolvedCheckIdx) == totalUnknownChecks
+		if result.Status == "completed" || chainResolvedByInvariants {
 			facts.chains.Completed++
 		} else {
 			facts.chains.Incomplete++
-			externalOnly := chainIsExternalOnlyIncomplete(result)
+			externalOnly := externalOnlyChain
 			if externalOnly {
 				facts.chains.ExternalOnlyIncomplete++
 			} else {
@@ -518,9 +551,8 @@ func collectScanHealthFacts(input ScanHealthInput) scanHealthFacts {
 				}
 			}
 		}
-		externalOnlyChain := chainIsExternalOnlyIncomplete(result)
-		for _, check := range result.Checks {
-			if check.Status == "unknown" {
+		for ci, check := range result.Checks {
+			if check.Status == "unknown" && !resolvedCheckIdx[ci] {
 				countInto(facts.unknownDim, check.Dimension, "")
 				if strings.EqualFold(strings.TrimSpace(check.GapScope), "external_or_deployment") || strings.TrimSpace(check.MissingFact) != "" || externalOnlyChain {
 					chainExample := fmt.Sprintf("业务链 %s (%s)", truncateRunes(id, 12), firstNonEmpty(check.Dimension, "unknown"))
@@ -1056,6 +1088,7 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 	report.Chains.UnknownDimensions = sortedHealthCounts(now.unknownDim, before.unknownDim)
 
 	var crossFamilyCWEChanges []string
+	var disappearedExamples []string
 	if previous != nil {
 		keys := make([]string, 0, len(now.locations))
 		for key := range now.locations {
@@ -1072,6 +1105,36 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 				location, class, _ := strings.Cut(key, "|")
 				report.Changes = append(report.Changes, ScanHealthChange{Location: location, Class: class, From: was, To: now.locations[key]})
 			}
+		}
+		beforeConfirmedKeys := make([]string, 0, len(before.locations))
+		for beforeKey, beforeVerdict := range before.locations {
+			if beforeVerdict == "confirmed" {
+				beforeConfirmedKeys = append(beforeConfirmedKeys, beforeKey)
+			}
+		}
+		sort.Strings(beforeConfirmedKeys)
+		for _, beforeKey := range beforeConfirmedKeys {
+			if now.locations[beforeKey] != "" {
+				continue
+			}
+			where, class, ok := strings.Cut(beforeKey, "|")
+			if !ok || where == "" {
+				continue
+			}
+			file, line := splitHealthLocation(where)
+			if hasRelocatedHealthFinding(now.fileLines, file, line, 20) {
+				continue
+			}
+			report.ChangeCount++
+			if len(report.Changes) < healthChanges {
+				report.Changes = append(report.Changes, ScanHealthChange{
+					Location: where,
+					Class:    class,
+					From:     "confirmed",
+					To:       "missing",
+				})
+			}
+			disappearedExamples = append(disappearedExamples, fmt.Sprintf("%s %s", where, class))
 		}
 		var cweChanges []string
 		for location, cwes := range now.cwes {
@@ -1151,6 +1214,31 @@ func BuildScanHealthReport(current ScanHealthInput, previous *ScanHealthInput) S
 			report.Alerts = append(report.Alerts, ScanHealthAlert{Level: "high", Kind: "lookup_violation", Title: "检索结果没有回答请求：" + lookupViolationLabel(entry.Key),
 				Detail: fmt.Sprintf("%d 次。主机检索缺陷，修复后请把示例加入 internal/services/scan/testdata/lookupreplay。", entry.Count), Examples: entry.Examples})
 		}
+	}
+	if len(disappearedExamples) > 0 && !executionDegradedBaseline {
+		level := "medium"
+		if len(disappearedExamples) >= 2 {
+			level = "high"
+		}
+		title := fmt.Sprintf("上次已确认发现本轮完全消失 %d 处", len(disappearedExamples))
+		detail := "上次已确认的漏洞位置（及同文件 ±20 行范围内）在本轮未产生任何候选或裁决记录；请核对是否发生源码裁剪、入口漏扫或规则回退。"
+		switch {
+		case crossModel:
+			level = "info"
+			title = fmt.Sprintf("上次已确认发现（跨模型：%s → %s）本轮未命中 %d 处", prevModel, currModel, len(disappearedExamples))
+			detail = "本次扫描更换了模型，上次部分已确认位置在本轮未生成候选；请结合样例抽检是否属于跨模型召回差异。"
+		case incompleteBaseline:
+			level = "info"
+			title = fmt.Sprintf("与上次未完整闭合基线（闭合率 %.1f%%）相比，已确认发现未重复命中 %d 处", displayClosurePct, len(disappearedExamples))
+			detail = "上次基线未完整闭合，位置差异仅作提示参考。"
+		}
+		report.Alerts = append(report.Alerts, ScanHealthAlert{
+			Level:    level,
+			Kind:     "confirmed_disappeared",
+			Title:    title,
+			Detail:   detail,
+			Examples: firstStrings(disappearedExamples, healthExamples),
+		})
 	}
 	if len(drifted) > 0 && !executionDegradedBaseline {
 		relocatedCount, cweRelocated := crossClassCWERelocationOffset(driftedRows, now, before)
@@ -1398,6 +1486,7 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 	}
 	if len(r.Stages) > 0 {
 		b.WriteString("\n## 阶段耗时（分钟）\n\n| 阶段 | 本次 | 上次 |\n| --- | ---: | ---: |\n")
+		hasUpstreamWait := false
 		for _, s := range r.Stages {
 			previous := "-"
 			if compared {
@@ -1405,12 +1494,75 @@ func renderScanHealthMarkdown(r ScanHealthReport) string {
 			}
 			current := fmt.Sprintf("%.1f", s.Minutes)
 			if s.UpstreamWaitMinutes >= 5.0 {
+				hasUpstreamWait = true
 				current = fmt.Sprintf("%.1f (等待上游 %.1f 分钟)", s.Minutes, s.UpstreamWaitMinutes)
 			}
 			fmt.Fprintf(&b, "| %s | %s | %s |\n", s.Name, current, previous)
 		}
+		if hasUpstreamWait {
+			b.WriteString("\n注：“本次”耗时仅统计阶段自身活跃执行时间；括号内“等待上游”为流式阶段等待前置阶段（如业务链审计）产出的空闲挂起时间，不计入活跃耗时。\n")
+		}
 	}
 	return b.String()
+}
+
+func recordHealthFileLine(fileLines map[string][]int, file string, line int) {
+	if file == "" {
+		return
+	}
+	for _, existing := range fileLines[file] {
+		if existing == line {
+			return
+		}
+	}
+	fileLines[file] = append(fileLines[file], line)
+}
+
+func healthMetadataLineInt(raw interface{}) int {
+	switch v := raw.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	case json.Number:
+		n, _ := v.Int64()
+		return int(n)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(v))
+		return n
+	default:
+		return 0
+	}
+}
+
+func splitHealthLocation(where string) (string, int) {
+	idx := strings.LastIndex(where, ":")
+	if idx < 0 {
+		return normalizeRelativePath(where), 0
+	}
+	line, err := strconv.Atoi(strings.TrimSpace(where[idx+1:]))
+	if err != nil {
+		return normalizeRelativePath(where), 0
+	}
+	return normalizeRelativePath(where[:idx]), line
+}
+
+func hasRelocatedHealthFinding(fileLines map[string][]int, file string, line, maxDelta int) bool {
+	lines := fileLines[file]
+	if len(lines) == 0 {
+		return false
+	}
+	if line <= 0 {
+		return true
+	}
+	for _, cand := range lines {
+		if cand > 0 && absHealthDelta(cand-line) <= maxDelta {
+			return true
+		}
+	}
+	return false
 }
 
 func sortedSet(values map[string]bool) string {

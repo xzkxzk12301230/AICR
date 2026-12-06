@@ -15,6 +15,22 @@ import (
 // (scanner batches, recovery traces) can be large and are not needed.
 var healthCheckpointAgents = []string{"Independent Business Chain Audit", lookupAuditAgent, lookupAuditTotalAgent}
 
+// HealthCheckpointAgentNames returns a copy of the checkpoint agent names read
+// by Scan Health reports so maintenance clear can preserve those tiny summary
+// rows while physically deleting bulky analysis/resume checkpoint blobs.
+func HealthCheckpointAgentNames() []string {
+	return append([]string(nil), healthCheckpointAgents...)
+}
+
+// scanHealthPriorTaskColumns projects only the ScanTask header and lightweight
+// snapshot/health columns needed to select and compare a baseline scan,
+// avoiding multi-hundred-KB benchmark_metrics_json and config blobs across 10 rows.
+var scanHealthPriorTaskColumns = []string{
+	"id", "project_id", "scan_type", "status", "phase", "error_msg",
+	"created_at", "updated_at", "started_at", "completed_at", "deleted_at",
+	"snapshot_json", "quality_metrics_json",
+}
+
 // scanHealthFindingColumns projects only the lightweight Finding columns read
 // by collectScanHealthFacts, findingTaxonomy, and automatedEvidenceUnfinished,
 // avoiding large TOAST columns (code_snippet, function_code, fix_code, poc,
@@ -45,7 +61,7 @@ func loadScanHealthInput(db *gorm.DB, task models.ScanTask, findings []models.Fi
 // findings a restart replaced during the scan stay out.
 func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInput {
 	var priors []models.ScanTask
-	if err := db.Unscoped().Where("project_id = ? AND scan_type = ? AND id <> ? AND created_at < ? AND status IN ?", task.ProjectID, task.ScanType, task.ID, task.CreatedAt, []string{"completed", "completed_with_warnings"}).
+	if err := db.Unscoped().Select(scanHealthPriorTaskColumns).Where("project_id = ? AND scan_type = ? AND id <> ? AND created_at < ? AND status IN ?", task.ProjectID, task.ScanType, task.ID, task.CreatedAt, []string{"completed", "completed_with_warnings"}).
 		Order("created_at DESC").Limit(10).Find(&priors).Error; err != nil || len(priors) == 0 {
 		return nil
 	}

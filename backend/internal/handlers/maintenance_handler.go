@@ -363,13 +363,12 @@ func clearAnalysisDatabase(tx *gorm.DB) error {
 }
 
 func clearAnalysisDatabaseWithOptions(tx *gorm.DB, resetKnowledge bool) error {
-	// Clearing hides analysis data from the UI but keeps every row in the
-	// database: each table is soft-deleted (deleted_at is set), so the default
-	// GORM scope used by scan center agent tasks, instant analysis and finding
-	// queries no longer returns them. Rows hidden earlier keep their original
-	// deleted_at. Because nothing is physically removed, links from projects,
-	// schedules and suppression rules stay intact. Human-adjudicated review
-	// knowledge is preserved by default unless resetKnowledge is true.
+	// Clearing hides analysis data from the UI while retaining the lightweight
+	// baseline rows read by previousScanHealthInput (scan_tasks, findings,
+	// agent_events, and the three tiny health summary checkpoint types).
+	// Bulky resumable/scanner/recovery agent_checkpoints (~89 MB per scan) are
+	// physically deleted so repeated scans + clears do not leak TOAST space.
+	// Human-adjudicated review knowledge is preserved unless resetKnowledge is true.
 	for _, target := range []struct {
 		name  string
 		model interface{}
@@ -385,6 +384,13 @@ func clearAnalysisDatabaseWithOptions(tx *gorm.DB, resetKnowledge bool) error {
 		{"instant_analyses", &models.InstantAnalysis{}},
 		{"scan_tasks", &models.ScanTask{}},
 	} {
+		if target.name == "agent_checkpoints" {
+			if err := tx.Unscoped().
+				Where("COALESCE(agent_name, '') NOT IN ?", scan.HealthCheckpointAgentNames()).
+				Delete(&models.AgentCheckpoint{}).Error; err != nil {
+				return fmt.Errorf("purge %s: %w", target.name, err)
+			}
+		}
 		var query *gorm.DB
 		if target.name == "finding_review_knowledge" && !resetKnowledge {
 			query = tx.Where("deleted_at IS NULL AND source = ?", "ai_verification")

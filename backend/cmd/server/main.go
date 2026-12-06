@@ -34,6 +34,7 @@ const (
 	builtinMissingHTTPOnlyPattern  = `(?i)<http-only>\s*false\s*</http-only>`
 	builtinExposedH2ConsolePattern = `(?i)(?:antMatchers|requestMatchers)\s*\([^\r\n;]{0,240}/h2-console/\*\*[^\r\n;]{0,240}\)\s*\.\s*permitAll\s*\(`
 	builtinAESImplicitIVPattern    = `(?i)cipher\s*\.\s*init\s*\(\s*Cipher\s*\.\s*DECRYPT_MODE[\s\S]{0,240}new\s+IvParameterSpec\s*\(\s*cipher\s*\.\s*getIV\s*\(\s*\)\s*\)`
+	builtinNoSQLInjectionPattern   = `(?i)(?:(?:findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|updateMany|deleteOne|deleteMany|aggregate)\s*\([\s\S]{0,220}?(?:\b(?:req\.(?:body|query)|request\.|c\.Query\s*\(|r\.URL\.Query\s*\()|\$where|\$regex)|\.(?:where|equals)\s*\([^\r\n;]{0,160}\b(?:req\.(?:query|body)|request\.)|\b(?:const|let|var)\s*\{[^};]{1,160}\}\s*=\s*req\.(?:body|query)\b[\s\S]{0,360}?\b(?:findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|deleteOne)\s*\(\s*\{[^}){]{0,120}\b(?:user|_id|id|email|username|token|resetToken|filter)\s*:)`
 )
 
 var (
@@ -334,7 +335,7 @@ func initBuiltinRules() {
 			Category:    "Injection",
 			Severity:    "high",
 			Language:    "multi",
-			Pattern:     `(?i)(findOne|find|updateOne|deleteOne|aggregate)\s*\([\s\S]{0,160}(req\.|request\.|params|query|\$where|\$regex)`,
+			Pattern:     builtinNoSQLInjectionPattern,
 			RuleType:    "regex",
 			IsBuiltin:   true,
 			IsActive:    true,

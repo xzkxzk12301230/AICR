@@ -1074,13 +1074,17 @@ func sameEnclosingFunctionForCluster(left, right models.Finding) bool {
 		return false
 	}
 	lineDelta := absLineDistance(left.LineNumber, right.LineNumber)
+	nearLimit := 5
+	if findingIsCredentialTokenMechanism(left) && findingIsCredentialTokenMechanism(right) {
+		nearLimit = 6
+	}
 	leftCode := normalizeSourceText(left.FunctionCode)
 	rightCode := normalizeSourceText(right.FunctionCode)
 	if leftCode != "" && rightCode != "" {
 		if leftCode == rightCode {
 			return true
 		}
-		if left.LineNumber > 0 && right.LineNumber > 0 && lineDelta <= 5 &&
+		if left.LineNumber > 0 && right.LineNumber > 0 && lineDelta <= nearLimit &&
 			(strings.Contains(leftCode, rightCode) || strings.Contains(rightCode, leftCode) ||
 				(left.FunctionStartLine == 0 && right.FunctionStartLine == 0 && leftFn == "" && rightFn == "")) {
 			return true
@@ -1094,9 +1098,40 @@ func sameEnclosingFunctionForCluster(left, right models.Finding) bool {
 		return true
 	}
 	if (left.FunctionStartLine == 0 || right.FunctionStartLine == 0) && left.LineNumber > 0 && right.LineNumber > 0 {
-		return lineDelta <= 5
+		return lineDelta <= nearLimit
 	}
 	return false
+}
+
+func findingIsCredentialTokenMechanism(finding models.Finding) bool {
+	return findingHasExactCWE(finding, "330", "338", "613", "640")
+}
+
+func findingIsAmountOrWorkflowInvariant(finding models.Finding) bool {
+	if findingHasExactCWE(finding, "840", "841") {
+		return true
+	}
+	if strings.TrimSpace(finding.CWE) != "" {
+		return false
+	}
+	key, _ := findingTaxonomy(finding)
+	switch key {
+	case "class:business_logic", "class:price_tampering", "class:workflow":
+		return true
+	default:
+		return false
+	}
+}
+
+func findingIsInputValidationSibling(finding models.Finding) bool {
+	if findingHasExactCWE(finding, "20") {
+		return true
+	}
+	if strings.TrimSpace(finding.CWE) != "" {
+		return false
+	}
+	key, _ := findingTaxonomy(finding)
+	return key == "class:input_validation"
 }
 
 func absLineDistance(a, b int) int {
@@ -1252,12 +1287,12 @@ func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Fin
 			}
 		}
 
-		// (b1) business_logic_sibling absorption across CWE-840/841/837 in the same function (or ±5 lines):
-		// when a confirmed CWE-840/841/837 finding coexists with needs_review sibling(s), absorb the
-		// needs_review sibling(s) into the closest confirmed finding while keeping distinct confirmed
-		// vulnerabilities at separate lines unmerged.
-		var confirmedBizSiblings []int
-		var reviewBizSiblings []int
+		// (a2) credential_token_lifecycle sub-family: within the SAME function and <= 6 lines across
+		// {CWE-330, CWE-338, CWE-613, CWE-640}, merge confirmed findings and needs_review twins of a
+		// confirmed finding into one primary confirmed finding while keeping far-apart lines (e.g.
+		// resetPassword.js:30 vs :71) strictly separate.
+		var confirmedCredTokens []int
+		var reviewCredTokens []int
 		for _, idx := range members {
 			if consumed[idx] {
 				continue
@@ -1266,7 +1301,7 @@ func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Fin
 				continue
 			}
 			f := findings[idx]
-			if !findingIsBusinessLogicSibling(f) {
+			if !findingIsCredentialTokenMechanism(f) || f.LineNumber <= 0 {
 				continue
 			}
 			vStatus := normalizeAgentVerificationStatus(f.VerificationStatus)
@@ -1276,20 +1311,146 @@ func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Fin
 			}
 			switch vStatus {
 			case "confirmed":
+				confirmedCredTokens = append(confirmedCredTokens, idx)
+			case "needs_review":
+				reviewCredTokens = append(reviewCredTokens, idx)
+			}
+		}
+		if len(confirmedCredTokens) >= 1 && (len(confirmedCredTokens)+len(reviewCredTokens) >= 2) {
+			var credClusters [][]int
+			credUsed := make(map[int]bool, len(confirmedCredTokens))
+			for _, seedIdx := range confirmedCredTokens {
+				if credUsed[seedIdx] {
+					continue
+				}
+				cluster := []int{seedIdx}
+				credUsed[seedIdx] = true
+				for _, otherIdx := range confirmedCredTokens {
+					if credUsed[otherIdx] {
+						continue
+					}
+					withinTightSpan := true
+					for _, existingIdx := range cluster {
+						if absLineDistance(findings[otherIdx].LineNumber, findings[existingIdx].LineNumber) > 6 {
+							withinTightSpan = false
+							break
+						}
+					}
+					if withinTightSpan {
+						cluster = append(cluster, otherIdx)
+						credUsed[otherIdx] = true
+					}
+				}
+				credClusters = append(credClusters, cluster)
+			}
+			for _, rIdx := range reviewCredTokens {
+				bestCluster := -1
+				bestDist := 1 << 30
+				for ci, cluster := range credClusters {
+					withinTightSpan := true
+					minDist := 1 << 30
+					for _, cIdx := range cluster {
+						d := absLineDistance(findings[rIdx].LineNumber, findings[cIdx].LineNumber)
+						if d > 6 {
+							withinTightSpan = false
+							break
+						}
+						if d < minDist {
+							minDist = d
+						}
+					}
+					if withinTightSpan && minDist < bestDist {
+						bestDist = minDist
+						bestCluster = ci
+					}
+				}
+				if bestCluster >= 0 {
+					credClusters[bestCluster] = append(credClusters[bestCluster], rIdx)
+				}
+			}
+			for _, cluster := range credClusters {
+				if len(cluster) < 2 {
+					continue
+				}
+				winnerIdx := pickCredentialTokenWinner(findings, cluster)
+				merged := mergeCredentialTokenLifecycleCluster(findings, winnerIdx, cluster)
+				anchor := cluster[0]
+				replacementAt[anchor] = merged
+				for _, idx := range cluster {
+					if idx != anchor {
+						consumed[idx] = true
+					}
+				}
+			}
+		}
+
+		// (b1) business_logic_sibling absorption across CWE-840/841/837 (and near-line <=5 CWE-20) in the same function:
+		// when a confirmed CWE-840/841/837 finding coexists with needs_review sibling(s) — or near-line (<=5)
+		// CWE-840/841/20 amount-validation variants — absorb them into the primary confirmed finding while keeping
+		// distinct confirmed vulnerabilities at separate lines (e.g. update.js:31 CWE-840 vs :69 CWE-837) unmerged.
+		var confirmedBizSiblings []int
+		var reviewBizSiblings []int
+		var inputValCandidates []int
+		for _, idx := range members {
+			if consumed[idx] {
+				continue
+			}
+			if _, replaced := replacementAt[idx]; replaced {
+				continue
+			}
+			f := findings[idx]
+			vStatus := normalizeAgentVerificationStatus(f.VerificationStatus)
+			status := strings.ToLower(strings.TrimSpace(f.Status))
+			if vStatus == "rejected" || status == "false_positive" || status == "ignored" {
+				continue
+			}
+			if findingIsInputValidationSibling(f) {
+				if vStatus == "confirmed" || vStatus == "needs_review" {
+					inputValCandidates = append(inputValCandidates, idx)
+				}
+				continue
+			}
+			if !findingIsBusinessLogicSibling(f) {
+				continue
+			}
+			switch vStatus {
+			case "confirmed":
 				confirmedBizSiblings = append(confirmedBizSiblings, idx)
 			case "needs_review":
 				reviewBizSiblings = append(reviewBizSiblings, idx)
 			}
 		}
-		if len(confirmedBizSiblings) >= 1 && len(reviewBizSiblings) >= 1 {
+		if len(confirmedBizSiblings) >= 1 && (len(confirmedBizSiblings)+len(reviewBizSiblings)+len(inputValCandidates) >= 2) {
+			primaryConfirmed := make([]int, 0, len(confirmedBizSiblings))
 			assigned := make(map[int][]int, len(confirmedBizSiblings))
-			for _, cIdx := range confirmedBizSiblings {
-				assigned[cIdx] = []int{cIdx}
+			mergedIntoPrimary := make(map[int]bool)
+			for i, cIdx := range confirmedBizSiblings {
+				if mergedIntoPrimary[cIdx] {
+					continue
+				}
+				primary := cIdx
+				groupMembers := []int{cIdx}
+				if findingIsAmountOrWorkflowInvariant(findings[cIdx]) {
+					for _, otherCIdx := range confirmedBizSiblings[i+1:] {
+						if mergedIntoPrimary[otherCIdx] || !findingIsAmountOrWorkflowInvariant(findings[otherCIdx]) {
+							continue
+						}
+						if absLineDistance(findings[cIdx].LineNumber, findings[otherCIdx].LineNumber) <= 5 {
+							mergedIntoPrimary[otherCIdx] = true
+							groupMembers = append(groupMembers, otherCIdx)
+							if prefersAmountInvariantWinner(findings[otherCIdx], findings[primary]) {
+								primary = otherCIdx
+							}
+						}
+					}
+				}
+				primaryConfirmed = append(primaryConfirmed, primary)
+				assigned[primary] = groupMembers
 			}
 			for _, rIdx := range reviewBizSiblings {
-				bestC := confirmedBizSiblings[0]
+				bestC := primaryConfirmed[0]
 				bestDist := absLineDistance(findings[rIdx].LineNumber, findings[bestC].LineNumber)
-				for _, cIdx := range confirmedBizSiblings[1:] {
+				for _, cIdx := range primaryConfirmed[1:] {
 					if d := absLineDistance(findings[rIdx].LineNumber, findings[cIdx].LineNumber); d < bestDist {
 						bestC = cIdx
 						bestDist = d
@@ -1297,15 +1458,38 @@ func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Fin
 				}
 				assigned[bestC] = append(assigned[bestC], rIdx)
 			}
-			for _, cIdx := range confirmedBizSiblings {
+			for _, vIdx := range inputValCandidates {
+				bestC := -1
+				bestDist := 1 << 30
+				for _, cIdx := range primaryConfirmed {
+					if !findingIsAmountOrWorkflowInvariant(findings[cIdx]) {
+						continue
+					}
+					d := absLineDistance(findings[vIdx].LineNumber, findings[cIdx].LineNumber)
+					if d <= 5 && d < bestDist {
+						bestDist = d
+						bestC = cIdx
+					}
+				}
+				if bestC >= 0 {
+					assigned[bestC] = append(assigned[bestC], vIdx)
+				}
+			}
+			for _, cIdx := range primaryConfirmed {
 				clusterIdxs := assigned[cIdx]
 				if len(clusterIdxs) < 2 {
 					continue
 				}
 				merged := mergeBusinessLogicSiblingCluster(findings, cIdx, clusterIdxs)
-				replacementAt[cIdx] = merged
+				anchor := clusterIdxs[0]
+				for _, idx := range clusterIdxs[1:] {
+					if idx < anchor {
+						anchor = idx
+					}
+				}
+				replacementAt[anchor] = merged
 				for _, idx := range clusterIdxs {
-					if idx != cIdx {
+					if idx != anchor {
 						consumed[idx] = true
 					}
 				}
@@ -1358,7 +1542,7 @@ func clusterSameFunctionBusinessFindings(findings []models.Finding) []models.Fin
 		}
 		out = append(out, findings[i])
 	}
-	return out
+	return clusterOverlappingConfirmedAuthRouteChains(out)
 }
 
 func concurrencyVerdictPriority(f models.Finding) (int, int, int, float64) {
@@ -1765,4 +1949,449 @@ func mergeBusinessLogicSiblingCluster(all []models.Finding, winnerIdx int, indic
 	meta["merged_duplicate_count"] = mergedCount
 	rep.FindingMetadata = marshalFindingObject(meta)
 	return rep
+}
+
+func prefersAmountInvariantWinner(candidate, current models.Finding) bool {
+	cand840 := findingHasExactCWE(candidate, "840")
+	curr840 := findingHasExactCWE(current, "840")
+	if cand840 != curr840 {
+		return cand840
+	}
+	candTier := verificationEvidenceTier(candidate)
+	currTier := verificationEvidenceTier(current)
+	if candTier != currTier {
+		return candTier > currTier
+	}
+	candSev := scanSeverityRank(candidate.Severity)
+	currSev := scanSeverityRank(current.Severity)
+	if candSev != currSev {
+		return candSev > currSev
+	}
+	return candidate.Confidence > current.Confidence
+}
+
+func credentialTokenCWEPriority(f models.Finding) int {
+	switch {
+	case findingHasExactCWE(f, "640"):
+		return 4
+	case findingHasExactCWE(f, "613"):
+		return 3
+	case findingHasExactCWE(f, "330"):
+		return 2
+	case findingHasExactCWE(f, "338"):
+		return 1
+	default:
+		return 0
+	}
+}
+
+func pickCredentialTokenWinner(all []models.Finding, indices []int) int {
+	winnerIdx := -1
+	for _, idx := range indices {
+		f := all[idx]
+		if normalizeAgentVerificationStatus(f.VerificationStatus) != "confirmed" {
+			continue
+		}
+		if winnerIdx < 0 {
+			winnerIdx = idx
+			continue
+		}
+		w := all[winnerIdx]
+		fTier, wTier := verificationEvidenceTier(f), verificationEvidenceTier(w)
+		if fTier != wTier {
+			if fTier > wTier {
+				winnerIdx = idx
+			}
+			continue
+		}
+		fCWE, wCWE := credentialTokenCWEPriority(f), credentialTokenCWEPriority(w)
+		if fCWE != wCWE {
+			if fCWE > wCWE {
+				winnerIdx = idx
+			}
+			continue
+		}
+		fSev, wSev := scanSeverityRank(f.Severity), scanSeverityRank(w.Severity)
+		if fSev != wSev {
+			if fSev > wSev {
+				winnerIdx = idx
+			}
+			continue
+		}
+		if f.Confidence > w.Confidence {
+			winnerIdx = idx
+		}
+	}
+	if winnerIdx < 0 {
+		return indices[0]
+	}
+	return winnerIdx
+}
+
+func mergeCredentialTokenLifecycleCluster(all []models.Finding, winnerIdx int, indices []int) models.Finding {
+	rep := mergeBusinessLogicSiblingCluster(all, winnerIdx, indices)
+	winCWE := strings.TrimSpace(all[winnerIdx].CWE)
+	if winCWE != "" {
+		rep.CWE = winCWE
+	}
+	clusterID := findingRootCauseClusterID(rep, "credential_token_lifecycle")
+	meta := parseFindingObject(rep.FindingMetadata)
+	meta["root_cause_cluster_id"] = clusterID
+	meta["root_cause_sub_family"] = "credential_token_lifecycle"
+	rep.FindingMetadata = marshalFindingObject(meta)
+	return rep
+}
+
+func findingChainNodeLinesByFile(f models.Finding) map[string][]int {
+	out := map[string][]int{}
+	for _, node := range modelChainNodesToAgent(firstNonEmpty(f.ChainNodes, f.DataFlowPath)) {
+		p := normalizeRelativePath(node.FilePath)
+		if p == "" {
+			continue
+		}
+		out[p] = append(out[p], node.Line)
+	}
+	return out
+}
+
+func isMountPointAppEntryFile(filePath string) bool {
+	base := strings.ToLower(strings.TrimSpace(filePath))
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	switch base {
+	case "app.js", "app.ts", "server.js", "server.ts", "main.js", "main.ts", "index.js", "index.ts":
+		return true
+	default:
+		return false
+	}
+}
+
+func exactPositiveLineInSlice(lines []int, want int) bool {
+	if want <= 0 {
+		return false
+	}
+	for _, ln := range lines {
+		if ln == want {
+			return true
+		}
+	}
+	return false
+}
+
+func hasPositiveLineInSlice(lines []int) bool {
+	for _, ln := range lines {
+		if ln > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func shareExactPositiveLine(leftLines, rightLines []int) bool {
+	for _, l := range leftLines {
+		if l <= 0 {
+			continue
+		}
+		for _, r := range rightLines {
+			if l == r {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func routeModuleStemIdentifier(filePath string) string {
+	norm := normalizeRelativePath(filePath)
+	base := norm
+	if idx := strings.LastIndex(base, "/"); idx >= 0 {
+		base = base[idx+1:]
+	}
+	if dot := strings.LastIndex(base, "."); dot > 0 {
+		base = base[:dot]
+	}
+	lower := strings.ToLower(strings.TrimSpace(base))
+	switch lower {
+	case "", "app", "server", "main", "index", "route", "routes", "router",
+		"controller", "controllers", "handler", "handlers", "create", "update",
+		"remove", "delete", "read", "list", "search", "filter", "summary",
+		"setup", "login", "logout", "register":
+		return ""
+	}
+	if len(lower) < 4 {
+		return ""
+	}
+	return base
+}
+
+func mountFindingReferencesRouterStem(mountF models.Finding, mountPrimary, stem string) bool {
+	if stem == "" {
+		return false
+	}
+	var parts []string
+	if strings.TrimSpace(mountF.CodeSnippet) != "" {
+		parts = append(parts, mountF.CodeSnippet)
+	}
+	for _, node := range modelChainNodesToAgent(firstNonEmpty(mountF.ChainNodes, mountF.DataFlowPath)) {
+		if normalizeRelativePath(node.FilePath) == mountPrimary && (mountF.LineNumber <= 0 || node.Line == mountF.LineNumber) {
+			if strings.TrimSpace(node.Evidence) != "" {
+				parts = append(parts, node.Evidence)
+			}
+			if strings.TrimSpace(node.Name) != "" {
+				parts = append(parts, node.Name)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return false
+	}
+	re, err := regexp.Compile(`(?i)\b` + regexp.QuoteMeta(stem) + `\b`)
+	if err != nil {
+		return false
+	}
+	return re.MatchString(strings.Join(parts, "\n"))
+}
+
+func hasConflictingNonMountChainFile(leftNodes, rightNodes map[string][]int) bool {
+	for sharedFile, lLines := range leftNodes {
+		if isMountPointAppEntryFile(sharedFile) {
+			continue
+		}
+		rLines, exists := rightNodes[sharedFile]
+		if !exists {
+			continue
+		}
+		if hasPositiveLineInSlice(lLines) && hasPositiveLineInSlice(rLines) && !shareExactPositiveLine(lLines, rLines) {
+			return true
+		}
+	}
+	return false
+}
+
+func confirmedAuthRouteChainsOverlap(left, right models.Finding) bool {
+	leftPrimary := normalizeRelativePath(left.FilePath)
+	rightPrimary := normalizeRelativePath(right.FilePath)
+	if leftPrimary == "" || rightPrimary == "" {
+		return false
+	}
+	leftIsMount := isMountPointAppEntryFile(leftPrimary)
+	rightIsMount := isMountPointAppEntryFile(rightPrimary)
+	if leftIsMount && rightIsMount {
+		return leftPrimary == rightPrimary && left.LineNumber > 0 && left.LineNumber == right.LineNumber
+	}
+
+	leftNodes := findingChainNodeLinesByFile(left)
+	rightNodes := findingChainNodeLinesByFile(right)
+	if hasConflictingNonMountChainFile(leftNodes, rightNodes) {
+		return false
+	}
+
+	if leftIsMount != rightIsMount {
+		mountF, mountPrimary, mountNodes := left, leftPrimary, leftNodes
+		subF, subPrimary, subNodes := right, rightPrimary, rightNodes
+		if rightIsMount {
+			mountF, mountPrimary, mountNodes = right, rightPrimary, rightNodes
+			subF, subPrimary, subNodes = left, leftPrimary, leftNodes
+		}
+		// Require exact mount line match whenever the sub-router/handler cites the mount file.
+		if subMountLines, hasMount := subNodes[mountPrimary]; hasMount {
+			if mountF.LineNumber > 0 && hasPositiveLineInSlice(subMountLines) && !exactPositiveLineInSlice(subMountLines, mountF.LineNumber) {
+				return false
+			}
+		}
+		// Direct target link (1): mount finding's chain_nodes explicitly cites subF at its exact line.
+		if subF.LineNumber > 0 && exactPositiveLineInSlice(mountNodes[subPrimary], subF.LineNumber) {
+			return true
+		}
+		// Direct target link (2): mount finding has no other non-mount target in chain_nodes,
+		// subF cites the exact mount line, and mount statement references subF's router identifier stem.
+		for nodeFile := range mountNodes {
+			if !isMountPointAppEntryFile(nodeFile) && nodeFile != subPrimary {
+				return false
+			}
+		}
+		if mountF.LineNumber > 0 && exactPositiveLineInSlice(subNodes[mountPrimary], mountF.LineNumber) {
+			stem := routeModuleStemIdentifier(subPrimary)
+			if mountFindingReferencesRouterStem(mountF, mountPrimary, stem) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// Both are non-mount findings: never match via shared app.js mount entries;
+	// require exact primary file + line membership in the peer's chain_nodes.
+	if leftPrimary == rightPrimary {
+		return left.LineNumber > 0 && left.LineNumber == right.LineNumber
+	}
+	if left.LineNumber > 0 && exactPositiveLineInSlice(rightNodes[leftPrimary], left.LineNumber) {
+		return true
+	}
+	if right.LineNumber > 0 && exactPositiveLineInSlice(leftNodes[rightPrimary], right.LineNumber) {
+		return true
+	}
+	return false
+}
+
+func pickConfirmedAuthRouteWinner(all []models.Finding, indices []int) int {
+	winnerIdx := indices[0]
+	better := func(cand, curr models.Finding) bool {
+		candSubRouter := !isMountPointAppEntryFile(cand.FilePath) && !strings.EqualFold(strings.TrimSpace(cand.Scanner), "logic_semantic")
+		currSubRouter := !isMountPointAppEntryFile(curr.FilePath) && !strings.EqualFold(strings.TrimSpace(curr.Scanner), "logic_semantic")
+		if candSubRouter != currSubRouter {
+			return candSubRouter
+		}
+		candTier, currTier := verificationEvidenceTier(cand), verificationEvidenceTier(curr)
+		if candTier != currTier {
+			return candTier > currTier
+		}
+		candSev, currSev := scanSeverityRank(cand.Severity), scanSeverityRank(curr.Severity)
+		if candSev != currSev {
+			return candSev > currSev
+		}
+		return cand.Confidence > curr.Confidence
+	}
+	for _, idx := range indices[1:] {
+		if better(all[idx], all[winnerIdx]) {
+			winnerIdx = idx
+		}
+	}
+	return winnerIdx
+}
+
+func clusterOverlappingConfirmedAuthRouteChains(findings []models.Finding) []models.Finding {
+	if len(findings) <= 1 {
+		return findings
+	}
+	var eligible []int
+	for i, f := range findings {
+		if !findingHasExactCWE(f, "306") {
+			continue
+		}
+		vStatus := normalizeAgentVerificationStatus(f.VerificationStatus)
+		status := strings.ToLower(strings.TrimSpace(f.Status))
+		if vStatus != "confirmed" || status == "false_positive" || status == "ignored" {
+			continue
+		}
+		eligible = append(eligible, i)
+	}
+	if len(eligible) < 2 {
+		return findings
+	}
+
+	var nonMountIdxs, mountIdxs []int
+	for _, idx := range eligible {
+		if isMountPointAppEntryFile(findings[idx].FilePath) {
+			mountIdxs = append(mountIdxs, idx)
+		} else {
+			nonMountIdxs = append(nonMountIdxs, idx)
+		}
+	}
+
+	var clusters [][]int
+	usedNonMount := make(map[int]bool, len(nonMountIdxs))
+	for _, seedIdx := range nonMountIdxs {
+		if usedNonMount[seedIdx] {
+			continue
+		}
+		cluster := []int{seedIdx}
+		usedNonMount[seedIdx] = true
+		for _, candIdx := range nonMountIdxs {
+			if usedNonMount[candIdx] {
+				continue
+			}
+			allCompatible := true
+			for _, existingIdx := range cluster {
+				if !confirmedAuthRouteChainsOverlap(findings[candIdx], findings[existingIdx]) {
+					allCompatible = false
+					break
+				}
+			}
+			if allCompatible {
+				cluster = append(cluster, candIdx)
+				usedNonMount[candIdx] = true
+			}
+		}
+		clusters = append(clusters, cluster)
+	}
+
+	usedMount := make(map[int]bool, len(mountIdxs))
+	for _, mIdx := range mountIdxs {
+		var matchedClusters []int
+		for ci, cluster := range clusters {
+			allCompatible := true
+			for _, nmIdx := range cluster {
+				if !confirmedAuthRouteChainsOverlap(findings[mIdx], findings[nmIdx]) {
+					allCompatible = false
+					break
+				}
+			}
+			if allCompatible {
+				matchedClusters = append(matchedClusters, ci)
+			}
+		}
+		// Only attach a mount-point finding when it uniquely maps to one same-endpoint
+		// non-mount cluster (never bridging multiple distinct routes under one router).
+		if len(matchedClusters) == 1 {
+			clusters[matchedClusters[0]] = append(clusters[matchedClusters[0]], mIdx)
+			usedMount[mIdx] = true
+		}
+	}
+	for _, mIdx := range mountIdxs {
+		if usedMount[mIdx] {
+			continue
+		}
+		cluster := []int{mIdx}
+		usedMount[mIdx] = true
+		for _, otherM := range mountIdxs {
+			if usedMount[otherM] {
+				continue
+			}
+			if confirmedAuthRouteChainsOverlap(findings[mIdx], findings[otherM]) {
+				cluster = append(cluster, otherM)
+				usedMount[otherM] = true
+			}
+		}
+		clusters = append(clusters, cluster)
+	}
+
+	consumed := map[int]bool{}
+	replacementAt := map[int]models.Finding{}
+	for _, members := range clusters {
+		if len(members) < 2 {
+			continue
+		}
+		sort.Ints(members)
+		winnerIdx := pickConfirmedAuthRouteWinner(findings, members)
+		merged := mergeBusinessLogicSiblingCluster(findings, winnerIdx, members)
+		merged.CWE = "CWE-306"
+		clusterID := findingRootCauseClusterID(merged, "unauthenticated_route_chain")
+		meta := parseFindingObject(merged.FindingMetadata)
+		meta["root_cause_cluster_id"] = clusterID
+		meta["root_cause_sub_family"] = "unauthenticated_route_chain"
+		merged.FindingMetadata = marshalFindingObject(meta)
+
+		anchor := members[0]
+		replacementAt[anchor] = merged
+		for _, idx := range members[1:] {
+			consumed[idx] = true
+		}
+	}
+	if len(replacementAt) == 0 {
+		return findings
+	}
+
+	out := make([]models.Finding, 0, len(findings))
+	for i, f := range findings {
+		if consumed[i] {
+			continue
+		}
+		if rep, ok := replacementAt[i]; ok {
+			out = append(out, rep)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
 }

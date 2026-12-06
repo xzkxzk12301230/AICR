@@ -191,10 +191,49 @@ func RunPostMigrateFixes() {
 	runVersionedPostMigrateFixes(DB, postMigrateDDLFixes(), postMigrateDataBackfills(), currentPostMigrateBackfillVersion)
 }
 
+// LivePartialIndexStatements returns idempotent partial index DDL statements
+// (`WHERE deleted_at IS NULL`) for active scan, finding, chain, knowledge, and
+// event tables so clear updates and live queries avoid full heap/TOAST scans.
+// When concurrent is true (PostgreSQL startup outside transactions), it emits
+// `CREATE INDEX CONCURRENTLY IF NOT EXISTS`; otherwise `CREATE INDEX IF NOT EXISTS`
+// (compatible with both PostgreSQL and SQLite).
+func LivePartialIndexStatements(concurrent bool) []string {
+	prefix := "CREATE INDEX IF NOT EXISTS "
+	if concurrent {
+		prefix = "CREATE INDEX CONCURRENTLY IF NOT EXISTS "
+	}
+	return []string{
+		prefix + "idx_findings_live_scan_task_id ON findings(scan_task_id) WHERE deleted_at IS NULL",
+		prefix + "idx_finding_chain_nodes_live_scan_task_id ON finding_chain_nodes(scan_task_id) WHERE deleted_at IS NULL",
+		prefix + "idx_finding_chain_edges_live_scan_task_id ON finding_chain_edges(scan_task_id) WHERE deleted_at IS NULL",
+		prefix + "idx_finding_review_knowledge_live_project_source ON finding_review_knowledge(project_id, source) WHERE deleted_at IS NULL",
+		prefix + "idx_agent_events_live_task_id ON agent_events(task_id) WHERE deleted_at IS NULL",
+		prefix + "idx_agent_checkpoints_live_task_id ON agent_checkpoints(task_id) WHERE deleted_at IS NULL",
+	}
+}
+
+// EnsureLivePartialIndexes creates the live-row partial indexes when supported
+// by the active database dialect (`postgres` or `sqlite`).
+func EnsureLivePartialIndexes(db *gorm.DB) error {
+	if db == nil || db.Dialector == nil {
+		return nil
+	}
+	dialect := strings.ToLower(strings.TrimSpace(db.Dialector.Name()))
+	if dialect != "postgres" && dialect != "sqlite" {
+		return nil
+	}
+	for _, stmt := range LivePartialIndexStatements(false) {
+		if err := db.Exec(stmt).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // postMigrateDDLFixes contains fast, idempotent schema, default, and index
 // statements that are safe to verify on every startup without scanning tables.
 func postMigrateDDLFixes() []string {
-	return []string{
+	stmts := []string{
 		// Finding-track reconciliation uses an updated_at/id cursor; observation
 		// selection is scoped by track and visible scan. Keep recovery JSONB out
 		// of these indexes. Post-migrate fixes run outside a transaction.
@@ -208,6 +247,9 @@ func postMigrateDDLFixes() []string {
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_finding_chain_edges_live_id ON finding_chain_edges(id) WHERE deleted_at IS NULL`,
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_finding_review_knowledge_live_project ON finding_review_knowledge(project_id, id) WHERE deleted_at IS NULL`,
 		`CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_fix_proposals_live_id ON fix_proposals(id) WHERE deleted_at IS NULL`,
+	}
+	stmts = append(stmts, LivePartialIndexStatements(true)...)
+	return append(stmts,
 		`ALTER TABLE scan_tasks ALTER COLUMN status TYPE varchar(40)`,
 		`ALTER TABLE scan_tasks ALTER COLUMN config SET DEFAULT '{}'::jsonb`,
 		`ALTER TABLE scan_tasks ALTER COLUMN quality_metrics_json SET DEFAULT '{}'::jsonb`,
@@ -235,7 +277,7 @@ func postMigrateDDLFixes() []string {
 		`ALTER TABLE findings ALTER COLUMN evidence_json SET DEFAULT '{}'::jsonb`,
 		`ALTER TABLE finding_review_knowledge ALTER COLUMN evidence_json SET DEFAULT '{}'::jsonb`,
 		`ALTER TABLE audit_rule_set_versions ALTER COLUMN rules_json SET DEFAULT '[]'::jsonb`,
-	}
+	)
 }
 
 // postMigrateDataBackfills contains one-time historical data repair statements.

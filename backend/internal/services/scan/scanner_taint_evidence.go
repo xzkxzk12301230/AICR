@@ -29,10 +29,13 @@ func findingRequiresTaintEvidence(key string) bool {
 }
 
 func findingRequiresLogicEvidence(key string, finding models.Finding) bool {
-	// Weak randomness is intrinsic, whichever detector raised it: on
-	// 2026-10-14 a logic-scanner CWE-330 reset-token finding (shortid) was held
+	// Weak randomness and direct local lifecycle/enumeration/null-deref defects
+	// are intrinsic or direct-snippet findings, whichever detector raised them:
+	// on 2026-10-14 a logic-scanner CWE-330 reset-token finding (shortid) was held
 	// to the business-chain contract, which it can never satisfy.
-	if key == "class:weak_random" || findingHasExactCWE(finding, "601", "330", "331", "338") {
+	if key == "class:weak_random" || key == "class:improper_exception_handling" ||
+		key == "class:credential_lifecycle" || key == "class:user_enumeration" ||
+		findingHasExactCWE(finding, "601", "330", "331", "338", "476", "204", "620") {
 		return false
 	}
 	if findingIsDirectSecurityConfigurationWeakness(finding) {
@@ -66,19 +69,18 @@ func findingHasVerifiedLogicChain(finding models.Finding, key string) bool {
 		}
 		roles[role] = true
 	}
-	if !roles["entry"] || (!roles["effect"] && !roles["commit"]) {
-		return false
+	agentFinding := ai.FindingInput{
+		FilePath:          finding.FilePath,
+		LineNumber:        finding.LineNumber,
+		Dimension:         finding.Dimension,
+		Category:          finding.Category,
+		VulnerabilityType: finding.VulnerabilityType,
+		Title:             finding.Title,
+		CWE:               finding.CWE,
+		Scanner:           finding.Scanner,
+		Tags:              parseFindingStringList(finding.Tags),
 	}
-	switch key {
-	case "class:race_condition":
-		return roles["state_check"] && roles["commit"]
-	case "class:concurrency_sync":
-		return (roles["state_check"] || roles["object"]) && (roles["commit"] || roles["effect"])
-	case "class:workflow", "class:single_use", "class:business_logic", "class:price_tampering", "class:interaction_frequency", "class:client_controlled_parameter":
-		return (roles["object"] || roles["state_check"]) && (roles["effect"] || roles["commit"])
-	default:
-		return roles["object"] && (roles["effect"] || roles["commit"])
-	}
+	return ai.LogicRolesSatisfyChain(key, agentFinding, roles)
 }
 
 func findingHasBlindReviewedLogicChain(finding models.Finding) bool {

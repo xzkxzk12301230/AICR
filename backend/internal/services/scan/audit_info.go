@@ -178,6 +178,8 @@ func auditInfoLookupKey(verdict, sig string, exact bool, srcFP, candFP, ruleVer 
 	return strings.Join([]string{"0", verdict, sig}, "\x00")
 }
 
+const auditInfoInsertBatchSize = 40
+
 func persistFindingsAuditInfoBatch(ctx context.Context, db *gorm.DB, task *models.ScanTask, findings []models.Finding) {
 	if db == nil || task == nil || len(findings) == 0 || strings.TrimSpace(task.ProjectID) == "" {
 		return
@@ -322,7 +324,7 @@ func persistFindingsAuditInfoBatch(ctx context.Context, db *gorm.DB, task *model
 		}
 	}
 	if len(toCreate) > 0 {
-		if err := db.WithContext(ctx).CreateInBatches(&toCreate, 100).Error; err != nil {
+		if err := db.WithContext(ctx).CreateInBatches(&toCreate, auditInfoInsertBatchSize).Error; err != nil {
 			log.Printf("[Scan %s] batch create AuditInfo (%d) failed: %v", task.ID, len(toCreate), err)
 		}
 	}

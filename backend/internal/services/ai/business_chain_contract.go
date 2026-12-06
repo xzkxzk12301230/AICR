@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -868,6 +869,102 @@ func businessChainCoordinateHints(path string, line int, quote string, refs []Re
 
 const deadLetterExternalGapGuidance = "DEAD-LETTER SINGLE-DIMENSION DRAIN: All reachable local repository source for this chain has already been supplied (0 unresolved local source continuations). If this dimension depends only on external business ownership rules, multi-role/admin policy intent, database DDL, or runtime deployment configuration not present in local source, do NOT guess local filenames or force a safe verdict: retain status=\"unknown\", cite the local entry source evidence_id and evidence_line, and set gap_scope=\"external_or_deployment\" with a concrete missing_fact (business_rule:<invariant>|runtime_configuration:<fact>|database_constraint:<table DDL>|external_service:<contract>|cross_repository:<locator>)."
 
+var tenantScopeIdentifierRegex = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_$])(tenant(?:_?(?:ids?|plugins?|scopes?|handlers?|middlewares?|filters?|sqlparser|line(?:inner)?interceptor|linehandler)|s)?|tenancy|multi[_-]?tenan(?:t|cy)\w*|organi[sz]ation_?ids?|org_?ids?|company_?ids?|workspace_?ids?)(?:$|[^a-z0-9_$])`)
+
+func textDeclaresMultiTenancy(raw string) bool {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned == "" {
+		return false
+	}
+	lower := strings.ToLower(cleaned)
+	for _, singleMarker := range []string{"single-tenant", "single_tenant", "single tenant", "non-multi-tenant", "单租户", "非多租户", "无多租户", "无租户", "未发现租户"} {
+		lower = strings.ReplaceAll(lower, singleMarker, " ")
+	}
+	if tenantScopeIdentifierRegex.MatchString(lower) {
+		return true
+	}
+	for _, kw := range []string{"多租户", "租户隔离", "跨租户", "租户", "企业隔离", "组织隔离", "工作区隔离"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func businessChainDimensionsWithoutTenant() []string {
+	out := make([]string, 0, len(businessChainDimensions)-1)
+	for _, dim := range businessChainDimensions {
+		if dim != "tenant_isolation" {
+			out = append(out, dim)
+		}
+	}
+	return out
+}
+
+// packetHasDeterministicZeroTenantScope returns true ONLY when host-verified
+// repository facts establish that 100% of selected files were read with 0
+// multi-tenant identifiers/plugins, no missing-source gaps invalidate repo scope,
+// no business_invariants or custom prompts declare multi-tenancy, and supplied
+// source references contain 0 tenant scoping identifiers.
+func packetHasDeterministicZeroTenantScope(packet BusinessChainPacket, extraInvariants []string, customContext map[string]string) bool {
+	if customContext != nil {
+		if strings.EqualFold(strings.TrimSpace(customContext["source_scope_complete"]), "false") ||
+			strings.EqualFold(strings.TrimSpace(customContext["agent_source_scope_complete"]), "false") {
+			return false
+		}
+		for _, key := range []string{"custom_prompt", "user_prompt", "prompt", "extra_prompt", "audit_prompt", "business_invariants", "prompt.scanner", "prompt.business_chain"} {
+			if textDeclaresMultiTenancy(customContext[key]) {
+				return false
+			}
+		}
+	}
+	for _, inv := range packet.BusinessInvariants {
+		if textDeclaresMultiTenancy(inv) {
+			return false
+		}
+	}
+	for _, inv := range extraInvariants {
+		if textDeclaresMultiTenancy(inv) {
+			return false
+		}
+	}
+	for _, gap := range packet.Gaps {
+		trimmed := strings.TrimSpace(gap)
+		if isPermanentChainGap(trimmed, "") {
+			return false
+		}
+		if (strings.HasPrefix(trimmed, "source_not_in_scan:") || strings.HasPrefix(trimmed, "outside_scan_selection:")) && !isVendorOutsideSelectionGap(trimmed) {
+			return false
+		}
+	}
+	verifiedZeroHits := false
+	for _, fact := range packet.RepositoryFacts {
+		if strings.Contains(fact, "存在租户/组织作用域标识") || strings.Contains(fact, "不可据此排除租户作用域") {
+			return false
+		}
+		if strings.Contains(fact, "未读取") && strings.Contains(fact, "租户") {
+			return false
+		}
+		if strings.Contains(fact, "全部选定文件均已读取") &&
+			strings.Contains(fact, "未发现租户") &&
+			strings.Contains(fact, "0 处命中") &&
+			!strings.Contains(fact, "不可据此排除") {
+			verifiedZeroHits = true
+		}
+	}
+	if !verifiedZeroHits {
+		return false
+	}
+	for _, group := range [][]RepositorySourceReference{packet.References, packet.AllSuppliedReferences} {
+		for _, ref := range group {
+			if ref.Code != "" && tenantScopeIdentifierRegex.MatchString(ref.Code) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func singleDimensionContractErrors(decision businessChainDecision, dim string, refs []RepositorySourceReference) []string {
 	all := businessChainContractErrors(decision, refs)
 	var filtered []string
@@ -899,6 +996,11 @@ func businessChainMessagesWithLookupReview(job BusinessChainJob, packet Business
 		}
 		instruction := businessChainInstruction + evidenceIDInstruction + structuredLookupInstruction + "\n" + dependencyNavigationInstruction
 		instruction += businessChainEntryContractInstruction
+		if !compact {
+			if manifest := businessChainSuppliedManifest(packet); manifest != "" {
+				instruction += "\n" + manifest
+			}
+		}
 		for _, item := range feedback {
 			if strings.Contains(item, "controller_action_absent_in_class") {
 				instruction += "\nCONTROLLER ACTION ABSENT: host inventory_feedback explicitly confirmed controller_action_absent_in_class=true (the complete parsed controller hierarchy lacks that method and __call). Cite the supplied controller class declaration to mark all six checks not_applicable and return evidence_requests:[]."
@@ -947,6 +1049,11 @@ func businessChainMessagesWithLookupReview(job BusinessChainJob, packet Business
 		dimensions := businessChainDimensions
 		if len(packet.RequestedDimensions) > 0 {
 			dimensions = packet.RequestedDimensions
+			payload["requested_dimensions"] = dimensions
+			instruction += "\nINCREMENTAL CHECKS: return exactly the requested_dimensions once each; other dimensions are retained by the host. This subset replaces the all-six output requirement above. Do not echo retained checks. Read supplied source independently and keep unresolved facts unknown."
+			payload["audit_instruction"] = instruction
+		} else if packetHasDeterministicZeroTenantScope(packet, nil, nil) {
+			dimensions = businessChainDimensionsWithoutTenant()
 			payload["requested_dimensions"] = dimensions
 			instruction += "\nINCREMENTAL CHECKS: return exactly the requested_dimensions once each; other dimensions are retained by the host. This subset replaces the all-six output requirement above. Do not echo retained checks. Read supplied source independently and keep unresolved facts unknown."
 			payload["audit_instruction"] = instruction

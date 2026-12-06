@@ -240,7 +240,7 @@ func TestHardening1206HealthyBaselineRejectsPartialStageAndSuppressesComparisonS
 		cleanMetrics := `{"scan_health":{"business_chains":{"total":83,"completed":83,"incomplete":0,"local_incomplete":0,"execution_failed":0,"closure_rate":1.0}}}`
 
 		db, mock := deletedTaskTestDB(t)
-		mock.ExpectQuery(`^SELECT \* FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 			WithArgs("proj-idurar", "agent", "cur-1206", created, "completed", "completed_with_warnings", 10).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "phase", "error_msg", "quality_metrics_json", "created_at", "completed_at", "deleted_at"}).
 				AddRow("degraded-analyzer-96pct", "proj-idurar", "agent", "completed_with_warnings", "warning", partialAnalyzerTask.ErrorMsg, partialMetrics, partialFinished.Add(-2*time.Hour), partialFinished, nil).

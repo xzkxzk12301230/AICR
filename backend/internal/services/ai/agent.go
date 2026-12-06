@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -512,10 +513,51 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	scannerInput.WorkerLimit = scannerWorkerLimit
 	scannerInput.FullWorkerLimit = totalWorkerLimit
 	workerCount := initialAnalyzerWorkers
-	jobs := make(chan analyzerPipelineJob, len(input.Files)+len(seed)+len(input.ScannerResumeFindings)+16)
+
+	var queueMu sync.Mutex
+	queueCond := sync.NewCond(&queueMu)
+	jobQueue := make([]analyzerPipelineJob, 0, len(input.Files)+len(input.BusinessChainJobs)+len(seed)+16)
+	queueClosed := false
+	pushJob := func(job analyzerPipelineJob) {
+		queueMu.Lock()
+		if !queueClosed {
+			jobQueue = append(jobQueue, job)
+			queueCond.Signal()
+		}
+		queueMu.Unlock()
+	}
+	closeQueue := func() {
+		queueMu.Lock()
+		if !queueClosed {
+			queueClosed = true
+			queueCond.Broadcast()
+		}
+		queueMu.Unlock()
+	}
+	popJob := func() (analyzerPipelineJob, bool) {
+		queueMu.Lock()
+		defer queueMu.Unlock()
+		for len(jobQueue) == 0 && !queueClosed {
+			queueCond.Wait()
+		}
+		if len(jobQueue) == 0 {
+			return analyzerPipelineJob{}, false
+		}
+		job := jobQueue[0]
+		jobQueue[0] = analyzerPipelineJob{}
+		jobQueue = jobQueue[1:]
+		if len(jobQueue) == 0 {
+			jobQueue = jobQueue[:0]
+		}
+		return job, true
+	}
+
 	results := make([]analyzerPipelineResult, 0)
 	var resultsMu sync.Mutex
 	var analyzerProgressMu sync.Mutex
+	var activeAnalyzerAtomic atomic.Int32
+	var spawnedWorkersAtomic atomic.Int32
+	spawnedWorkersAtomic.Store(int32(workerCount))
 	plannedAnalyzerInputs := 0
 	completedAnalyzerInputs := 0
 	failedAnalyzerInputs := 0
@@ -523,10 +565,16 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	analyzerFindingsTotal := 0
 	plannedAnalyzerUnits := 0
 	analyzerPlanDynamic := true
+	var flushPendingChainFindings func(force bool)
 	var workers sync.WaitGroup
 	workerLoop := func() {
 		defer workers.Done()
-		for job := range jobs {
+		for {
+			job, ok := popJob()
+			if !ok {
+				return
+			}
+			activeAnalyzerAtomic.Add(1)
 			if input.Progress != nil {
 				analyzerProgressMu.Lock()
 				activeAnalyzerUnits++
@@ -590,15 +638,30 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 				})
 				analyzerProgressMu.Unlock()
 			}
+			activeAnalyzerAtomic.Add(-1)
 			resultsMu.Lock()
 			results = append(results, result)
 			resultsMu.Unlock()
+			if flushPendingChainFindings != nil {
+				flushPendingChainFindings(true)
+			}
 		}
 	}
+	var workerScaleMu sync.Mutex
 	startAnalyzerWorkers := func(count int) {
 		for worker := 0; worker < count; worker++ {
 			workers.Add(1)
 			go workerLoop()
+		}
+	}
+	scaleAnalyzerWorkersTo := func(target int) {
+		workerScaleMu.Lock()
+		defer workerScaleMu.Unlock()
+		if target > workerCount {
+			delta := target - workerCount
+			workerCount = target
+			spawnedWorkersAtomic.Store(int32(workerCount))
+			startAnalyzerWorkers(delta)
 		}
 	}
 	startAnalyzerWorkers(initialAnalyzerWorkers)
@@ -634,10 +697,29 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 			plannedAnalyzerInputs += len(batch)
 			plannedAnalyzerUnits++
 			analyzerProgressMu.Unlock()
-			jobs <- analyzerPipelineJob{sequence: sequence, findings: append([]FindingInput(nil), batch...)}
+			pushJob(analyzerPipelineJob{sequence: sequence, findings: append([]FindingInput(nil), batch...)})
 			sequence++
 		}
 		enqueueMu.Unlock()
+	}
+
+	const chainStreamMicroBatchSize = 4
+	var chainBufferMu sync.Mutex
+	var pendingChainFindings []FindingInput
+	flushPendingChainFindings = func(force bool) {
+		chainBufferMu.Lock()
+		if len(pendingChainFindings) == 0 {
+			chainBufferMu.Unlock()
+			return
+		}
+		if !force && len(pendingChainFindings) < chainStreamMicroBatchSize && activeAnalyzerAtomic.Load() >= spawnedWorkersAtomic.Load() {
+			chainBufferMu.Unlock()
+			return
+		}
+		batch := pendingChainFindings
+		pendingChainFindings = nil
+		chainBufferMu.Unlock()
+		enqueue(batch)
 	}
 
 	// Source selection is already deterministic before the Scanner starts. It
@@ -653,29 +735,60 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 			enqueue(progress.Findings)
 		}
 	}
+	originalChainProgress := scannerInput.BusinessChainProgress
+	scannerInput.BusinessChainProgress = func(progress BusinessChainProgress) {
+		if originalChainProgress != nil {
+			originalChainProgress(progress)
+		}
+		if (progress.Result.Status == "completed" || progress.Result.Status == "incomplete") && len(progress.Result.Findings) > 0 {
+			chainBufferMu.Lock()
+			pendingChainFindings = append(pendingChainFindings, progress.Result.Findings...)
+			buffered := len(pendingChainFindings)
+			chainBufferMu.Unlock()
+			tailPhase := progress.Planned > 0 && (progress.Active <= 2 || progress.Completed+progress.Failed >= progress.Planned || progress.Active < totalWorkerLimit)
+			workerIdle := activeAnalyzerAtomic.Load() < spawnedWorkersAtomic.Load()
+			if buffered >= chainStreamMicroBatchSize || workerIdle || tailPhase {
+				flushPendingChainFindings(true)
+			}
+		}
+		if progress.Planned > 0 && (progress.Completed+progress.Failed) > 0 && progress.Active < max(1, input.WorkerLimit) {
+			analyzerProgressMu.Lock()
+			curPlannedUnits := plannedAnalyzerUnits
+			analyzerProgressMu.Unlock()
+			capWorkers := min(max(1, input.WorkerLimit), max(totalWorkerLimit, curPlannedUnits))
+			freeTailSlots := max(1, input.WorkerLimit) - progress.Active
+			desired := min(capWorkers, max(initialAnalyzerWorkers, freeTailSlots))
+			scaleAnalyzerWorkersTo(desired)
+		}
+	}
 	scannerInput.Findings = seed
 	scannerOutput, scannerErr := scanner.Execute(pipelineCtx, scannerInput)
 	if scannerErr != nil {
 		cancelPipeline()
-		close(jobs)
+		closeQueue()
 		workers.Wait()
 		return nil, fmt.Errorf("agent scanner failed: %w", scannerErr)
 	}
 	if scannerOutput == nil {
-		close(jobs)
+		closeQueue()
 		workers.Wait()
 		return nil, fmt.Errorf("agent scanner returned no output")
 	}
-	// Scanner no longer occupies provider slots. Expand Analyzer to the full
-	// per-task worker budget so the reserved source capacity is immediately
-	// reused instead of remaining idle during post-discovery analysis.
-	if additional := totalWorkerLimit - initialAnalyzerWorkers; additional > 0 {
-		startAnalyzerWorkers(additional)
-		workerCount = totalWorkerLimit
-	}
+	flushPendingChainFindings(true)
 	// Checkpoint-restored findings and custom Scanner implementations may not
 	// emit progress callbacks. This final enqueue is identity-deduplicated.
 	enqueue(scannerOutput.Findings)
+	// Scanner no longer occupies provider slots. Expand Analyzer to the full
+	// per-task worker budget so the reserved source capacity is immediately
+	// reused instead of remaining idle during post-discovery analysis.
+	analyzerProgressMu.Lock()
+	totalPlannedUnits := plannedAnalyzerUnits
+	analyzerProgressMu.Unlock()
+	finalWorkerTarget := min(max(1, input.WorkerLimit), max(totalWorkerLimit, totalPlannedUnits))
+	scaleAnalyzerWorkersTo(finalWorkerTarget)
+	workerScaleMu.Lock()
+	finalWorkerCount := workerCount
+	workerScaleMu.Unlock()
 	if input.Progress != nil {
 		analyzerProgressMu.Lock()
 		analyzerPlanDynamic = false
@@ -693,7 +806,7 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 		partial, failed := agentOutputPartial(scannerOutput)
 		onEvent(Event{Type: "agent_complete", Agent: string(AgentScanner), Message: scannerOutput.Summary, Findings: len(scannerOutput.Findings), Partial: partial, Failed: failed, Metadata: scannerOutput.Metadata})
 	}
-	close(jobs)
+	closeQueue()
 	workers.Wait()
 	if input.Progress != nil {
 		analyzerProgressMu.Lock()
@@ -730,10 +843,11 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 			}
 		}
 	}
+	analyzed = canonicalizeAnalyzedFindingOrder(analyzed, seed, input.ScannerResumeFindings, scannerOutput.Findings)
 	analyzed = clusterAnalyzerCandidates(analyzed)
 	analyzed, tighteningCounts := tightenFindingInputsForCoverage(analyzed, input)
 	metadata := attachVerificationTighteningMetadata(map[string]interface{}{
-		"pipeline": "scanner_to_analyzer", "pipeline_workers": workerCount,
+		"pipeline": "scanner_to_analyzer", "pipeline_workers": finalWorkerCount,
 		"pipeline_batches": len(results), "candidates_after_clustering": len(analyzed),
 	}, tighteningCounts, input)
 	if failedBatches > 0 {
@@ -759,6 +873,48 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 		})
 	}
 	return analyzed, nil
+}
+
+func canonicalizeAnalyzedFindingOrder(analyzed []FindingInput, canonicalGroups ...[]FindingInput) []FindingInput {
+	if len(analyzed) <= 1 {
+		return analyzed
+	}
+	rankByIdentity := make(map[string]int)
+	nextRank := 0
+	for _, group := range canonicalGroups {
+		for _, f := range group {
+			id := agentFindingIdentity(f)
+			if _, exists := rankByIdentity[id]; !exists {
+				rankByIdentity[id] = nextRank
+				nextRank++
+			}
+		}
+	}
+	if len(rankByIdentity) == 0 {
+		return analyzed
+	}
+	ordered := append([]FindingInput(nil), analyzed...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		ri, oki := rankByIdentity[agentFindingIdentity(ordered[i])]
+		rj, okj := rankByIdentity[agentFindingIdentity(ordered[j])]
+		if oki && okj && ri != rj {
+			return ri < rj
+		}
+		if oki != okj {
+			return oki
+		}
+		if ordered[i].FilePath != ordered[j].FilePath {
+			return ordered[i].FilePath < ordered[j].FilePath
+		}
+		if ordered[i].LineNumber != ordered[j].LineNumber {
+			return ordered[i].LineNumber < ordered[j].LineNumber
+		}
+		if ordered[i].CWE != ordered[j].CWE {
+			return ordered[i].CWE < ordered[j].CWE
+		}
+		return ordered[i].Title < ordered[j].Title
+	})
+	return ordered
 }
 
 func cloneAgentContext(source map[string]string) map[string]string {

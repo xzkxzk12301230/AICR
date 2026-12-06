@@ -39,6 +39,9 @@ func persistFindingChainGraph(ctx context.Context, db *gorm.DB, finding models.F
 	if err := db.Where("finding_id = ?", finding.ID).Delete(&models.FindingChainNode{}).Error; err != nil {
 		logScanChainGraphError(finding, "delete nodes", err)
 	}
+	if !shouldPersistFindingChainGraph(finding) {
+		return
+	}
 
 	payloads := normalizedFindingChainPayloads(finding)
 	if len(payloads) == 0 {
@@ -194,6 +197,59 @@ func normalizeChainGraphRole(role string, index, total int) string {
 	}
 }
 
+const (
+	chainGraphNodeInsertBatchSize = 40
+	chainGraphEdgeInsertBatchSize = 80
+)
+
+func isDependencyManifestChainPath(filePath string) bool {
+	lower := strings.ToLower(normalizeRelativePath(filePath))
+	if lower == "" {
+		return false
+	}
+	base := lower
+	if idx := strings.LastIndex(lower, "/"); idx >= 0 {
+		base = lower[idx+1:]
+	}
+	switch base {
+	case "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+		"go.mod", "go.sum", "pom.xml", "build.gradle", "build.gradle.kts", "gradle.lockfile",
+		"requirements.txt", "poetry.lock", "pipfile.lock", "composer.json", "composer.lock", "gemfile.lock", "cargo.lock":
+		return true
+	}
+	return false
+}
+
+func isPureDependencyFindingWithoutCallChain(finding models.Finding) bool {
+	isDep := ToolFindingTypeFromEvidence(finding.EvidenceJSON) == "dependency"
+	if !isDep && normalizeAgentVerificationStatus(finding.VerificationStatus) == "not_required" {
+		scanner := strings.ToLower(strings.TrimSpace(finding.Scanner))
+		if (scanner == "trivy" || scanner == "osv-scanner" || scanner == "npm-audit" || scanner == "pip-audit" || scanner == "safety" || scanner == "govulncheck") &&
+			isDependencyManifestChainPath(finding.FilePath) {
+			isDep = true
+		}
+	}
+	if !isDep {
+		return false
+	}
+	raw := strings.TrimSpace(finding.ChainNodes)
+	if raw != "" && raw != "null" && raw != "[]" {
+		var payloads []findingChainNodePayload
+		if err := json.Unmarshal([]byte(raw), &payloads); err == nil {
+			for _, p := range payloads {
+				if strings.TrimSpace(p.Name) == "" && strings.TrimSpace(p.Evidence) == "" {
+					continue
+				}
+				fp := firstNonEmpty(strings.TrimSpace(p.FilePath), strings.TrimSpace(finding.FilePath))
+				if !isDependencyManifestChainPath(fp) || len(payloads) > 1 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func shouldPersistFindingChainGraph(finding models.Finding) bool {
 	if strings.TrimSpace(finding.ID) == "" {
 		return false
@@ -202,7 +258,13 @@ func shouldPersistFindingChainGraph(finding models.Finding) bool {
 	if status == "false_positive" || status == "ignored" {
 		return false
 	}
-	return normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected"
+	if normalizeAgentVerificationStatus(finding.VerificationStatus) == "rejected" {
+		return false
+	}
+	if isPureDependencyFindingWithoutCallChain(finding) {
+		return false
+	}
+	return true
 }
 
 func buildFindingChainGraphRecords(finding models.Finding) ([]models.FindingChainNode, []models.FindingChainEdge, []database.CallChainNode) {
@@ -299,10 +361,10 @@ func persistFindingChainGraphsBatch(ctx context.Context, db *gorm.DB, taskID str
 		}
 	}
 	if len(allNodes) > 0 {
-		if err := db.WithContext(ctx).CreateInBatches(&allNodes, 200).Error; err != nil {
+		if err := db.WithContext(ctx).CreateInBatches(&allNodes, chainGraphNodeInsertBatchSize).Error; err != nil {
 			log.Printf("[Scan %s] batch create chain nodes (%d) failed: %v", taskID, len(allNodes), err)
 		} else if len(allEdges) > 0 {
-			if edgeErr := db.WithContext(ctx).CreateInBatches(&allEdges, 200).Error; edgeErr != nil {
+			if edgeErr := db.WithContext(ctx).CreateInBatches(&allEdges, chainGraphEdgeInsertBatchSize).Error; edgeErr != nil {
 				log.Printf("[Scan %s] batch create chain edges (%d) failed: %v", taskID, len(allEdges), edgeErr)
 			}
 		}
