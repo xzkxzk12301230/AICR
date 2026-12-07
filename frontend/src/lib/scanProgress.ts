@@ -27,6 +27,9 @@ export interface LLMStageProgress {
   planned: number
   completed: number
   failed: number
+  executionFailed: number
+  inconclusive: number
+  externalBlocked: number
   processed: number
   active: number
   providerActive: number
@@ -124,6 +127,64 @@ function numberValue(value: any): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 }
 
+const BOUNDED_INCONCLUSIVE_CHAIN_CODES = new Set([
+  'chain_token_budget',
+  'chain_request_budget',
+  'chain_provider_request_budget',
+  'chain_round_limit',
+  'chain_call_limit',
+  'chain_input_limit',
+  'input_limit',
+  'no_new_chain_source',
+])
+
+const HARD_EXECUTION_CHAIN_CODES = new Set([
+  'checkpoint_write_failed',
+  'stage_interrupted',
+  'lookup_cancelled',
+  'context_canceled',
+  'queue_stalled',
+  'provider_timeout',
+  'gateway_or_transport',
+  'provider_error',
+  'chain_request_failed',
+  'request_failed',
+  'chain_source_not_in_scan',
+  'chain_output_truncated',
+  'invalid_chain_response',
+  'invalid_check_contract',
+])
+
+function canonicalBusinessChainGapCode(rawGap: unknown): string {
+  let code = String(rawGap || '').trim().split(':')[0].trim()
+  while (code.startsWith('chain_repair_') || code.startsWith('chain_plan_')) {
+    code = code.startsWith('chain_repair_')
+      ? code.slice('chain_repair_'.length)
+      : code.slice('chain_plan_'.length)
+  }
+  return code
+}
+
+function classifyBusinessChainJobGaps(gaps: unknown[]): 'external' | 'inconclusive' | 'execution_failed' {
+  const codes = gaps
+    .map((gap) => canonicalBusinessChainGapCode(gap))
+    .filter((code) => code.length > 0)
+  if (codes.length === 0) return 'execution_failed'
+  if (codes.every((code) => code === 'chain_external_evidence_required' || code === 'external_evidence_required')) {
+    return 'external'
+  }
+  if (codes.some((code) => code.startsWith('provider_finish_') || HARD_EXECUTION_CHAIN_CODES.has(code))) {
+    return 'execution_failed'
+  }
+  if (codes.some((code) => BOUNDED_INCONCLUSIVE_CHAIN_CODES.has(code))) {
+    return 'inconclusive'
+  }
+  if (codes.includes('chain_external_evidence_required') || codes.includes('external_evidence_required')) {
+    return 'external'
+  }
+  return 'execution_failed'
+}
+
 function emptyStage(key: LLMStageKey): LLMStageProgress {
   return {
     key,
@@ -131,6 +192,9 @@ function emptyStage(key: LLMStageKey): LLMStageProgress {
     planned: 0,
     completed: 0,
     failed: 0,
+    executionFailed: 0,
+    inconclusive: 0,
+    externalBlocked: 0,
     processed: 0,
     active: 0,
     providerActive: 0,
@@ -186,6 +250,7 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
   let available = false
   let lastActivityAt = ''
   let perspectiveCompletedByScanner = false
+  const chainJobOutcomes = new Map<string, 'completed' | 'external' | 'inconclusive' | 'execution_failed'>()
 
   events.forEach((event) => {
     const key = eventAgent(event)
@@ -206,11 +271,27 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
       stage.stageCompleted = true
       if (key === 'scanner') perspectiveCompletedByScanner = true
     }
+    if (key === 'business_chain' && (eventType === 'agent_start' || (wasCompleted && metadata.stage_finished === false))) {
+      chainJobOutcomes.clear()
+    }
+    if (key === 'business_chain') {
+      const jobId = String(metadata.job_id || '').trim()
+      if (jobId) {
+        if (status === 'completed') {
+          chainJobOutcomes.set(jobId, 'completed')
+        } else if (status === 'incomplete' || status === 'failed' || (Array.isArray(metadata.gaps) && status !== 'running' && status !== 'started')) {
+          const gaps = Array.isArray(metadata.gaps) ? metadata.gaps : []
+          chainJobOutcomes.set(jobId, classifyBusinessChainJobGaps(gaps))
+        }
+      }
+    }
     if (key === 'business_chain' && metadata.stage_finished === true) stage.stageCompleted = true
     if (key === 'business_chain' && metadata.stage_finished === false) stage.stageCompleted = false
 
-    const hasCounters = ['planned_inputs', 'completed_inputs', 'failed_inputs', 'processed_inputs', 'active_units']
+    const hasExplicitSplitFailures = ['execution_failed_inputs', 'inconclusive_inputs', 'external_inputs']
       .some((field) => metadata[field] !== undefined)
+    const hasCounters = ['planned_inputs', 'completed_inputs', 'failed_inputs', 'processed_inputs', 'active_units']
+      .some((field) => metadata[field] !== undefined) || hasExplicitSplitFailures
     if (key === 'perspective' && (eventType === 'agent_start' || hasCounters)) {
       perspectiveCompletedByScanner = false
     }
@@ -218,8 +299,34 @@ export function scanLLMProgress(task: any): LLMProgressSnapshot {
       available = true
       stage.planned = numberValue(metadata.planned_inputs)
       stage.completed = numberValue(metadata.completed_inputs)
-      stage.failed = numberValue(metadata.failed_inputs)
-      stage.processed = numberValue(metadata.processed_inputs) || stage.completed + stage.failed
+      const rawFailed = numberValue(metadata.failed_inputs)
+      if (hasExplicitSplitFailures) {
+        stage.executionFailed = numberValue(metadata.execution_failed_inputs)
+        stage.inconclusive = numberValue(metadata.inconclusive_inputs)
+        stage.externalBlocked = numberValue(metadata.external_inputs)
+      } else if (key === 'business_chain' && chainJobOutcomes.size > 0) {
+        let trackedExternal = 0
+        let trackedInconclusive = 0
+        let trackedExecFailed = 0
+        chainJobOutcomes.forEach((outcome) => {
+          if (outcome === 'external') trackedExternal += 1
+          else if (outcome === 'inconclusive') trackedInconclusive += 1
+          else if (outcome === 'execution_failed') trackedExecFailed += 1
+        })
+        const trackedNonCompleted = trackedExternal + trackedInconclusive + trackedExecFailed
+        stage.externalBlocked = trackedExternal
+        stage.inconclusive = trackedInconclusive
+        stage.executionFailed = trackedNonCompleted >= rawFailed
+          ? trackedExecFailed
+          : trackedExecFailed + (rawFailed - trackedNonCompleted)
+      } else {
+        stage.executionFailed = rawFailed
+        stage.inconclusive = 0
+        stage.externalBlocked = 0
+      }
+      stage.failed = stage.executionFailed
+      const splitNonCompleted = stage.executionFailed + stage.inconclusive + stage.externalBlocked
+      stage.processed = numberValue(metadata.processed_inputs) || (stage.completed + Math.max(rawFailed, splitNonCompleted))
       stage.active = numberValue(metadata.active_units)
       stage.providerActive = numberValue(metadata.provider_active)
       stage.providerQueued = numberValue(metadata.provider_queued)

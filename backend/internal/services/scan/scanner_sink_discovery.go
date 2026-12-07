@@ -4,12 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path"
 	"regexp"
 	"strings"
 
 	"github.com/aicr/platform/internal/models"
 	"gorm.io/gorm"
 )
+
+func init() {
+	inferredSinkCallPattern = regexp.MustCompile(
+		inferredSinkCallPattern.String() +
+			`|(?i)(?:\.limit\s*\(|\b(?:res|response)\s*\.\s*(?:status\s*\([^)]*\)\s*\.\s*)?(?:json|jsonp|send)\s*\(|\.json\s*\()`,
+	)
+}
 
 type sinkDiscoveryPattern struct {
 	Risk     string
@@ -274,6 +282,10 @@ func discoverSinkCandidatesWithModels(ctx context.Context, task *models.ScanTask
 		}
 		if isJavaScriptSource(file) {
 			findings = append(findings, discoverJSNoSQLSinkCandidates(task, displayPath, file, content, lines, executableLines, maskedLines, seen)...)
+			if isBackendNonTestJSSource(displayPath, file) {
+				findings = append(findings, discoverJSUnboundedLimitCandidates(task, displayPath, file, content, lines, executableLines, maskedLines, seen)...)
+				findings = append(findings, discoverJSRawErrorExposureCandidates(task, displayPath, file, content, lines, executableLines, maskedLines, seen)...)
+			}
 		}
 		report.Coverage.ProcessedFiles++
 		report.Coverage.ProcessedBytes += int64(len(raw))
@@ -424,15 +436,73 @@ type jsNoSQLTaintOrigin struct {
 	evidence string
 }
 
+type jsSinkLineSpan struct {
+	start int
+	end   int
+}
+
 var (
-	jsDestructStartRE     = regexp.MustCompile(`^\s*(?:const|let|var)\s*\{`)
-	jsDestructReqSourceRE = regexp.MustCompile(`(?i)(?:const|let|var)\s*\{([^}=]+)\}\s*=\s*(?:req|request)\.(body|query)\b`)
-	jsDirectReqAssignRE   = regexp.MustCompile(`(?i)^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:req|request)\.(body|query)(?:\.[A-Za-z_$][\w$]*|\[\s*['"][^'"]+['"]\s*\])?\s*;?\s*$`)
-	jsNoSQLReceiverCallRE = regexp.MustCompile(`(?i)\b[A-Za-z_$][\w$]*\s*\.\s*(findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|updateMany|deleteOne|deleteMany|aggregate)\s*\(`)
-	jsNoSQLChainStepRE    = regexp.MustCompile(`(?i)\.(where|equals)\s*\(`)
-	jsNoSQLDirectSourceRE = regexp.MustCompile(`(?i)(?:\b(?:req|request)\.(?:body|query)\b|\$where\b|\$regex\b)`)
-	jsArrayArrowCallback  = regexp.MustCompile(`\.\s*find\s*\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>`)
+	jsDestructStartRE      = regexp.MustCompile(`^\s*(?:const|let|var)\s*\{`)
+	jsDestructReqSourceRE  = regexp.MustCompile(`(?i)(?:const|let|var)\s*\{([^}]+)\}\s*=\s*(?:req|request)\.(body|query)\b`)
+	jsDirectReqAssignRE    = regexp.MustCompile(`(?i)^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:req|request)\.(body|query)(?:\.[A-Za-z_$][\w$]*|\[\s*['"][^'"]+['"]\s*\])?\s*;?\s*$`)
+	jsObjContainerAssignRE = regexp.MustCompile(`^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(.*)$`)
+	jsContainerMutateRE    = regexp.MustCompile(`^\s*([A-Za-z_$][\w$]*)\s*(?:\.[$\w]+|\[\s*[^\]]+\s*\])*\s*(?:\.\s*push\s*\(|=\s*)`)
+	jsNoSQLReceiverCallRE  = regexp.MustCompile(`(?i)\b[A-Za-z_$][\w$]*\s*\.\s*(findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|updateMany|deleteOne|deleteMany|aggregate)\s*\(`)
+	jsNoSQLChainStepRE     = regexp.MustCompile(`(?i)\.(where|equals)\s*\(`)
+	jsNoSQLDirectSourceRE  = regexp.MustCompile(`(?i)(?:\b(?:req|request)\.(?:body|query)\b|\$where\b|\$regex\b)`)
+	jsArrayArrowCallback   = regexp.MustCompile(`\.\s*find\s*\(\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>`)
 )
+
+func isBackendNonTestJSSource(displayPath, file string) bool {
+	normFile := strings.ToLower(strings.ReplaceAll(file, "\\", "/"))
+	switch path.Ext(normFile) {
+	case ".js", ".mjs", ".cjs", ".ts":
+	default:
+		return false
+	}
+	if isChangeRiskTestPath(displayPath) {
+		return false
+	}
+	return businessChainEntryKind(displayPath, false) != "frontend_component"
+}
+
+func extractJSSinkLineSpans(displayPath, content string, lineCount int) []jsSinkLineSpan {
+	funcs := extractLogicFunctions(logicSourceSnapshot{path: displayPath, content: content}, "deep")
+	spans := make([]jsSinkLineSpan, 0, len(funcs)+1)
+	coveredByFunc := make([]bool, lineCount+1)
+	for _, fn := range funcs {
+		if fn.startLine >= 1 && fn.endLine <= lineCount && fn.startLine <= fn.endLine {
+			spans = append(spans, jsSinkLineSpan{start: fn.startLine, end: fn.endLine})
+			for ln := fn.startLine; ln <= fn.endLine; ln++ {
+				coveredByFunc[ln] = true
+			}
+		}
+	}
+	topStart := 0
+	for ln := 1; ln <= lineCount; ln++ {
+		if !coveredByFunc[ln] {
+			if topStart == 0 {
+				topStart = ln
+			}
+		} else if topStart > 0 {
+			spans = append(spans, jsSinkLineSpan{start: topStart, end: ln - 1})
+			topStart = 0
+		}
+	}
+	if topStart > 0 {
+		spans = append(spans, jsSinkLineSpan{start: topStart, end: lineCount})
+	}
+	return spans
+}
+
+func isReservedJSContainerIdent(name string) bool {
+	switch name {
+	case "", "req", "request", "res", "response", "module", "exports", "console", "JSON", "Math", "Object", "Array":
+		return true
+	default:
+		return false
+	}
+}
 
 func discoverJSNoSQLSinkCandidates(
 	task *models.ScanTask,
@@ -443,35 +513,7 @@ func discoverJSNoSQLSinkCandidates(
 	if len(lines) == 0 {
 		return nil
 	}
-	type lineSpan struct {
-		start int
-		end   int
-	}
-	funcs := extractLogicFunctions(logicSourceSnapshot{path: displayPath, content: content}, "deep")
-	spans := make([]lineSpan, 0, len(funcs)+1)
-	coveredByFunc := make([]bool, len(lines)+1)
-	for _, fn := range funcs {
-		if fn.startLine >= 1 && fn.endLine <= len(lines) && fn.startLine <= fn.endLine {
-			spans = append(spans, lineSpan{start: fn.startLine, end: fn.endLine})
-			for ln := fn.startLine; ln <= fn.endLine; ln++ {
-				coveredByFunc[ln] = true
-			}
-		}
-	}
-	topStart := 0
-	for ln := 1; ln <= len(lines); ln++ {
-		if !coveredByFunc[ln] {
-			if topStart == 0 {
-				topStart = ln
-			}
-		} else if topStart > 0 {
-			spans = append(spans, lineSpan{start: topStart, end: ln - 1})
-			topStart = 0
-		}
-	}
-	if topStart > 0 {
-		spans = append(spans, lineSpan{start: topStart, end: len(lines)})
-	}
+	spans := extractJSSinkLineSpans(displayPath, content, len(lines))
 
 	var out []models.Finding
 	chainedContinuation := make(map[int]bool)
@@ -492,13 +534,68 @@ func discoverJSNoSQLSinkCandidates(
 			}
 			if jsDestructStartRE.MatchString(execLine) {
 				joined := execLine
+				lastJoinLn := ln
 				endJoin := min(span.end, ln+8)
-				for k := ln + 1; k <= endJoin && !strings.Contains(joined, "="); k++ {
+				for k := ln + 1; k <= endJoin && !strings.Contains(joined, "}"); k++ {
 					joined += " " + strings.TrimSpace(executableLines[k-1])
+					lastJoinLn = k
 				}
 				if m := jsDestructReqSourceRE.FindStringSubmatch(joined); len(m) > 1 {
+					evLn := ln
+					if !strings.Contains(lines[ln-1], "req") && strings.Contains(lines[lastJoinLn-1], "req") {
+						evLn = lastJoinLn
+					}
 					for _, id := range parseJSDestructuredIdentifiers(m[1]) {
-						tainted[id] = jsNoSQLTaintOrigin{name: id, line: ln, evidence: strings.TrimSpace(lines[ln-1])}
+						tainted[id] = jsNoSQLTaintOrigin{name: id, line: evLn, evidence: strings.TrimSpace(lines[evLn-1])}
+					}
+					continue
+				}
+			}
+			if m := jsObjContainerAssignRE.FindStringSubmatch(execLine); len(m) > 2 {
+				lhs := strings.TrimSpace(m[1])
+				rhs := strings.TrimSpace(m[2])
+				if !isReservedJSContainerIdent(lhs) {
+					if _, exists := tainted[lhs]; !exists && (strings.Contains(rhs, "{") || strings.Contains(rhs, "RegExp") || strings.Contains(rhs, "Object.assign")) {
+						braceDepth := strings.Count(maskedLines[ln-1], "{") - strings.Count(maskedLines[ln-1], "}")
+						for k := ln + 1; k <= min(span.end, ln+8) && braceDepth > 0; k++ {
+							rhs += " " + strings.TrimSpace(executableLines[k-1])
+							braceDepth += strings.Count(maskedLines[k-1], "{") - strings.Count(maskedLines[k-1], "}")
+						}
+						if jsNoSQLDirectSourceRE.MatchString(rhs) {
+							tainted[lhs] = jsNoSQLTaintOrigin{name: lhs, line: ln, evidence: strings.TrimSpace(lines[ln-1])}
+						} else {
+							for varName, origin := range tainted {
+								if origin.line <= ln && jsQueryUsesTaintedFilterVar(rhs, varName) {
+									tainted[lhs] = origin
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+			if m := jsContainerMutateRE.FindStringSubmatch(execLine); len(m) > 1 {
+				container := strings.TrimSpace(m[1])
+				if !isReservedJSContainerIdent(container) {
+					if _, exists := tainted[container]; !exists {
+						stmt := strings.TrimSpace(execLine)
+						pDepth := strings.Count(maskedLines[ln-1], "(") - strings.Count(maskedLines[ln-1], ")")
+						bDepth := strings.Count(maskedLines[ln-1], "{") - strings.Count(maskedLines[ln-1], "}")
+						for k := ln + 1; k <= min(span.end, ln+6) && (pDepth > 0 || bDepth > 0); k++ {
+							stmt += " " + strings.TrimSpace(executableLines[k-1])
+							pDepth += strings.Count(maskedLines[k-1], "(") - strings.Count(maskedLines[k-1], ")")
+							bDepth += strings.Count(maskedLines[k-1], "{") - strings.Count(maskedLines[k-1], "}")
+						}
+						if jsNoSQLDirectSourceRE.MatchString(stmt) {
+							tainted[container] = jsNoSQLTaintOrigin{name: container, line: ln, evidence: strings.TrimSpace(lines[ln-1])}
+						} else {
+							for varName, origin := range tainted {
+								if origin.line <= ln && jsQueryUsesTaintedFilterVar(stmt, varName) {
+									tainted[container] = origin
+									break
+								}
+							}
+						}
 					}
 				}
 			}
@@ -525,7 +622,7 @@ func discoverJSNoSQLSinkCandidates(
 				sourceLineInChain = ln
 			}
 			parenDepth := strings.Count(maskedLine, "(") - strings.Count(maskedLine, ")")
-			for k := ln + 1; k <= min(span.end, ln+12); k++ {
+			for k := ln + 1; k <= min(span.end, ln+20); k++ {
 				nextExec := strings.TrimSpace(executableLines[k-1])
 				nextMasked := strings.TrimSpace(maskedLines[k-1])
 				if parenDepth > 0 || strings.HasPrefix(nextExec, ".") {
@@ -706,6 +803,9 @@ func jsQueryUsesTaintedFilterVar(callExpr, varName string) bool {
 	}
 	patterns := []*regexp.Regexp{
 		regexp.MustCompile(`:\s*` + escaped + `\b`),
+		regexp.MustCompile(`\[\s*` + escaped + `\s*\]\s*:`),
+		regexp.MustCompile(`\.\.\.\s*` + escaped + `\b`),
+		regexp.MustCompile(`(?i)\bnew\s+RegExp\s*\(\s*` + escaped + `\b`),
 		regexp.MustCompile(`\{\s*(?:[^{}]*,\s*)?` + escaped + `\s*(?:,|\})`),
 		regexp.MustCompile(`(?i)\.(?:where|equals|find|findOne|findById|countDocuments|deleteOne|deleteMany)\s*\(\s*` + escaped + `\s*(?:,|\))`),
 	}
@@ -715,4 +815,314 @@ func jsQueryUsesTaintedFilterVar(callExpr, varName string) bool {
 		}
 	}
 	return false
+}
+
+var (
+	jsLimitAssignFromQueryRE = regexp.MustCompile(`(?i)^\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;]*\b(?:parseInt|Number)\s*\(\s*(?:req|request)\.query\.[A-Za-z_$][\w$]*[^;]*|(?:\+\s*)?(?:req|request)\.query\.[A-Za-z_$][\w$]*[^;]*)`)
+	jsDirectLimitCallRE      = regexp.MustCompile(`(?i)\.\s*limit\s*\(\s*(?:(?:parseInt|Number)\s*\(\s*|\+\s*)?(?:req|request)\.query\.[A-Za-z_$][\w$]*`)
+	jsCatchBlockHeaderRE     = regexp.MustCompile(`\bcatch\s*\(\s*([A-Za-z_$][\w$]*)\s*\)\s*\{`)
+	jsErrorResponseCallRE    = regexp.MustCompile(`(?i)\b(?:res|response)\s*\.\s*(?:status\s*\(\s*[45]\d{2}\s*\)\s*\.\s*)?(?:json|jsonp|send)\s*\(`)
+)
+
+func jsHasUpperBoundCap(region, varName string) bool {
+	escaped := regexp.QuoteMeta(varName)
+	if strings.Contains(region, "Math.min") {
+		minAssignRE := regexp.MustCompile(`\b` + escaped + `\s*=\s*[^;]*\bMath\s*\.\s*min\s*\(`)
+		minUseRE := regexp.MustCompile(`\bMath\s*\.\s*min\s*\([^;]*\b` + escaped + `\b`)
+		if minAssignRE.MatchString(region) || minUseRE.MatchString(region) {
+			return true
+		}
+	}
+	capPatterns := []*regexp.Regexp{
+		regexp.MustCompile(`\b` + escaped + `\s*(?:>|>=|<|<=)\s*[1-9]\d*`),
+		regexp.MustCompile(`\b[1-9]\d*\s*(?:>|>=|<|<=)\s*` + escaped + `\b`),
+		regexp.MustCompile(`(?i)\bclamp\s*\(\s*` + escaped + `\b`),
+	}
+	for _, re := range capPatterns {
+		if re.MatchString(region) {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverJSUnboundedLimitCandidates(
+	task *models.ScanTask,
+	displayPath, file, content string,
+	lines, executableLines, maskedLines []string,
+	seen map[string]bool,
+) []models.Finding {
+	if len(lines) == 0 || task == nil {
+		return nil
+	}
+	spans := extractJSSinkLineSpans(displayPath, content, len(lines))
+	var out []models.Finding
+
+	emit := func(anchorLine, sourceLine, sinkLine int, sourceName string) {
+		key := strings.ToLower(fmt.Sprintf("%s|%s|%d", "Resource Exhaustion", displayPath, anchorLine))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		snippet, endLine := codeSnippet(lines, anchorLine, 2)
+		functionCode := hydratedSinkFunctionCode(displayPath, file, content, lines, anchorLine)
+		nodes := []sinkDiscoveryNode{
+			{
+				Role:     "source",
+				Name:     sourceName,
+				FilePath: displayPath,
+				Line:     sourceLine,
+				Evidence: sinkLineEvidence(lines, sourceLine),
+			},
+			{
+				Role:     "sink",
+				Name:     "Unbounded query .limit()",
+				FilePath: displayPath,
+				Line:     sinkLine,
+				Evidence: sinkLineEvidence(lines, sinkLine),
+			},
+		}
+		nodesJSON, _ := json.Marshal(nodes)
+		metadata, _ := json.Marshal(map[string]interface{}{
+			"sink_semantics": map[string]interface{}{
+				"call":    "query_limit",
+				"reason":  "unbounded_request_query_limit",
+				"version": "sink-semantics-v3-executable-operations",
+			},
+		})
+		rule := models.AuditRule{
+			Name:     "Unbounded query limit from request",
+			Category: "Resource Exhaustion",
+			Severity: "medium",
+			CWE:      "CWE-770",
+		}
+		out = append(out, models.Finding{
+			ScanTaskID:         task.ID,
+			ProjectID:          task.ProjectID,
+			FilePath:           displayPath,
+			LineNumber:         anchorLine,
+			EndLine:            endLine,
+			Severity:           normalizeRuleSeverity("medium"),
+			Category:           "Resource Exhaustion",
+			Title:              "[Sink] Unbounded query limit from request",
+			Scanner:            "sink_discovery",
+			Description:        fmt.Sprintf("Sink discovery matched a Resource Exhaustion (CWE-770) candidate at %s:%d where request query pagination size flows into .limit() without an upper-bound cap.", displayPath, anchorLine),
+			DataFlow:           defaultDataFlowDetailed("Resource Exhaustion", "Unbounded query limit from request", displayPath, anchorLine, content),
+			CodeSnippet:        snippet,
+			FunctionCode:       functionCode,
+			FindingMetadata:    string(metadata),
+			Suggestion:         findingSuggestion(rule),
+			CWE:                "CWE-770",
+			Status:             "open",
+			Confidence:         0.64,
+			VerificationStatus: "unverified",
+			VerificationReason: "Sink discovery produced this as a candidate. Analyzer/Confirmer must verify reachability and absence of upper-bound enforcement.",
+			ChainNodes:         string(nodesJSON),
+		})
+	}
+
+	for _, span := range spans {
+		limitVars := make(map[string]int)
+		for ln := span.start; ln <= span.end; ln++ {
+			execLine := executableLines[ln-1]
+			if shouldSkipSinkDiscoveryLine(execLine) {
+				continue
+			}
+			if m := jsLimitAssignFromQueryRE.FindStringSubmatch(execLine); len(m) > 2 {
+				varName := strings.TrimSpace(m[1])
+				rhs := m[2]
+				isParsed := strings.Contains(rhs, "parseInt") || strings.Contains(rhs, "Number") || strings.Contains(strings.TrimSpace(rhs), "+req")
+				isLimitNamed := strings.EqualFold(varName, "limit") || strings.EqualFold(varName, "pagesize") || strings.EqualFold(varName, "perpage")
+				if varName != "" && (isParsed || isLimitNamed) && !jsHasUpperBoundCap(execLine, varName) {
+					limitVars[varName] = ln
+				}
+			}
+			if jsDestructStartRE.MatchString(execLine) {
+				joined := execLine
+				endJoin := min(span.end, ln+8)
+				for k := ln + 1; k <= endJoin && !strings.Contains(joined, "}"); k++ {
+					joined += " " + strings.TrimSpace(executableLines[k-1])
+				}
+				if m := jsDestructReqSourceRE.FindStringSubmatch(joined); len(m) > 2 && strings.EqualFold(m[2], "query") {
+					for _, id := range parseJSDestructuredIdentifiers(m[1]) {
+						if strings.EqualFold(id, "limit") || strings.EqualFold(id, "pagesize") || strings.EqualFold(id, "perpage") {
+							if _, exists := limitVars[id]; !exists {
+								limitVars[id] = ln
+							}
+						}
+					}
+				}
+			}
+		}
+
+		for ln := span.start; ln <= span.end; ln++ {
+			execLine := executableLines[ln-1]
+			if shouldSkipSinkDiscoveryLine(execLine) || !strings.Contains(execLine, ".limit") {
+				continue
+			}
+			if jsDirectLimitCallRE.MatchString(execLine) && !strings.Contains(execLine, "Math.min") {
+				emit(ln, ln, ln, "req.query")
+				continue
+			}
+			for varName, sourceLn := range limitVars {
+				if sourceLn > ln {
+					continue
+				}
+				escaped := regexp.QuoteMeta(varName)
+				limitVarCallRE := regexp.MustCompile(`\.\s*limit\s*\(\s*(?:(?:parseInt|Number)\s*\(\s*|\+\s*)?` + escaped + `\b`)
+				if !limitVarCallRE.MatchString(execLine) {
+					continue
+				}
+				windowRegion := strings.Join(executableLines[sourceLn-1:ln], "\n")
+				if jsHasUpperBoundCap(windowRegion, varName) {
+					continue
+				}
+				_ = maskedLines
+				emit(sourceLn, sourceLn, ln, varName)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func jsResponseExposesRawErrorObject(callText, errVar string) bool {
+	escaped := regexp.QuoteMeta(errVar)
+	patterns := []*regexp.Regexp{
+		regexp.MustCompile(`(?:^|[{,])\s*[A-Za-z_$][\w$]*\s*:\s*` + escaped + `\s*(?:[,}]|$)`),
+		regexp.MustCompile(`(?:^|[{,])\s*` + escaped + `\s*(?:[,}]|$)`),
+		regexp.MustCompile(`(?i)\b(?:json|jsonp|send)\s*\(\s*` + escaped + `\s*\)`),
+		regexp.MustCompile(`\b` + escaped + `\s*\.\s*stack\b`),
+	}
+	for _, re := range patterns {
+		if re.MatchString(callText) {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverJSRawErrorExposureCandidates(
+	task *models.ScanTask,
+	displayPath, file, content string,
+	lines, executableLines, maskedLines []string,
+	seen map[string]bool,
+) []models.Finding {
+	if len(lines) == 0 || task == nil {
+		return nil
+	}
+	var out []models.Finding
+	for ln := 1; ln <= len(lines); ln++ {
+		execLine := executableLines[ln-1]
+		if shouldSkipSinkDiscoveryLine(execLine) {
+			continue
+		}
+		m := jsCatchBlockHeaderRE.FindStringSubmatch(execLine)
+		if len(m) < 2 {
+			continue
+		}
+		errVar := strings.TrimSpace(m[1])
+		if errVar == "" {
+			continue
+		}
+		catchIdx := strings.Index(maskedLines[ln-1], "catch")
+		headerTail := maskedLines[ln-1]
+		if catchIdx >= 0 {
+			headerTail = headerTail[catchIdx:]
+		}
+		braceDepth := strings.Count(headerTail, "{") - strings.Count(headerTail, "}")
+		if braceDepth <= 0 {
+			braceDepth = 1
+		}
+		catchEnd := ln
+		for k := ln + 1; k <= min(len(lines), ln+60) && braceDepth > 0; k++ {
+			braceDepth += strings.Count(maskedLines[k-1], "{") - strings.Count(maskedLines[k-1], "}")
+			catchEnd = k
+		}
+
+		for respLn := ln; respLn <= catchEnd; respLn++ {
+			respExec := executableLines[respLn-1]
+			if shouldSkipSinkDiscoveryLine(respExec) || !jsErrorResponseCallRE.MatchString(respExec) {
+				continue
+			}
+			callText := strings.TrimSpace(respExec)
+			pDepth := strings.Count(maskedLines[respLn-1], "(") - strings.Count(maskedLines[respLn-1], ")")
+			callEnd := respLn
+			for k := respLn + 1; k <= min(catchEnd, respLn+15) && pDepth > 0; k++ {
+				callText += " " + strings.TrimSpace(executableLines[k-1])
+				pDepth += strings.Count(maskedLines[k-1], "(") - strings.Count(maskedLines[k-1], ")")
+				callEnd = k
+			}
+			if !jsResponseExposesRawErrorObject(callText, errVar) {
+				respLn = callEnd
+				continue
+			}
+			key := strings.ToLower(fmt.Sprintf("%s|%s|%d", "Information Exposure", displayPath, respLn))
+			if seen[key] {
+				respLn = callEnd
+				continue
+			}
+			seen[key] = true
+			snippet, endLine := codeSnippet(lines, respLn, 3)
+			if callEnd > endLine {
+				endLine = callEnd
+			}
+			functionCode := hydratedSinkFunctionCode(displayPath, file, content, lines, respLn)
+			nodes := []sinkDiscoveryNode{
+				{
+					Role:     "source",
+					Name:     errVar,
+					FilePath: displayPath,
+					Line:     ln,
+					Evidence: sinkLineEvidence(lines, ln),
+				},
+				{
+					Role:     "sink",
+					Name:     "Raw error HTTP response",
+					FilePath: displayPath,
+					Line:     respLn,
+					Evidence: sinkLineEvidence(lines, respLn),
+				},
+			}
+			nodesJSON, _ := json.Marshal(nodes)
+			metadata, _ := json.Marshal(map[string]interface{}{
+				"sink_semantics": map[string]interface{}{
+					"call":    "express_error_json",
+					"reason":  "raw_exception_object_serialized",
+					"version": "sink-semantics-v3-executable-operations",
+				},
+			})
+			rule := models.AuditRule{
+				Name:     "Raw exception object exposed in HTTP response",
+				Category: "Information Exposure",
+				Severity: "medium",
+				CWE:      "CWE-209",
+			}
+			out = append(out, models.Finding{
+				ScanTaskID:         task.ID,
+				ProjectID:          task.ProjectID,
+				FilePath:           displayPath,
+				LineNumber:         respLn,
+				EndLine:            endLine,
+				Severity:           normalizeRuleSeverity("medium"),
+				Category:           "Information Exposure",
+				Title:              "[Sink] Raw exception object exposed in HTTP response",
+				Scanner:            "sink_discovery",
+				Description:        fmt.Sprintf("Sink discovery matched an Information Exposure (CWE-209) candidate at %s:%d where caught exception object %q is serialized directly into the HTTP response.", displayPath, respLn, errVar),
+				DataFlow:           defaultDataFlowDetailed("Information Exposure", "Raw exception object exposed in HTTP response", displayPath, respLn, content),
+				CodeSnippet:        snippet,
+				FunctionCode:       functionCode,
+				FindingMetadata:    string(metadata),
+				Suggestion:         findingSuggestion(rule),
+				CWE:                "CWE-209",
+				Status:             "open",
+				Confidence:         0.65,
+				VerificationStatus: "unverified",
+				VerificationReason: "Sink discovery produced this as a candidate. Analyzer/Confirmer must verify reachability and whether internal error details leak to clients.",
+				ChainNodes:         string(nodesJSON),
+			})
+			respLn = callEnd
+		}
+	}
+	return out
 }

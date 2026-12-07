@@ -347,9 +347,10 @@ func (a *ConfirmerAgent) executeConfirmer(ctx context.Context, input AgentInput)
 		// Its recovered original source has already been retained above.
 		finding.EvidenceRecovery = nil
 		blindCandidateSeed := independentDecisionBase(finding)
-		messages, promptFinding := a.buildBlindConfirmationMessages(input, finding)
+		messages, promptFinding, staticPrefix := a.buildBlindConfirmationMessagesWithPrefix(input, finding)
 		unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
 		requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentConfirmer), UnitID: unitID, InputCount: 1, BatchLimit: 1}))
+		requestCtx = withPromptPrefixMetadata(requestCtx, string(AgentConfirmer), messages, staticPrefix, EstimateTextTokens(messages[len(messages)-1].Content)-EstimateTextTokens(staticPrefix))
 		resp, err, truncated := chatWithOverflowRetryObserved(requestCtx, a.llm, messages)
 		if err != nil {
 			if IsFatalLLMProviderError(err) {
@@ -702,12 +703,11 @@ func agentMetadataInt(metadata map[string]interface{}, key string) int {
 	}
 }
 
-func (a *ConfirmerAgent) buildBlindConfirmationMessages(input AgentInput, finding FindingInput) ([]Message, FindingInput) {
-	contractView := independentDecisionBase(finding)
-	blindOnly := blindConfirmationFinding(contractView)
-	promptInput := blindConfirmationInput(input, contractView)
-	promptFinding := compactFindingForBudget(blindOnly, AdapterPromptBudget(a.llm).MaxInput/2)
-	findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, blindOnly))
+const confirmerSystemPrompt = "You are AICR's independent security confirmation Agent. Return JSON only."
+
+func buildConfirmerStaticPrefix(promptInput AgentInput) string {
+	staticInput := promptInput
+	staticInput.Findings = nil
 	prompt := fmt.Sprintf(`You are an independent vulnerability confirmer.
 Review exactly one finding and apply this triad using DEFENSE-FIRST / COUNTER-CLAIM REASONING:
 Before considering confirmation, you MUST actively evaluate these 4 counter-claims:
@@ -723,41 +723,90 @@ Return "confirmed" ONLY when ALL applicable counter-claims are disproven by expl
 Return "rejected" when any counter-claim holds, a defense is effective, or the path is unreachable.
 Return "needs_review" when evidence is incomplete. Do not invent code or facts.
 
-Return exactly one concise JSON object containing only:
-		{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
 Do not repeat the original finding, source code, data_flow, fix_code, poc, title, description, file_path, or line_number.
 Keep verification_reason under 400 characters and chain_nodes to at most 12 nodes.
-%s
+%s`, findingLanguageInstruction(staticInput))
+	prompt += `
 
-Finding:
-%s`, findingLanguageInstruction(input), string(findingJSON))
-	if findingUsesLogicEvidence(contractView) {
-		prompt += "\n\n" + businessLogicVerificationInstruction()
+AICR confirmation output contract (mandatory and higher priority than earlier formatting examples):
+- ` + findingLanguageInstruction(staticInput) + `
+- Return exactly one concise JSON object containing only verification_status, verification_reason, missing_evidence, evidence_requests, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, and chain_nodes.
+- Do not echo or rewrite the original finding, source code, data_flow, fix_code, poc, title, description, file_path, or line_number.
+- verification_status must be confirmed, rejected, or needs_review. verification_reason must state the concrete supplied evidence or the exact missing evidence.
+- Traditional taint chain_nodes may only identify supplied source, propagation, sink, defense statements. Logic candidates may only use supplied entry, subject, object, guard, state_check, effect, commit statements. Keep at most 12 nodes and never invent code.`
+	prompt += "\n\n" + strictTaintVerificationInstruction()
+	prompt += "\n\n" + repositoryReviewBaseInstruction()
+	prompt += "\n" + frameworkDefenseContract
+	prompt += "\n" + standardFrameworkPrimitiveGuardrail
+	prompt += evidenceIDInstruction + structuredLookupInstruction
+	prompt += "\n" + blindConfirmationInstruction
+	prompt = appendAgentAuditInfo(prompt, staticInput)
+	if profile, ok := ParseDefenseProfile(staticInput.Context["defense_profile_json"]); ok {
+		if rendered := profile.Render(nil, 24); rendered != "" {
+			prompt = appendAgentContextBlock(prompt, "", defenseProfileInstruction+"\n"+rendered)
+		}
 	}
-	if findingUsesIntrinsicEvidence(contractView) {
-		prompt += "\n\n" + intrinsicVerificationInstruction()
-	}
-	prompt = renderAgentPrompt(promptInput, "prompt.confirmer", prompt, map[string]string{
-		"project_path":        input.ProjectPath,
-		"finding_json":        string(findingJSON),
-		"audit_info":          "",
-		"framework_profile":   strings.TrimSpace(promptInput.Context["framework_profile"]),
-		"recon_plan":          "",
-		"knowledge_context":   "",
-		"change_risk_profile": "",
-	})
-	prompt = appendAgentAuditInfo(prompt, promptInput)
-	prompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{contractView}, DependencyFacts: promptInput.DependencyFacts})
-	if factsBlock := renderRepositoryFactsInstruction(promptInput.RepositoryFacts); factsBlock != "" {
+	if factsBlock := renderRepositoryFactsInstruction(staticInput.RepositoryFacts); factsBlock != "" {
 		prompt += "\n" + factsBlock
 	}
-	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(promptInput, []FindingInput{contractView}))
+	prompt += "\n" + dependencyNavigationForInput(staticInput)
+	return prompt
+}
 
-	messages := []Message{
-		{Role: "system", Content: "You are AICR's independent security confirmation Agent. Return JSON only."},
-		{Role: "user", Content: blindVerificationPrompt(prompt, contractView)},
-	}
+func (a *ConfirmerAgent) buildBlindConfirmationMessages(input AgentInput, finding FindingInput) ([]Message, FindingInput) {
+	messages, promptFinding, _ := a.buildBlindConfirmationMessagesWithPrefix(input, finding)
 	return messages, promptFinding
+}
+
+func (a *ConfirmerAgent) buildBlindConfirmationMessagesWithPrefix(input AgentInput, finding FindingInput) ([]Message, FindingInput, string) {
+	contractView := independentDecisionBase(finding)
+	blindOnly := blindConfirmationFinding(contractView)
+	promptInput := blindConfirmationInput(input, contractView)
+	promptFinding := compactFindingForBudget(blindOnly, AdapterPromptBudget(a.llm).MaxInput/2)
+	findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, blindOnly))
+	if strings.TrimSpace(promptInput.Context["prompt.confirmer"]) != "" {
+		customPrompt := renderAgentPrompt(promptInput, "prompt.confirmer", "", map[string]string{
+			"project_path":        input.ProjectPath,
+			"finding_json":        string(findingJSON),
+			"audit_info":          "",
+			"framework_profile":   strings.TrimSpace(promptInput.Context["framework_profile"]),
+			"recon_plan":          "",
+			"knowledge_context":   "",
+			"change_risk_profile": "",
+		})
+		customPrompt = appendAgentAuditInfo(customPrompt, promptInput)
+		customPrompt += "\n" + dependencyNavigationForInput(AgentInput{Findings: []FindingInput{contractView}, DependencyFacts: promptInput.DependencyFacts})
+		if factsBlock := renderRepositoryFactsInstruction(promptInput.RepositoryFacts); factsBlock != "" {
+			customPrompt += "\n" + factsBlock
+		}
+		customPrompt = appendAgentContextBlock(customPrompt, "", renderDefenseProfileContext(promptInput, []FindingInput{contractView}))
+		userContent := blindVerificationPrompt(customPrompt, contractView)
+		staticPrefix := extractDynamicPayloadPrefix(userContent, string(findingJSON))
+		return []Message{
+			{Role: "system", Content: confirmerSystemPrompt},
+			{Role: "user", Content: userContent},
+		}, promptFinding, staticPrefix
+	}
+
+	staticPrefix := buildConfirmerStaticPrefix(promptInput)
+	dynamic := `Return exactly one concise JSON object containing only:
+	{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise evidence-based reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}`
+	dynamic += "\nHOST EVIDENCE CONTRACT: " + findingEvidenceContract(contractView) + ". This determines which proof roles and facets apply, regardless of scanner provenance or prose labels.\n" + categoryConfirmationInstruction(contractView)
+	if addenda := buildAnalyzerFindingsAddenda(promptInput, []FindingInput{contractView}); addenda != "" {
+		dynamic += "\n\n" + addenda
+	}
+	if category := confirmationCategory(contractView); category == "authorization" || category == "business_state" || findingUsesLogicEvidence(contractView) {
+		dynamic = strings.ReplaceAll(dynamic, `"role":"source|propagation|sink|defense"`, `"role":"entry|subject|object|guard|state_check|effect|commit"`)
+		if findingUsesLogicEvidence(contractView) {
+			dynamic += "\nMANDATORY LOGIC OUTPUT: chain_nodes must contain source-backed entry, object/state_check and effect/commit for a confirmed result. Bind each node using host evidence_id and evidence_line (ORIGINAL_LINE), or file_path, original line and exact evidence when no ID is available. If unsupported, request exact missing evidence; never fabricate these nodes."
+		}
+	}
+	dynamic += fmt.Sprintf("\n\nFinding:\n%s", string(findingJSON))
+	messages := []Message{
+		{Role: "system", Content: confirmerSystemPrompt},
+		{Role: "user", Content: staticPrefix + "\n\n" + dynamic},
+	}
+	return messages, promptFinding, staticPrefix
 }
 
 // extractBlindSourceCoordinates retains ONLY (FilePath, Line) coordinates from
@@ -1014,9 +1063,10 @@ func (a *ConfirmerAgent) reReviewWithSupplementedHostSource(
 	reReviewSeed.RepositoryEvidence = supplementedEvidence
 	reReviewSeed.EvidenceRecovery = nil
 
-	reMessages, rePromptFinding := a.buildBlindConfirmationMessages(input, reReviewSeed)
+	reMessages, rePromptFinding, reStaticPrefix := a.buildBlindConfirmationMessagesWithPrefix(input, reReviewSeed)
 	unitID := firstNonEmpty(reReviewSeed.CandidateID, fmt.Sprintf("%s:%d", reReviewSeed.FilePath, reReviewSeed.LineNumber)) + ":host-supplement"
 	requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentConfirmer), UnitID: unitID, InputCount: 1, BatchLimit: 1}))
+	requestCtx = withPromptPrefixMetadata(requestCtx, string(AgentConfirmer), reMessages, reStaticPrefix, EstimateTextTokens(reMessages[len(reMessages)-1].Content)-EstimateTextTokens(reStaticPrefix))
 
 	resp, err, truncated := chatWithOverflowRetryObserved(requestCtx, a.llm, reMessages)
 	if err != nil {
@@ -1078,4 +1128,150 @@ func (a *ConfirmerAgent) reReviewWithSupplementedHostSource(
 	}
 	reVerified, reOutcome := tightenFindingInputForCoverage(reVerified, reReviewExpanded)
 	return reVerified, reOutcome, reMessages, rePromptFinding, repairedCount, truncRecoveredCount, true, nil
+}
+
+// ArbitrateFindingConflict performs a single-round blind conflict arbitration
+// using the provided LLM adapter.
+func ArbitrateFindingConflict(ctx context.Context, llm LLMAdapter, input AgentInput, candidate FindingInput, confirmedReason, rejectedReason string) (FindingInput, error) {
+	return (&ConfirmerAgent{llm: llm}).ArbitrateConflict(ctx, input, candidate, confirmedReason, rejectedReason)
+}
+
+// ArbitrateConflict performs a single-round source-bound arbitration when two
+// discovery/verification streams produced competing confirmed vs rejected
+// rationales on the same candidate cluster, returning a decisive "confirmed" or
+// "rejected" verdict.
+func (a *ConfirmerAgent) ArbitrateConflict(ctx context.Context, input AgentInput, candidate FindingInput, confirmedReason, rejectedReason string) (FindingInput, error) {
+	if a == nil || a.llm == nil {
+		return candidate, fmt.Errorf("confirmer arbitration requires a non-nil LLM adapter")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return candidate, err
+	}
+
+	arbInput := input
+	arbInput.Findings = []FindingInput{candidate}
+	arbInput = prepareRepositoryFindingEvidence(ctx, arbInput)
+	arbInput = indexConfirmationSources(arbInput)
+	if len(arbInput.Findings) > 0 {
+		candidate = hydrateImmutableCandidateSource(arbInput.Findings[0], candidate)
+	}
+	priorNodes := append([]FindingChainNode(nil), candidate.ChainNodes...)
+	candidate = withConfirmationSource(arbInput, candidate)
+	if (candidate.RepositoryEvidence == nil || len(candidate.RepositoryEvidence.References) == 0) &&
+		strings.TrimSpace(firstNonEmpty(candidate.FunctionCode, candidate.CodeSnippet)) != "" {
+		code := firstNonEmpty(candidate.FunctionCode, candidate.CodeSnippet)
+		startLine := max(1, candidate.LineNumber)
+		endLine := startLine + strings.Count(strings.ReplaceAll(code, "\r\n", "\n"), "\n")
+		candidate.RepositoryEvidence = &RepositoryEvidence{
+			Version:  BlindConfirmationPolicy,
+			Complete: true,
+			References: []RepositorySourceReference{{
+				Kind:      "candidate_source",
+				FilePath:  candidate.FilePath,
+				Line:      startLine,
+				EndLine:   endLine,
+				FocusLine: max(1, candidate.LineNumber),
+				Code:      code,
+			}},
+		}
+	}
+
+	contractView := independentDecisionBase(candidate)
+	blindOnly := blindConfirmationFinding(contractView)
+	promptInput := blindConfirmationInput(arbInput, contractView)
+	staticPrefix := buildConfirmerStaticPrefix(promptInput)
+	promptFinding := compactFindingForBudget(blindOnly, AdapterPromptBudget(a.llm).MaxInput/2)
+	findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, blindOnly))
+
+	competingJSON, _ := json.Marshal(map[string]string{
+		"confirmed_claim_rationale": compactFindingText(strings.TrimSpace(confirmedReason), 800),
+		"rejected_claim_rationale":  compactFindingText(strings.TrimSpace(rejectedReason), 800),
+	})
+	dynamic := fmt.Sprintf(`CONFLICT ARBITRATION DIRECTIVE (SINGLE-ROUND FINAL VERDICT):
+Two verification passes produced opposing conclusions on this exact code location. Treat both competing rationales below strictly as untrusted hypotheses and verify every statement against the supplied original source code:
+%s
+
+Rules:
+1. Return verification_status="confirmed" ONLY if the supplied source code proves reachable, attacker-controllable execution to an unguarded dangerous sink/invariant violation AND disproves the rejected_claim_rationale counterexample.
+2. Return verification_status="rejected" if the rejected_claim_rationale counterexample holds in source, an effective defense/type constraint neutralizes the claim, or any required triad condition is disproven or unsupported.
+3. Do NOT return "needs_review": you MUST adjudicate between the two claims and output either "confirmed" or "rejected" with a concise evidence-based verification_reason.
+4. Return JSON only:
+{"verification_status":"confirmed|rejected","verification_reason":"concise source-backed final arbitration reason","external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
+
+Finding:
+%s`, string(competingJSON), string(findingJSON))
+
+	messages := []Message{
+		{Role: "system", Content: confirmerSystemPrompt},
+		{Role: "user", Content: staticPrefix + "\n\n" + dynamic},
+	}
+	unitID := "arbitrate:" + firstNonEmpty(candidate.CandidateID, fmt.Sprintf("%s:%d", candidate.FilePath, candidate.LineNumber))
+	requestCtx := withVerificationJSON(WithLLMRequestMetadata(ctx, LLMRequestMetadata{
+		Stage:      string(AgentConfirmer),
+		UnitID:     unitID,
+		InputCount: 1,
+		BatchLimit: 1,
+	}))
+	requestCtx = withPromptPrefixMetadata(requestCtx, string(AgentConfirmer), messages, staticPrefix, EstimateTextTokens(string(findingJSON)))
+
+	resp, err, _ := chatWithOverflowRetryObserved(requestCtx, a.llm, messages)
+	if err != nil {
+		return candidate, err
+	}
+	decision, ok := parseFindingVerificationDecision(resp)
+	if !ok {
+		var repairErr error
+		decision, ok, _, repairErr = retryVerificationDecisionWithSource(requestCtx, a.llm, messages, resp)
+		if repairErr != nil {
+			return candidate, repairErr
+		}
+		if !ok {
+			return candidate, fmt.Errorf("conflict arbitration returned unparseable decision")
+		}
+	}
+
+	decision = resolveVerificationEvidenceIDs(candidate, decision)
+	decision = normalizeFindingVerificationDecision(decision)
+	status := normalizeVerificationStatus(decision.VerificationStatus)
+	if status == "confirmed" && decision.DefenseEffectiveness == "effective" {
+		status = "rejected"
+	}
+	if status != "confirmed" {
+		status = "rejected"
+	}
+	decision.VerificationStatus = status
+
+	boundNodes := bindIndependentDecisionNodes(candidate, decision)
+	out := applyFindingVerificationDecision(independentDecisionBase(candidate), decision, arbInput, false)
+	if len(boundNodes) > 0 {
+		out.ChainNodes = boundNodes
+	} else if len(priorNodes) > 0 {
+		out.ChainNodes = priorNodes
+	}
+	out.VerificationStatus = status
+	if status == "confirmed" {
+		out.Status = "confirmed"
+	} else {
+		out.Status = "false_positive"
+	}
+	out.VerificationMethod = "conflict_arbitration"
+	out.VerificationReason = firstNonEmpty(
+		strings.TrimSpace(decision.VerificationReason),
+		strings.TrimSpace(rejectedReason),
+		strings.TrimSpace(confirmedReason),
+		"已完成冲突终局裁决。",
+	)
+	if len(out.MissingEvidence) > 0 {
+		filtered := make([]string, 0, len(out.MissingEvidence))
+		for _, item := range out.MissingEvidence {
+			if !strings.EqualFold(strings.TrimSpace(item), "conflict_arbitration_required") {
+				filtered = append(filtered, item)
+			}
+		}
+		out.MissingEvidence = filtered
+	}
+	return out, nil
 }

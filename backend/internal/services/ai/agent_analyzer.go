@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -169,25 +170,30 @@ func (a *AnalyzerAgent) executeAnalyzer(ctx context.Context, input AgentInput) (
 		promptFindings[index] = findingEvidencePromptView(compactFindingForBudget(input.Findings[index], perFindingBudget), input.Findings[index])
 	}
 	findingsJSON, _ := json.Marshal(promptFindings)
-	prompt := fmt.Sprintf(`You are a strict code security chain analyzer.
-Use a SAFE-first triad rule for every finding:
-1. Reachability: the reported source can reach the reported sink on a real execution path.
-2. Controllability: attacker/user-controlled input influences the dangerous value.
-3. Missing defense: sanitization, validation, authorization, framework defaults, or other global defenses are absent or bypassable.
-
-Additional rejection rules for false positives:
-- Determine actual execution role before rejecting: mixed templates, Mapper XML and active configuration may affect SQL/commands/security.
-- Any vulnerability where the "source" is not actual external user input (e.g., static HTML text, CSS class names) → reject
-- Any vulnerability where the "sink" is not an actual dangerous function (e.g., CSS file reference, HTML tag) → reject
-- If the file is a static template with no server-side code execution, only XSS/template injection is valid
-- Semgrep, Bandit, and gosec findings are heuristic static-tool candidates. Inspect the named rule and exact function code independently; do not trust the tool verdict by default.
-- For those static-tool candidates, return confirmed or rejected whenever the supplied function code proves or disproves reachability, controllability, and defenses. Use needs_review only when a required caller, callee, configuration, or framework defense is genuinely absent from the supplied evidence, and name that missing evidence precisely.
-
-Only mark verification_status as "confirmed" when all three points are supported by concrete evidence.
-If any point is disproven, set verification_status to "rejected".
-If evidence is incomplete, keep the finding but set verification_status to "needs_review"; do not invent missing facts.
-
-	Return JSON only. For each existing finding return a compact verification update with:
+	staticPrefix := buildAnalyzerStaticPrefix(input)
+	var prompt string
+	if template := strings.TrimSpace(input.Context["prompt.analyzer"]); template != "" {
+		prompt = renderAgentPrompt(input, "prompt.analyzer", "", map[string]string{
+			"project_path":        input.ProjectPath,
+			"findings_json":       string(findingsJSON),
+			"audit_info":          strings.TrimSpace(input.Context["audit_info"]),
+			"framework_profile":   strings.TrimSpace(input.Context["framework_profile"]),
+			"recon_plan":          strings.TrimSpace(input.Context["recon_plan"]),
+			"knowledge_context":   strings.TrimSpace(input.Context["knowledge_context"]),
+			"change_risk_profile": strings.TrimSpace(input.Context["change_risk_profile"]),
+		})
+		prompt += "\n" + verificationDecisionFieldContract
+		prompt = appendAgentAuditInfo(prompt, input)
+		prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
+		if factsBlock := renderRepositoryFactsInstruction(input.RepositoryFacts); factsBlock != "" {
+			prompt += "\n" + factsBlock
+		}
+		prompt += "\n" + dependencyNavigationForInput(input)
+		prompt += evidenceIDInstruction + structuredLookupInstruction
+		prompt += fmt.Sprintf("\n\nAICR BATCH OUTPUT CONTRACT: return exactly %d JSON array items, one for each supplied finding_id. Each item must copy its finding_id exactly and contain only the mutable verification fields. Missing, duplicate, unknown, or invalid IDs are treated as incomplete and automatically re-verified one candidate at a time.", len(candidateFindings))
+		staticPrefix = extractDynamicPayloadPrefix(prompt, string(findingsJSON))
+	} else {
+		dynamic := `Return JSON only. For each existing finding return a compact verification update with:
 	finding_id, verification_status, verification_reason, missing_evidence, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, data_flow, suggestion, confidence, chain_nodes.
 	Return exactly one result for every input finding_id, in any order. Copy finding_id exactly; never omit, duplicate, invent, split, or merge candidate IDs.
 	Do not return description, function_code, fix_code, poc, or full source functions in this verification stage. AICR generates remediation and verification material after the candidate survives evidence validation.
@@ -198,51 +204,16 @@ data_flow must follow this exact format describing the complete taint propagatio
   → Propagation(传播函数): intermediate steps with actual code statement and line number, e.g. id := req.Query("id") in getUser (line 46)
   → Sink(执行函数): dangerous function with actual code statement and line number, e.g. db.Query("SELECT * FROM users WHERE id=" + id) in getUser (line 48)
   Example: Source: req.Query("id") in getUser (line 45) → Propagation: id := req.Query("id") in getUser (line 46) → Sink: db.Query("SELECT * FROM users WHERE id=" + id) in getUser (line 48)
-  IMPORTANT: Each step MUST include the actual code statement from the source code (function calls, variable assignments, etc.). Do NOT write pure text descriptions like "HTTP request parameter" without code.
-
-	发现列表:
-%s
-
-Return a JSON array.`, string(findingsJSON))
-	if findingsUseLogicEvidence(input.Findings) {
-		prompt += "\n\n" + businessLogicVerificationInstruction()
-	}
-	if findingsUseIntrinsicEvidence(input.Findings) {
-		prompt += "\n\n" + intrinsicVerificationInstruction()
-	}
-	prompt = renderAgentPrompt(input, "prompt.analyzer", prompt, map[string]string{
-		"project_path":        input.ProjectPath,
-		"findings_json":       string(findingsJSON),
-		"audit_info":          strings.TrimSpace(input.Context["audit_info"]),
-		"framework_profile":   strings.TrimSpace(input.Context["framework_profile"]),
-		"recon_plan":          strings.TrimSpace(input.Context["recon_plan"]),
-		"knowledge_context":   strings.TrimSpace(input.Context["knowledge_context"]),
-		"change_risk_profile": strings.TrimSpace(input.Context["change_risk_profile"]),
-	})
-	prompt += fmt.Sprintf("\n\nAICR BATCH OUTPUT CONTRACT: return exactly %d JSON array items, one for each supplied finding_id. Each item must copy its finding_id exactly and contain only the mutable verification fields. Missing, duplicate, unknown, or invalid IDs are treated as incomplete and automatically re-verified one candidate at a time.", len(candidateFindings))
-	prompt += "\n" + verificationDecisionFieldContract
-	for _, finding := range input.Findings {
-		if findingUsesDisclosureReview(finding) {
-			prompt += "\n" + disclosureVerificationInstruction
-			break
+  IMPORTANT: Each step MUST include the actual code statement from the source code (function calls, variable assignments, etc.). Do NOT write pure text descriptions like "HTTP request parameter" without code.`
+		if addenda := buildAnalyzerFindingsAddenda(input, input.Findings); addenda != "" {
+			dynamic += "\n\n" + addenda
 		}
+		dynamic += fmt.Sprintf("\n\nAICR BATCH OUTPUT CONTRACT: return exactly %d JSON array items, one for each supplied finding_id. Each item must copy its finding_id exactly and contain only the mutable verification fields. Missing, duplicate, unknown, or invalid IDs are treated as incomplete and automatically re-verified one candidate at a time.", len(candidateFindings))
+		dynamic += fmt.Sprintf("\n\n发现列表:\n%s\n\nReturn a JSON array.", string(findingsJSON))
+		prompt = staticPrefix + "\n\n" + dynamic
 	}
-	if findingsUseLogicEvidence(input.Findings) && !strings.Contains(prompt, businessLogicVerificationInstruction()) {
-		prompt += "\n" + businessLogicVerificationInstruction()
-	}
-	if findingsUseIntrinsicEvidence(input.Findings) && !strings.Contains(prompt, intrinsicVerificationInstruction()) {
-		prompt += "\n" + intrinsicVerificationInstruction()
-	}
-	prompt = appendAgentAuditInfo(prompt, input)
-	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, input.Findings))
-	if factsBlock := renderRepositoryFactsInstruction(input.RepositoryFacts); factsBlock != "" {
-		prompt += "\n" + factsBlock
-	}
-	prompt += "\n" + dependencyNavigationForInput(input)
-
-	prompt += evidenceIDInstruction + structuredLookupInstruction
 	messages := []Message{
-		{Role: "system", Content: "你是 AICR 安全审计系统的分析 Agent，负责验证和深度分析漏洞。"},
+		{Role: "system", Content: analyzerSystemPrompt},
 		{Role: "user", Content: prompt},
 	}
 	promptBudget := AdapterPromptBudget(a.llm)
@@ -271,6 +242,7 @@ Return a JSON array.`, string(findingsJSON))
 		}
 		messages = CompactMessagesToBudget(messages, promptBudget.MaxInput*8/10)
 	}
+	ctx = withPromptPrefixMetadata(ctx, string(AgentAnalyzer), messages, staticPrefix, EstimateTextTokens(string(findingsJSON)))
 	resp, err, truncated := chatWithTransientRetryObserved(ctx, a.llm, messages)
 	if (IsContextOverflow(err) || truncated || analyzerGatewaySplitEnabled() && IsRetryableGatewayError(err) && (EstimateMessageTokens(messages) > 8000 || len(input.Findings) > 2)) && len(input.Findings) > 1 {
 		mid := len(input.Findings) / 2
@@ -655,61 +627,207 @@ func mergeAnalyzerRecoveryCounts(target map[string]int, metadata map[string]inte
 	}
 }
 
+const analyzerSystemPrompt = "You are AICR's strict security verification Agent. Return JSON only."
+
+func buildAnalyzerStaticPrefix(input AgentInput) string {
+	staticInput := input
+	staticInput.Findings = nil
+	prompt := fmt.Sprintf(`You are a strict code security chain analyzer.
+Use a SAFE-first triad rule for every finding:
+1. Reachability: the reported source can reach the reported sink on a real execution path.
+2. Controllability: attacker/user-controlled input influences the dangerous value.
+3. Missing defense: sanitization, validation, authorization, framework defaults, or other global defenses are absent or bypassable.
+
+Additional rejection rules for false positives:
+- Determine actual execution role before rejecting: mixed templates, Mapper XML and active configuration may affect SQL/commands/security.
+- Any vulnerability where the "source" is not actual external user input (e.g., static HTML text, CSS class names) → reject
+- Any vulnerability where the "sink" is not an actual dangerous function (e.g., CSS file reference, HTML tag) → reject
+- If the file is a static template with no server-side code execution, only XSS/template injection is valid
+- Semgrep, Bandit, and gosec findings are heuristic static-tool candidates. Inspect the named rule and exact function code independently; do not trust the tool verdict by default.
+- For those static-tool candidates, return confirmed or rejected whenever the supplied function code proves or disproves reachability, controllability, and defenses. Use needs_review only when a required caller, callee, configuration, or framework defense is genuinely absent from the supplied evidence, and name that missing evidence precisely.
+
+Only mark verification_status as "confirmed" when all three points are supported by concrete evidence.
+If any point is disproven, set verification_status to "rejected".
+If evidence is incomplete, keep the finding but set verification_status to "needs_review"; do not invent missing facts.
+%s`, findingLanguageInstruction(staticInput))
+	prompt += "\n\n" + verificationDecisionFieldContract
+	prompt += "\n\n" + strictTaintVerificationInstruction()
+	prompt += "\n\n" + repositoryReviewBaseInstruction()
+	prompt += "\n" + frameworkDefenseContract
+	prompt += "\n" + standardFrameworkPrimitiveGuardrail
+	prompt += evidenceIDInstruction + structuredLookupInstruction
+	prompt = appendAgentAuditInfo(prompt, staticInput)
+	if profile, ok := ParseDefenseProfile(staticInput.Context["defense_profile_json"]); ok {
+		if rendered := profile.Render(nil, 24); rendered != "" {
+			prompt = appendAgentContextBlock(prompt, "", defenseProfileInstruction+"\n"+rendered)
+		}
+	}
+	if factsBlock := renderRepositoryFactsInstruction(staticInput.RepositoryFacts); factsBlock != "" {
+		prompt += "\n" + factsBlock
+	}
+	prompt += "\n" + dependencyNavigationForInput(staticInput)
+	return prompt
+}
+
+func buildCandidateScopedExtraDependencies(taskFacts []RepositoryDependencyFact, findings []FindingInput) string {
+	taskSeen := map[RepositoryDependencyFact]bool{}
+	for _, fact := range taskFacts {
+		taskSeen[fact] = true
+	}
+	var extra []RepositoryDependencyFact
+	seenExtra := map[RepositoryDependencyFact]bool{}
+	for _, f := range findings {
+		if f.RepositoryEvidence == nil {
+			continue
+		}
+		for _, fact := range f.RepositoryEvidence.DependencyFacts {
+			if !taskSeen[fact] && !seenExtra[fact] && dependencyFactCovers(fact, f.FilePath) && len(extra) < 32 {
+				seenExtra[fact] = true
+				extra = append(extra, fact)
+			}
+		}
+	}
+	if len(extra) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(extra)
+	out := "Candidate-scoped dependency manifest observations (navigation only):\n" + string(raw)
+	if sec := deterministicDependencySecurityFacts(extra); sec != "" {
+		out += "\n" + sec
+	}
+	return out
+}
+
+func buildAnalyzerFindingsAddenda(input AgentInput, findings []FindingInput) string {
+	var parts []string
+	if catAddenda := repositoryReviewCategoryAddenda(findings); catAddenda != "" {
+		parts = append(parts, catAddenda)
+	}
+	if fwAddenda := frameworkDefenseSpecificAddenda(findings); fwAddenda != "" {
+		parts = append(parts, fwAddenda)
+	}
+	for _, finding := range findings {
+		if findingUsesDisclosureReview(finding) {
+			parts = append(parts, disclosureVerificationInstruction)
+			break
+		}
+	}
+	for _, finding := range findings {
+		if findingUsesCORSReview(finding) {
+			parts = append(parts, corsVerificationInstruction)
+			break
+		}
+	}
+	for _, finding := range findings {
+		if findingIsConcurrencyRace(finding) {
+			parts = append(parts, backgroundScheduleRaceInstruction)
+			break
+		}
+	}
+	if findingsUseLogicEvidence(findings) {
+		parts = append(parts, businessLogicVerificationInstruction())
+	}
+	if findingsUseIntrinsicEvidence(findings) {
+		parts = append(parts, intrinsicVerificationInstruction())
+	}
+	if extraDeps := buildCandidateScopedExtraDependencies(input.DependencyFacts, findings); extraDeps != "" {
+		parts = append(parts, extraDeps)
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+func extractDynamicPayloadPrefix(prompt, dynamicJSON string) string {
+	if dynamicJSON != "" {
+		if idx := strings.Index(prompt, dynamicJSON); idx > 0 {
+			return prompt[:idx]
+		}
+	}
+	return prompt
+}
+
+func withPromptPrefixMetadata(ctx context.Context, stage string, messages []Message, staticPrefix string, sourceTokens int) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(messages) == 0 {
+		return ctx
+	}
+	prefix := messages[0].Content
+	if len(messages) > 1 && staticPrefix != "" {
+		if strings.HasPrefix(messages[1].Content, staticPrefix) {
+			prefix += "\n" + staticPrefix
+		} else if idx := strings.Index(messages[1].Content, "\n[context compacted automatically]\n"); idx > 0 {
+			prefix += "\n" + messages[1].Content[:idx]
+		}
+	}
+	sum := sha256.Sum256([]byte(prefix))
+	meta := llmRequestMetadata(ctx)
+	if meta.Stage == "" && stage != "" {
+		meta.Stage = stage
+	}
+	meta.PromptPrefixTokens = EstimateTextTokens(prefix)
+	meta.PromptPrefixHash = fmt.Sprintf("%x", sum[:6])
+	if sourceTokens > 0 && meta.SourceTokens == 0 {
+		meta.SourceTokens = sourceTokens
+	}
+	return WithLLMRequestMetadata(ctx, meta)
+}
+
 func (a *AnalyzerAgent) executeSingleFindingAnalysis(ctx context.Context, input AgentInput, finding FindingInput) (*AgentOutput, error) {
 	finding = hydrateImmutableCandidateSource(finding, finding)
 	unitID := firstNonEmpty(finding.CandidateID, fmt.Sprintf("%s:%d", finding.FilePath, finding.LineNumber))
 	ctx = WithLLMRequestMetadata(ctx, LLMRequestMetadata{Stage: string(AgentAnalyzer), UnitID: unitID, InputCount: 1, BatchLimit: 1})
 	promptFinding := compactFindingForBudget(finding, AdapterPromptBudget(a.llm).MaxInput/2)
 	findingJSON, _ := json.Marshal(findingEvidencePromptView(promptFinding, finding))
-	prompt := fmt.Sprintf(`You are a strict code-security verifier. Review exactly one existing candidate with the SAFE-first triad:
-1. Reachability: the reported source reaches the sink on a real execution path.
-2. Controllability: attacker/user input influences the dangerous value.
-3. Missing defense: validation, sanitization, authorization, framework defaults, or global defenses are absent or bypassable.
-
-Semgrep, Bandit, and gosec results are heuristic candidates. Independently inspect the exact rule and supplied code. Return "confirmed" or "rejected" when the supplied evidence proves or disproves the triad. Use "needs_review" only when required evidence is genuinely absent, and name the missing caller, callee, configuration, or defense precisely.
-
-Return one JSON object only. Do not repeat file_path, line_number, title, description, function_code, or other immutable input fields. The only permitted keys are:
+	staticPrefix := buildAnalyzerStaticPrefix(input)
+	var userContent string
+	if input.Context != nil && strings.TrimSpace(input.Context["prompt.analyzer"]) != "" {
+		template := strings.TrimSpace(input.Context["prompt.analyzer"])
+		customPrompt := renderPromptTemplate(template, map[string]string{
+			"project_path":        input.ProjectPath,
+			"findings_json":       string(findingJSON),
+			"finding_json":        string(findingJSON),
+			"audit_info":          strings.TrimSpace(input.Context["audit_info"]),
+			"framework_profile":   strings.TrimSpace(input.Context["framework_profile"]),
+			"recon_plan":          strings.TrimSpace(input.Context["recon_plan"]),
+			"knowledge_context":   strings.TrimSpace(input.Context["knowledge_context"]),
+			"change_risk_profile": strings.TrimSpace(input.Context["change_risk_profile"]),
+		})
+		customPrompt += "\n\nAICR FINAL OUTPUT CONTRACT: return exactly one JSON object containing only verification_status, verification_reason, missing_evidence, evidence_requests, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, data_flow, suggestion, confidence, and chain_nodes. For missing local source, use an exact evidence_requests entry; do not relabel it as cross_repository or runtime_configuration. Do not return fix_code, poc, full source functions, or echo the original finding. " + findingLanguageInstruction(input)
+		if !strings.Contains(customPrompt, string(findingJSON)) {
+			customPrompt += "\n\nImmutable candidate and repository evidence:\n" + string(findingJSON)
+		}
+		customPrompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: input.DependencyFacts, RepositoryFacts: input.RepositoryFacts})
+		customPrompt = appendAgentAuditInfo(customPrompt, input)
+		customPrompt = appendAgentContextBlock(customPrompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
+		userContent = verificationPromptForFinding(customPrompt, finding)
+		staticPrefix = extractDynamicPayloadPrefix(userContent, string(findingJSON))
+	} else {
+		dynamic := `Review exactly one existing candidate. Return one JSON object only. Do not repeat file_path, line_number, title, description, function_code, or other immutable input fields. The only permitted keys are:
 	{"verification_status":"confirmed|rejected|needs_review","verification_reason":"concise reason","missing_evidence":["exact unresolved local gap or concrete external boundary"],"evidence_requests":[{"kind":"search_files|search_declarations|search_schema|callers|service_callee|mapper_query|policy|global_auth_config|model_scope|database_constraint|source","symbol":"exact local identifier","file_path":"selected repository path","line":1}],"external_controllability":"proven|disproven|unknown","variable_connectivity":"proven|disproven|unknown","dangerous_call":"proven|disproven|unknown","defense_effectiveness":"absent|bypassable|effective|unknown","data_flow":"source-to-sink statements with original line numbers","suggestion":"concise remediation","confidence":0.0,"chain_nodes":[{"role":"source|propagation|sink|defense","name":"identifier","file_path":"relative path","line":1,"evidence":"exact supplied statement"}]}
 
-	Keep verification_reason under 400 characters, data_flow under 1200 characters, suggestion under 500 characters, and chain_nodes to at most 12 nodes. Do not return fix_code, poc, or full source functions. Never invent missing code. %s
-
-Finding:
-%s`, findingLanguageInstruction(input), string(findingJSON))
-	if findingUsesLogicEvidence(finding) {
-		prompt += "\n\n" + businessLogicVerificationInstruction()
-	}
-	if findingUsesIntrinsicEvidence(finding) {
-		prompt += "\n\n" + intrinsicVerificationInstruction()
-	}
-	if input.Context != nil {
-		if template := strings.TrimSpace(input.Context["prompt.analyzer"]); template != "" {
-			prompt = renderPromptTemplate(template, map[string]string{
-				"project_path":        input.ProjectPath,
-				"findings_json":       string(findingJSON),
-				"audit_info":          strings.TrimSpace(input.Context["audit_info"]),
-				"framework_profile":   strings.TrimSpace(input.Context["framework_profile"]),
-				"recon_plan":          strings.TrimSpace(input.Context["recon_plan"]),
-				"knowledge_context":   strings.TrimSpace(input.Context["knowledge_context"]),
-				"change_risk_profile": strings.TrimSpace(input.Context["change_risk_profile"]),
-			})
-			prompt += "\n\nAICR FINAL OUTPUT CONTRACT: return exactly one JSON object containing only verification_status, verification_reason, missing_evidence, evidence_requests, external_controllability, variable_connectivity, dangerous_call, defense_effectiveness, data_flow, suggestion, confidence, and chain_nodes. For missing local source, use an exact evidence_requests entry; do not relabel it as cross_repository or runtime_configuration. Do not return fix_code, poc, full source functions, or echo the original finding. " + findingLanguageInstruction(input)
+	Keep verification_reason under 400 characters, data_flow under 1200 characters, suggestion under 500 characters, and chain_nodes to at most 12 nodes. Do not return fix_code, poc, or full source functions. Never invent missing code.`
+		dynamic += "\nHOST EVIDENCE CONTRACT: " + findingEvidenceContract(finding) + ". This determines which proof roles and facets apply, regardless of scanner provenance or prose labels.\n" + categoryConfirmationInstruction(finding)
+		if addenda := buildAnalyzerFindingsAddenda(input, []FindingInput{finding}); addenda != "" {
+			dynamic += "\n\n" + addenda
 		}
+		if findingUsesLogicEvidence(finding) {
+			dynamic = strings.ReplaceAll(dynamic, `"role":"source|propagation|sink|defense"`, `"role":"entry|subject|object|guard|state_check|effect|commit"`)
+			dynamic += "\nMANDATORY LOGIC OUTPUT: chain_nodes must contain source-backed entry, object/state_check and effect/commit for a confirmed result. Bind each node using host evidence_id and evidence_line (ORIGINAL_LINE), or file_path, original line and exact evidence when no ID is available. If unsupported, request exact missing evidence; never fabricate these nodes."
+		}
+		dynamic += fmt.Sprintf("\n\nFinding:\n%s", string(findingJSON))
+		userContent = staticPrefix + "\n\n" + dynamic
 	}
-	if !strings.Contains(prompt, string(findingJSON)) {
-		prompt += "\n\nImmutable candidate and repository evidence:\n" + string(findingJSON)
-	}
-	prompt += "\n\n" + strictTaintVerificationInstruction() + "\n\n" + repositoryReviewInstruction(AgentInput{Findings: []FindingInput{finding}, DependencyFacts: input.DependencyFacts, RepositoryFacts: input.RepositoryFacts})
-	prompt = appendAgentAuditInfo(prompt, input)
-	prompt = appendAgentContextBlock(prompt, "", renderDefenseProfileContext(input, []FindingInput{finding}))
 	messages := []Message{
-		{Role: "system", Content: "You are AICR's strict security verification Agent. Return exactly one concise JSON object."},
-		{Role: "user", Content: verificationPromptForFinding(prompt, finding)},
+		{Role: "system", Content: analyzerSystemPrompt},
+		{Role: "user", Content: userContent},
 	}
 	ctx = withVerificationJSON(ctx)
 	promptBudget := AdapterPromptBudget(a.llm)
 	if EstimateMessageTokens(messages) > promptBudget.MaxInput {
 		messages = CompactMessagesToBudget(messages, promptBudget.MaxInput*8/10)
 	}
+	ctx = withPromptPrefixMetadata(ctx, string(AgentAnalyzer), messages, staticPrefix, EstimateTextTokens(string(findingJSON)))
 	resp, err, truncated := chatWithTransientRetryObserved(ctx, a.llm, messages)
 	if err != nil {
 		if IsFatalLLMProviderError(err) {

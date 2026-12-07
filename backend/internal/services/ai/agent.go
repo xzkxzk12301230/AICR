@@ -322,6 +322,9 @@ func (o *Orchestrator) Run(ctx context.Context, input AgentInput, onEvent func(E
 			})
 		}
 		if currentAgent == AgentScanner && input.WorkerLimit > 1 && !strings.EqualFold(strings.TrimSpace(input.Context["disable_stage_pipeline"]), "true") {
+			if input.ConfirmerCompletedCandidates == nil {
+				input.ConfirmerCompletedCandidates = make(map[string]FindingInput)
+			}
 			pipelined, pipelineErr := o.runScannerAnalyzerPipeline(ctx, input, allFindings, onEvent, iteration)
 			if pipelineErr != nil {
 				if onEvent != nil {
@@ -566,6 +569,138 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	plannedAnalyzerUnits := 0
 	analyzerPlanDynamic := true
 	var flushPendingChainFindings func(force bool)
+
+	confirmerAgent, canPreConfirm := o.agents[AgentConfirmer].(*ConfirmerAgent)
+	canPreConfirm = canPreConfirm && confirmerAgent != nil && confirmerAgent.llm != nil &&
+		!strings.EqualFold(strings.TrimSpace(input.Context["disable_streaming_preconfirm"]), "true")
+	var preConfirmMu sync.Mutex
+	preConfirmedInitial := make(map[string]bool, len(input.ConfirmerCompletedCandidates))
+	preConfirmedLocal := make(map[string]FindingInput, len(input.ConfirmerCompletedCandidates))
+	for k, v := range input.ConfirmerCompletedCandidates {
+		normKey := strings.ToLower(strings.TrimSpace(k))
+		if normKey != "" {
+			preConfirmedInitial[normKey] = true
+			preConfirmedLocal[normKey] = v
+		}
+	}
+	var preConfirmQueueMu sync.Mutex
+	preConfirmCond := sync.NewCond(&preConfirmQueueMu)
+	var preConfirmQueue []FindingInput
+	preConfirmQueued := make(map[string]bool)
+	preConfirmClosed := false
+	var preConfirmStarted atomic.Bool
+	var preConfirmWG sync.WaitGroup
+	stopPreConfirmQueue := func() {
+		preConfirmQueueMu.Lock()
+		if !preConfirmClosed {
+			preConfirmClosed = true
+			preConfirmQueue = nil
+			preConfirmCond.Broadcast()
+		}
+		preConfirmQueueMu.Unlock()
+	}
+	popPreConfirm := func() (FindingInput, bool) {
+		preConfirmQueueMu.Lock()
+		defer preConfirmQueueMu.Unlock()
+		for len(preConfirmQueue) == 0 && !preConfirmClosed {
+			preConfirmCond.Wait()
+		}
+		if preConfirmClosed || len(preConfirmQueue) == 0 {
+			return FindingInput{}, false
+		}
+		item := preConfirmQueue[0]
+		preConfirmQueue[0] = FindingInput{}
+		preConfirmQueue = preConfirmQueue[1:]
+		return item, true
+	}
+	preConfirmLoop := func() {
+		defer preConfirmWG.Done()
+		baseInput := indexConfirmationSources(input)
+		for {
+			cand, ok := popPreConfirm()
+			if !ok || pipelineCtx.Err() != nil {
+				return
+			}
+			cid := strings.ToLower(strings.TrimSpace(cand.CandidateID))
+			if cid == "" {
+				continue
+			}
+			preConfirmMu.Lock()
+			_, alreadyDone := preConfirmedLocal[cid]
+			preConfirmMu.Unlock()
+			if alreadyDone {
+				continue
+			}
+			singleInput := baseInput
+			singleInput.Context = cloneAgentContext(analysisContext)
+			singleInput.WorkerLimit = 1
+			singleInput.Progress = nil
+			singleInput.ConfirmerCompletedCandidates = nil
+			singleInput.SaveConfirmerVerdict = nil
+			singleInput.Findings = []FindingInput{cand}
+			unitID := "pre-" + firstNonEmpty(cand.CandidateID, fmt.Sprintf("%s:%d", cand.FilePath, cand.LineNumber))
+			preCtx := WithLLMRequestMetadata(pipelineCtx, LLMRequestMetadata{
+				Stage:      string(AgentConfirmer),
+				UnitID:     unitID,
+				InputCount: 1,
+				BatchLimit: 1,
+			})
+			cOut, cErr := confirmerAgent.executeConfirmer(preCtx, singleInput)
+			if IsFatalLLMProviderError(cErr) {
+				cancelPipeline()
+				return
+			}
+			if cErr != nil || cOut == nil || len(cOut.Findings) != 1 {
+				continue
+			}
+			decided := cOut.Findings[0]
+			decided.CandidateID = cand.CandidateID
+			if agentVerdictIsDecisive(decided.VerificationStatus) {
+				preConfirmMu.Lock()
+				preConfirmedLocal[cid] = decided
+				preConfirmMu.Unlock()
+			}
+		}
+	}
+	pushPreConfirm := func(findings []FindingInput) {
+		if !canPreConfirm || len(findings) == 0 || pipelineCtx.Err() != nil {
+			return
+		}
+		var eligible []FindingInput
+		for _, f := range findings {
+			cid := strings.ToLower(strings.TrimSpace(f.CandidateID))
+			if cid == "" || !agentVerdictIsDecisive(f.VerificationStatus) || !needsIndependentConfirmation(f) {
+				continue
+			}
+			preConfirmMu.Lock()
+			_, alreadyDone := preConfirmedLocal[cid]
+			preConfirmMu.Unlock()
+			if alreadyDone {
+				continue
+			}
+			eligible = append(eligible, f)
+		}
+		if len(eligible) == 0 {
+			return
+		}
+		if preConfirmStarted.CompareAndSwap(false, true) {
+			preConfirmWG.Add(1)
+			go preConfirmLoop()
+		}
+		preConfirmQueueMu.Lock()
+		if !preConfirmClosed {
+			for _, f := range eligible {
+				cid := strings.ToLower(strings.TrimSpace(f.CandidateID))
+				if !preConfirmQueued[cid] {
+					preConfirmQueued[cid] = true
+					preConfirmQueue = append(preConfirmQueue, f)
+					preConfirmCond.Signal()
+				}
+			}
+		}
+		preConfirmQueueMu.Unlock()
+	}
+
 	var workers sync.WaitGroup
 	workerLoop := func() {
 		defer workers.Done()
@@ -600,8 +735,11 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 			}
 			result := analyzerPipelineResult{sequence: job.sequence, err: err}
 			if output != nil {
-				result.findings = output.Findings
+				result.findings = ensureFindingCandidateIDs(output.Findings)
 				result.metadata = output.Metadata
+				if err == nil {
+					pushPreConfirm(result.findings)
+				}
 			}
 			if err != nil && ctx.Err() == nil {
 				result.findings = findingsNeedingReview(job.findings, "Analyzer 流水线批次执行失败："+err.Error())
@@ -666,19 +804,72 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	}
 	startAnalyzerWorkers(initialAnalyzerWorkers)
 
+	var sourceBatchesFinished atomic.Bool
+	if len(input.Files) == 0 {
+		sourceBatchesFinished.Store(true)
+	}
+	waitingQueueLen := func() int {
+		queueMu.Lock()
+		n := len(jobQueue)
+		queueMu.Unlock()
+		return n
+	}
+	maybeScaleAnalyzerForQueueOrChains := func() {
+		if totalWorkerLimit < 3 {
+			return
+		}
+		qLen := waitingQueueLen()
+		if !sourceBatchesFinished.Load() && qLen < 2 {
+			return
+		}
+		analyzerProgressMu.Lock()
+		curPlanned := plannedAnalyzerUnits
+		analyzerProgressMu.Unlock()
+		if curPlanned < 2 && qLen < 2 {
+			return
+		}
+		target := min(max(2, totalWorkerLimit-1), max(2, curPlanned))
+		scaleAnalyzerWorkersTo(target)
+	}
+
 	var enqueueMu sync.Mutex
 	seen := make(map[string]bool)
+	enqueuedClusters := make([]FindingInput, 0)
+	extraScanners := make(map[string][]string)
 	sequence := 0
 	enqueue := func(candidates []FindingInput) {
 		candidates = clusterAnalyzerCandidates(candidates)
 		fresh := make([]FindingInput, 0, len(candidates))
 		enqueueMu.Lock()
 		for _, finding := range candidates {
+			finding.EvidenceScanners = mergeUniqueFindingStrings([]string{finding.Scanner}, finding.EvidenceScanners)
 			identity := agentFindingIdentity(finding)
+			matchedClusterID := ""
+			for i := range enqueuedClusters {
+				if sameAnalyzerEvidenceCluster(enqueuedClusters[i], finding) || agentFindingIdentity(enqueuedClusters[i]) == identity {
+					matchedClusterID = strings.ToLower(strings.TrimSpace(enqueuedClusters[i].CandidateID))
+					break
+				}
+			}
+			if matchedClusterID != "" {
+				extraScanners[matchedClusterID] = mergeUniqueFindingStrings(
+					extraScanners[matchedClusterID],
+					[]string{finding.Scanner},
+					finding.EvidenceScanners,
+				)
+				seen[identity] = true
+				continue
+			}
 			if seen[identity] {
 				continue
 			}
 			seen[identity] = true
+			if strings.TrimSpace(finding.CandidateID) == "" || !strings.HasPrefix(strings.ToLower(strings.TrimSpace(finding.CandidateID)), "aicr-") {
+				finding.CandidateID = agentFindingCandidateID(finding)
+			}
+			cid := strings.ToLower(strings.TrimSpace(finding.CandidateID))
+			enqueuedClusters = append(enqueuedClusters, finding)
+			extraScanners[cid] = mergeUniqueFindingStrings([]string{finding.Scanner}, finding.EvidenceScanners)
 			fresh = append(fresh, finding)
 		}
 		if len(fresh) == 0 {
@@ -701,6 +892,7 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 			sequence++
 		}
 		enqueueMu.Unlock()
+		maybeScaleAnalyzerForQueueOrChains()
 	}
 
 	const chainStreamMicroBatchSize = 4
@@ -731,12 +923,21 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 		if originalProgress != nil {
 			originalProgress(progress)
 		}
-		if progress.Agent == AgentScanner && progress.Status == "completed" && len(progress.Findings) > 0 {
-			enqueue(progress.Findings)
+		if progress.Agent == AgentScanner {
+			if progress.PlannedInputs > 0 && progress.CompletedInputs+progress.FailedInputs >= progress.PlannedInputs {
+				sourceBatchesFinished.Store(true)
+			}
+			if progress.Status == "completed" && len(progress.Findings) > 0 {
+				enqueue(progress.Findings)
+			}
+			if sourceBatchesFinished.Load() {
+				maybeScaleAnalyzerForQueueOrChains()
+			}
 		}
 	}
 	originalChainProgress := scannerInput.BusinessChainProgress
 	scannerInput.BusinessChainProgress = func(progress BusinessChainProgress) {
+		sourceBatchesFinished.Store(true)
 		if originalChainProgress != nil {
 			originalChainProgress(progress)
 		}
@@ -751,6 +952,7 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 				flushPendingChainFindings(true)
 			}
 		}
+		maybeScaleAnalyzerForQueueOrChains()
 		if progress.Planned > 0 && (progress.Completed+progress.Failed) > 0 && progress.Active < max(1, input.WorkerLimit) {
 			analyzerProgressMu.Lock()
 			curPlannedUnits := plannedAnalyzerUnits
@@ -765,13 +967,17 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	scannerOutput, scannerErr := scanner.Execute(pipelineCtx, scannerInput)
 	if scannerErr != nil {
 		cancelPipeline()
+		stopPreConfirmQueue()
 		closeQueue()
 		workers.Wait()
+		preConfirmWG.Wait()
 		return nil, fmt.Errorf("agent scanner failed: %w", scannerErr)
 	}
 	if scannerOutput == nil {
+		stopPreConfirmQueue()
 		closeQueue()
 		workers.Wait()
+		preConfirmWG.Wait()
 		return nil, fmt.Errorf("agent scanner returned no output")
 	}
 	flushPendingChainFindings(true)
@@ -808,6 +1014,8 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 	}
 	closeQueue()
 	workers.Wait()
+	stopPreConfirmQueue()
+	preConfirmWG.Wait()
 	if input.Progress != nil {
 		analyzerProgressMu.Lock()
 		input.Progress(AgentProgress{
@@ -843,13 +1051,68 @@ func (o *Orchestrator) runScannerAnalyzerPipeline(ctx context.Context, input Age
 			}
 		}
 	}
+	enqueueMu.Lock()
+	snapshotClusters := append([]FindingInput(nil), enqueuedClusters...)
+	snapshotExtraScanners := make(map[string][]string, len(extraScanners))
+	for k, v := range extraScanners {
+		snapshotExtraScanners[k] = append([]string(nil), v...)
+	}
+	enqueueMu.Unlock()
+	for i := range analyzed {
+		cid := strings.ToLower(strings.TrimSpace(analyzed[i].CandidateID))
+		if scanners := snapshotExtraScanners[cid]; len(scanners) > 0 {
+			analyzed[i].EvidenceScanners = mergeUniqueFindingStrings([]string{analyzed[i].Scanner}, analyzed[i].EvidenceScanners, scanners)
+			continue
+		}
+		for _, cl := range snapshotClusters {
+			if sameAnalyzerEvidenceCluster(cl, analyzed[i]) || agentFindingIdentity(cl) == agentFindingIdentity(analyzed[i]) {
+				clID := strings.ToLower(strings.TrimSpace(cl.CandidateID))
+				analyzed[i].EvidenceScanners = mergeUniqueFindingStrings([]string{analyzed[i].Scanner}, analyzed[i].EvidenceScanners, snapshotExtraScanners[clID])
+			}
+		}
+	}
 	analyzed = canonicalizeAnalyzedFindingOrder(analyzed, seed, input.ScannerResumeFindings, scannerOutput.Findings)
 	analyzed = clusterAnalyzerCandidates(analyzed)
+	analyzed = ensureFindingCandidateIDs(analyzed)
 	analyzed, tighteningCounts := tightenFindingInputsForCoverage(analyzed, input)
+
+	scannersByCandidate := make(map[string][]string, len(analyzed))
+	for _, f := range analyzed {
+		cid := strings.ToLower(strings.TrimSpace(f.CandidateID))
+		if cid != "" && len(f.EvidenceScanners) > 0 {
+			scannersByCandidate[cid] = f.EvidenceScanners
+		}
+	}
+	preConfirmedCount := 0
+	preConfirmMu.Lock()
+	for cid, decided := range preConfirmedLocal {
+		if preConfirmedInitial[cid] {
+			continue
+		}
+		if extra := scannersByCandidate[cid]; len(extra) > 0 {
+			decided.EvidenceScanners = mergeUniqueFindingStrings([]string{decided.Scanner}, decided.EvidenceScanners, extra)
+		}
+		decided, _ = tightenFindingInputForCoverage(decided, input)
+		if !agentVerdictIsDecisive(decided.VerificationStatus) {
+			continue
+		}
+		preConfirmedCount++
+		if input.ConfirmerCompletedCandidates != nil {
+			input.ConfirmerCompletedCandidates[cid] = decided
+		}
+		if input.SaveConfirmerVerdict != nil {
+			input.SaveConfirmerVerdict(decided)
+		}
+	}
+	preConfirmMu.Unlock()
+
 	metadata := attachVerificationTighteningMetadata(map[string]interface{}{
 		"pipeline": "scanner_to_analyzer", "pipeline_workers": finalWorkerCount,
 		"pipeline_batches": len(results), "candidates_after_clustering": len(analyzed),
 	}, tighteningCounts, input)
+	if preConfirmedCount > 0 {
+		metadata["streaming_preconfirmed_candidates"] = preConfirmedCount
+	}
 	if failedBatches > 0 {
 		metadata["partial"] = true
 		metadata["failed_batches"] = failedBatches

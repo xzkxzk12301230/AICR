@@ -358,7 +358,7 @@ func TestAdaptivePreDisableThinkingAfterTwoConsecutiveBusinessChainExhaustions(t
 		}
 	})
 
-	t.Run("intervening_successful_thinking_attempt_resets_consecutive_counter", func(t *testing.T) {
+	t.Run("intervening_successful_thinking_attempt_preserves_cumulative_window_count", func(t *testing.T) {
 		var mu sync.Mutex
 		unitMode := "exhaust"
 		var thinkingEnabledSeq []bool
@@ -401,27 +401,31 @@ func TestAdaptivePreDisableThinkingAfterTwoConsecutiveBusinessChainExhaustions(t
 			timeout:  2 * time.Second,
 		}
 		adapter := &budgetedAdapter{base: base, budget: NewPromptBudget(131072, 32768)}
-		taskID := t.Name() + "-non-consecutive"
+		taskID := t.Name() + "-cumulative-window"
 
-		// Unit 1 exhausts -> consecutive = 1.
+		// Unit 1 exhausts -> cumulative = 1.
 		_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(taskID, "business_chain_audit", 1), adapter, []Message{{Role: "user", Content: "c1"}})
-		// Unit 2 succeeds with thinking -> consecutive resets to 0.
+		// Unit 2 succeeds with thinking -> cumulative stays 1 within TTL (not wiped).
 		mu.Lock()
 		unitMode = "answer"
 		mu.Unlock()
 		_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(taskID, "business_chain_audit", 2), adapter, []Message{{Role: "user", Content: "c2"}})
-		// Unit 3 exhausts -> consecutive = 1 (not 2!).
+		// Unit 3 still starts with thinking=true (cumulative is 1 < threshold 2), then exhausts -> cumulative = 2!
 		mu.Lock()
 		unitMode = "exhaust"
+		thinkingEnabledSeq = nil
 		mu.Unlock()
 		_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(taskID, "business_chain_audit", 3), adapter, []Message{{Role: "user", Content: "c3"}})
-		// Unit 4 must STILL try thinking=true first because consecutive count is only 1.
+		if !reflect.DeepEqual(thinkingEnabledSeq, []bool{true, false}) {
+			t.Fatalf("expected unit 3 (at cumulative=1) to try thinking=true before fallback, got %v", thinkingEnabledSeq)
+		}
+		// Unit 4 pre-disables thinking immediately because cumulative count within TTL reached 2!
 		mu.Lock()
 		thinkingEnabledSeq = nil
 		mu.Unlock()
 		_, _, _ = chatWithTransientRetryObserved(stageBudgetContext(taskID, "business_chain_audit", 4), adapter, []Message{{Role: "user", Content: "c4"}})
-		if !reflect.DeepEqual(thinkingEnabledSeq, []bool{true, false}) {
-			t.Fatalf("expected non-consecutive exhaustion not to pre-disable thinking on unit 4, got %v", thinkingEnabledSeq)
+		if !reflect.DeepEqual(thinkingEnabledSeq, []bool{false}) {
+			t.Fatalf("expected cumulative exhaustion (0->1->normal->2) to pre-disable thinking on unit 4, got %v", thinkingEnabledSeq)
 		}
 	})
 }

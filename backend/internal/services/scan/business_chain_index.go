@@ -614,6 +614,10 @@ func (x *businessChainIndex) prepare(ctx context.Context, job ai.BusinessChainJo
 		}
 		if summaryHasUnmountedEntrypointHint(job.Entry) {
 			packet.RepositoryFacts = append(packet.RepositoryFacts, fmt.Sprintf("%s 主机静态索引核验：后端控制器文件 %s 在全仓选定源码中为 0 处静态路由绑定与 0 处跨文件调用；请直接按未挂载入口闭合本地可达性核验，勿重复检索不存在的路由注册文件。", unmountedEntrypointHint, normalizeRelativePath(job.Entry.FilePath)))
+			packet.RepositoryFacts = appendUniqueString(packet.RepositoryFacts, unmountedDeadCodeRepoFact)
+		}
+		for _, absentFact := range x.unbackedFrontendEntityFacts(ctx, job) {
+			packet.RepositoryFacts = appendUniqueString(packet.RepositoryFacts, absentFact)
 		}
 		if isVueMixinPath(job.Entry.FilePath) {
 			normEntry := normalizeRelativePath(job.Entry.FilePath)
@@ -876,7 +880,7 @@ func recordBusinessChainProgress(db *gorm.DB, task *models.ScanTask, p ai.Busine
 	srcScope := resolveCheckpointSourceScope(task, sourceScopes...)
 	message := fmt.Sprintf("独立业务链审计：已完成 %d/%d，未完成 %d，运行中 %d；任务=%s", p.Completed, p.Planned, p.Failed, p.Active, p.Result.JobID[:min(12, len(p.Result.JobID))])
 	provider := ai.CurrentLLMTaskConcurrency(task.ID)
-	recordAgentEvent(db, task.ID, "business_chain_audit", "business_chain", "Business Chain Audit", "analysis", "llm_business_chain", p.Result.Status, message, map[string]interface{}{"policy": ai.BusinessChainPolicy, "planned_inputs": p.Planned, "completed_inputs": p.Completed, "failed_inputs": p.Failed, "active_units": p.Active, "findings_total": p.FindingsTotal, "provider_active": provider.Active, "provider_queued": provider.Queued, "provider_limit": provider.Limit, "stage_finished": p.Completed+p.Failed == p.Planned && p.Active == 0, "job_id": p.Result.JobID, "gaps": p.Result.Gaps})
+	recordAgentEvent(db, task.ID, "business_chain_audit", "business_chain", "Business Chain Audit", "analysis", "llm_business_chain", p.Result.Status, message, map[string]interface{}{"policy": ai.BusinessChainPolicy, "planned_inputs": p.Planned, "completed_inputs": p.Completed, "failed_inputs": p.Failed, "execution_failed_inputs": p.ExecutionFailed, "inconclusive_inputs": p.Inconclusive, "external_inputs": p.ExternalBlocked, "active_units": p.Active, "findings_total": p.FindingsTotal, "provider_active": provider.Active, "provider_queued": provider.Queued, "provider_limit": provider.Limit, "stage_finished": p.Completed+p.Failed == p.Planned && p.Active == 0, "job_id": p.Result.JobID, "gaps": p.Result.Gaps})
 	if p.Result.Status == "completed" || p.Result.Status == "incomplete" {
 		checkpointState := map[string]interface{}{"policy": ai.BusinessChainPolicy, "result": p.Result}
 		if srcScope != "" {
@@ -886,7 +890,10 @@ func recordBusinessChainProgress(db *gorm.DB, task *models.ScanTask, p ai.Busine
 	}
 }
 
-const unmountedEntrypointHint = "[unmounted_entrypoint_in_repo: 0 static route bindings or callers across repository]"
+const (
+	unmountedEntrypointHint   = "[unmounted_entrypoint_in_repo: 0 static route bindings or callers across repository]"
+	unmountedDeadCodeRepoFact = "unmounted_dead_code_in_repo: host static route and call graph confirmed 0 route mounts and 0 callers in repository"
+)
 
 var (
 	frontendInteractionOrSinkPattern = regexp.MustCompile(
@@ -984,9 +991,44 @@ func isBackendControllerPath(filePath, entryKind string) bool {
 	return strings.Contains(norm, "controller")
 }
 
+func isUnmountedBackendJSModuleCandidate(filePath, entryKind string, isHTTPEntry, repoHasBackendRoutes bool) bool {
+	if isBackendControllerPath(filePath, entryKind) {
+		return true
+	}
+	if !repoHasBackendRoutes || isHTTPEntry || !jsEvidenceFile(filePath) {
+		return false
+	}
+	switch entryKind {
+	case "frontend_component", "database_migration", "declaration_contract":
+		return false
+	}
+	norm := "/" + strings.ToLower(normalizeRelativePath(filePath))
+	base := path.Base(norm)
+	if strings.Contains(norm, "/test") || strings.Contains(norm, "__tests__") || strings.Contains(base, ".test.") || strings.Contains(base, ".spec.") {
+		return false
+	}
+	switch base {
+	case "app.js", "app.ts", "server.js", "server.ts", "main.js", "main.ts", "index.js", "index.ts", "index.mjs", "index.cjs":
+		return false
+	}
+	for _, seg := range []string{"/backend/", "/server/", "/middlewares/", "/middleware/", "/handlers/", "/helpers/", "/services/", "/setup/"} {
+		if strings.Contains(norm, seg) {
+			return true
+		}
+	}
+	return false
+}
+
 func isControllerBarrelIndex(filePath, code string) bool {
 	norm := "/" + strings.ToLower(normalizeRelativePath(filePath))
-	if !strings.Contains(norm, "controller") {
+	hasBackendModuleDir := false
+	for _, seg := range []string{"controller", "/middlewares/", "/middleware/", "/handlers/", "/helpers/", "/services/"} {
+		if strings.Contains(norm, seg) {
+			hasBackendModuleDir = true
+			break
+		}
+	}
+	if !hasBackendModuleDir {
 		return false
 	}
 	switch path.Base(norm) {
@@ -1006,14 +1048,18 @@ func (x *businessChainIndex) annotateUnmountedBackendControllers(
 	if x == nil || x.resolver == nil || len(x.gaps) > 0 || ctx.Err() != nil {
 		return
 	}
+	repoHasBackendRoutes := false
 	for p := range x.resolver.allowed {
 		src := x.resolver.source(p)
 		if src.reason != "" {
 			return
 		}
 		lower := "/" + strings.ToLower(normalizeRelativePath(p))
-		if (strings.Contains(lower, "route") || strings.HasSuffix(lower, "/app.js") || strings.HasSuffix(lower, "/server.js")) && dynamicControllerLoaderPattern.MatchString(src.code) {
-			return
+		if strings.Contains(lower, "route") || strings.HasSuffix(lower, "/app.js") || strings.HasSuffix(lower, "/server.js") {
+			repoHasBackendRoutes = true
+			if dynamicControllerLoaderPattern.MatchString(src.code) {
+				return
+			}
 		}
 	}
 
@@ -1092,6 +1138,9 @@ func (x *businessChainIndex) annotateUnmountedBackendControllers(
 				if exportSym != "" && strings.EqualFold(barrelConsumer.imported, exportSym) {
 					return true
 				}
+				if barrelConsumer.imported != "" && barrelConsumer.imported != "*" {
+					continue
+				}
 				consumerCode := x.resolver.source(barrelConsumer.importer).code
 				if exportSym != "" && jsSourceContainsEvidenceSymbol(consumerCode, exportSym) {
 					return true
@@ -1137,7 +1186,7 @@ func (x *businessChainIndex) annotateUnmountedBackendControllers(
 	checkedFile := map[string]bool{}
 	for _, id := range x.ordered {
 		s := x.summaries[id]
-		if !isBackendControllerPath(s.FilePath, s.EntryKind) {
+		if !isUnmountedBackendJSModuleCandidate(s.FilePath, s.EntryKind, s.Entry, repoHasBackendRoutes) {
 			continue
 		}
 		normFile := normalizeRelativePath(s.FilePath)
@@ -1168,4 +1217,284 @@ func (x *businessChainIndex) annotateUnmountedBackendControllers(
 		s.Facts = append([]ai.FunctionSecurityFact{hint}, s.Facts...)
 		x.summaries[id] = s
 	}
+}
+
+var (
+	frontendEntityAssignRE = regexp.MustCompile(`(?i)\b(?:entity|ENTITY_NAME)\s*[:=]\s*['"]([A-Za-z][A-Za-z0-9_-]{1,32})['"]`)
+	frontendEntityRESTRE   = regexp.MustCompile(`(?i)\b(?:axios|fetch|http|api|request|erp|crud)\b[^\r\n;]{0,96}?['"` + "`" + `](?:/api(?:/v\d+)?)?/([A-Za-z][A-Za-z0-9_-]{1,32})/(?:create|read|update|delete|remove|list|listAll|search|filter|summary)\b`)
+	frontendModuleNameRE   = regexp.MustCompile(`(?:^|/)([A-Z][A-Za-z0-9]{2,36})Module(?:/|\b|$)`)
+	frontendModulePrefixRE = regexp.MustCompile(`^(?:Create|Update|Read|Delete|Edit|Add|Save|List|Search|Manage|Filter)([A-Z][A-Za-z0-9]{1,30})$`)
+	frontendCRUDCueRE      = regexp.MustCompile(`(?i)\b(?:erp|crud|request|api|axios|fetch|dispatch|UpdateItem|CreateItem|ReadItem|DeleteItem|DataTable|ErpLayout)\b`)
+)
+
+var genericFrontendModuleNames = map[string]bool{
+	"crud": true, "erp": true, "erppanel": true, "panel": true, "dashboard": true,
+	"layout": true, "common": true, "shared": true, "table": true, "datatable": true,
+	"form": true, "modal": true, "drawer": true, "header": true, "footer": true,
+	"sidebar": true, "nav": true, "navigation": true, "menu": true, "router": true,
+	"route": true, "app": true, "root": true, "theme": true, "locale": true,
+	"notification": true, "page": true, "view": true, "component": true, "container": true,
+}
+
+func (x *businessChainIndex) repositoryHasBackendSources() bool {
+	if x == nil || x.resolver == nil {
+		return false
+	}
+	for p := range x.resolver.allowed {
+		norm := "/" + strings.ToLower(normalizeRelativePath(p))
+		if businessChainEntryKind(p, false) == "frontend_component" || isChangeRiskTestPath(p) {
+			continue
+		}
+		if !logicSourceExtension(p) || logicConfigurationExtension(p) {
+			continue
+		}
+		if isBackendControllerPath(p, businessChainEntryKind(p, false)) {
+			return true
+		}
+		for _, seg := range []string{"/backend/", "/server/", "/controllers/", "/models/", "/routes/", "/handlers/"} {
+			if strings.Contains(norm, seg) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitIdentifierWords(raw string) []string {
+	var words []string
+	var cur strings.Builder
+	runes := []rune(raw)
+	flush := func() {
+		if cur.Len() > 0 {
+			words = append(words, strings.ToLower(cur.String()))
+			cur.Reset()
+		}
+	}
+	for i, r := range runes {
+		isLetter := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		if !isLetter && !isDigit {
+			flush()
+			continue
+		}
+		isUpper := r >= 'A' && r <= 'Z'
+		if isUpper && cur.Len() > 0 {
+			prevLower := i > 0 && runes[i-1] >= 'a' && runes[i-1] <= 'z'
+			nextLower := i+1 < len(runes) && runes[i+1] >= 'a' && runes[i+1] <= 'z'
+			if prevLower || nextLower {
+				flush()
+			}
+		}
+		cur.WriteRune(r)
+	}
+	flush()
+	return words
+}
+
+func entitySearchVariants(entity string) map[string]bool {
+	clean := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(strings.TrimSpace(entity)))
+	variants := map[string]bool{}
+	if clean == "" {
+		return variants
+	}
+	variants[clean] = true
+	variants[strings.ToLower(strings.TrimSpace(entity))] = true
+	if len(clean) > 3 && strings.HasSuffix(clean, "s") {
+		variants[strings.TrimSuffix(clean, "s")] = true
+	}
+	if len(clean) > 4 && strings.HasSuffix(clean, "es") {
+		variants[strings.TrimSuffix(clean, "es")] = true
+	}
+	if len(clean) > 4 && strings.HasSuffix(clean, "ies") {
+		variants[strings.TrimSuffix(clean, "ies")+"y"] = true
+	}
+	variants[clean+"s"] = true
+	variants[clean+"es"] = true
+	if strings.HasSuffix(clean, "y") && len(clean) > 2 {
+		variants[strings.TrimSuffix(clean, "y")+"ies"] = true
+	}
+	return variants
+}
+
+func (x *businessChainIndex) backendMatchesFrontendEntity(entity string) bool {
+	if x == nil || x.resolver == nil {
+		return true
+	}
+	variants := entitySearchVariants(entity)
+	if len(variants) == 0 {
+		return true
+	}
+	var rawVariants []string
+	for v := range variants {
+		if len(v) >= 2 {
+			rawVariants = append(rawVariants, regexp.QuoteMeta(v))
+		}
+	}
+	if len(rawVariants) == 0 {
+		return true
+	}
+	altGroup := strings.Join(rawVariants, "|")
+	routeRE := regexp.MustCompile(`(?i)(?:\b(?:route|get|post|put|patch|delete|use|all|resource|apiResource)\s*\(\s*['"` + "`" + `]|@(?:RequestMapping|GetMapping|PostMapping|PutMapping|DeleteMapping|PatchMapping|Route|Path)\s*\([^)]*['"])(?:/api(?:/v\d+)?)?/(?:` + altGroup + `)(?:[/'":` + "`" + `)]|$)`)
+	modelDeclRE := regexp.MustCompile(`(?i)(?:(?:\bmongoose\.model|\bsequelize\.define)\s*\(\s*['"](?:` + altGroup + `)['"]|\bclass\s+(?:` + altGroup + `)(?:Controller|Model|Entity|Service|Resource)?\b)`)
+
+	for p := range x.resolver.allowed {
+		if businessChainEntryKind(p, false) == "frontend_component" || isChangeRiskTestPath(p) {
+			continue
+		}
+		norm := normalizeRelativePath(p)
+		lower := "/" + strings.ToLower(norm)
+		isBackendStructPath := false
+		for _, seg := range []string{"/controllers/", "/controller/", "/models/", "/model/", "/routes/", "/route/", "/handlers/", "/entities/", "/schemas/", "/services/"} {
+			if strings.Contains(lower, seg) {
+				isBackendStructPath = true
+				break
+			}
+		}
+		baseStem := strings.TrimSuffix(path.Base(norm), path.Ext(norm))
+		if isBackendStructPath || strings.Contains(lower, "controller") || strings.Contains(lower, "router") || strings.Contains(lower, "model") {
+			for _, seg := range strings.Split(norm, "/") {
+				segStem := strings.TrimSuffix(seg, path.Ext(seg))
+				compactSeg := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(segStem))
+				if variants[compactSeg] {
+					return true
+				}
+				for _, suffix := range []string{"controller", "controllers", "model", "models", "router", "routes", "route", "handler", "service", "entity", "resource"} {
+					if trimmed := strings.TrimSuffix(compactSeg, suffix); trimmed != "" && trimmed != compactSeg && variants[trimmed] {
+						return true
+					}
+				}
+				words := splitIdentifierWords(segStem)
+				for idx, w := range words {
+					if variants[w] {
+						return true
+					}
+					if idx+1 < len(words) && variants[w+words[idx+1]] {
+						return true
+					}
+				}
+			}
+		} else {
+			compactBase := strings.ToLower(strings.NewReplacer("-", "", "_", "").Replace(baseStem))
+			if variants[compactBase] {
+				return true
+			}
+		}
+		if !logicSourceExtension(p) || logicConfigurationExtension(p) {
+			continue
+		}
+		src := x.resolver.source(norm)
+		if src.reason != "" {
+			continue
+		}
+		if routeRE.MatchString(src.code) || modelDeclRE.MatchString(src.code) {
+			return true
+		}
+	}
+	return false
+}
+
+func (x *businessChainIndex) unbackedFrontendEntityFacts(ctx context.Context, job ai.BusinessChainJob) []string {
+	if x == nil || x.resolver == nil || job.Entry.EntryKind != "frontend_component" {
+		return nil
+	}
+	if !x.repositoryHasBackendSources() {
+		return nil
+	}
+	candidateFiles := []string{normalizeRelativePath(job.Entry.FilePath)}
+	seenFile := map[string]bool{candidateFiles[0]: true}
+	for _, fnID := range job.FunctionIDs {
+		if s, ok := x.summaries[fnID]; ok {
+			fp := normalizeRelativePath(s.FilePath)
+			if fp != "" && !seenFile[fp] && businessChainEntryKind(fp, false) == "frontend_component" {
+				seenFile[fp] = true
+				candidateFiles = append(candidateFiles, fp)
+			}
+		}
+	}
+	entryNorm := normalizeRelativePath(job.Entry.FilePath)
+	for importer, edges := range x.resolver.jsEvidenceGraph(ctx) {
+		if seenFile[importer] || businessChainEntryKind(importer, false) != "frontend_component" {
+			continue
+		}
+		for _, edge := range edges {
+			if edge.target == entryNorm {
+				seenFile[importer] = true
+				candidateFiles = append(candidateFiles, importer)
+				break
+			}
+		}
+	}
+
+	var entities []string
+	seenEntity := map[string]bool{}
+	addEntity := func(raw string) {
+		ent := strings.ToLower(strings.TrimSpace(raw))
+		if len(ent) < 2 || genericFrontendModuleNames[ent] || seenEntity[ent] {
+			return
+		}
+		seenEntity[ent] = true
+		entities = append(entities, ent)
+	}
+
+	hasCRUDInteraction := false
+	for _, fp := range candidateFiles {
+		src := x.resolver.source(fp)
+		if src.reason != "" {
+			continue
+		}
+		if frontendCRUDCueRE.MatchString(src.code) {
+			hasCRUDInteraction = true
+		}
+		if fp == entryNorm {
+			for _, m := range frontendEntityAssignRE.FindAllStringSubmatch(src.code, -1) {
+				if len(m) > 1 {
+					addEntity(m[1])
+				}
+			}
+			for _, m := range frontendEntityRESTRE.FindAllStringSubmatch(src.code, -1) {
+				if len(m) > 1 {
+					addEntity(m[1])
+				}
+			}
+		}
+	}
+	if len(entities) == 0 {
+		for _, fp := range candidateFiles[1:] {
+			src := x.resolver.source(fp)
+			if src.reason != "" {
+				continue
+			}
+			for _, m := range frontendEntityAssignRE.FindAllStringSubmatch(src.code, -1) {
+				if len(m) > 1 {
+					addEntity(m[1])
+				}
+			}
+		}
+	}
+	if len(entities) == 0 && hasCRUDInteraction {
+		for _, targetText := range []string{entryNorm, job.Entry.Name} {
+			matches := frontendModuleNameRE.FindAllStringSubmatch(targetText, -1)
+			for i := len(matches) - 1; i >= 0; i-- {
+				rawMod := matches[i][1]
+				if sub := frontendModulePrefixRE.FindStringSubmatch(rawMod); len(sub) > 1 {
+					rawMod = sub[1]
+				}
+				if !genericFrontendModuleNames[strings.ToLower(rawMod)] {
+					addEntity(rawMod)
+					break
+				}
+			}
+			if len(entities) > 0 {
+				break
+			}
+		}
+	}
+
+	var facts []string
+	for _, ent := range entities {
+		if !x.backendMatchesFrontendEntity(ent) {
+			facts = append(facts, fmt.Sprintf("backend_route_absent_in_repo:%s (host static index confirmed 0 matching backend controllers/models/routes in repository)", ent))
+		}
+	}
+	return facts
 }

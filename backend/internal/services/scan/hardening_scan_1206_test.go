@@ -240,7 +240,7 @@ func TestHardening1206HealthyBaselineRejectsPartialStageAndSuppressesComparisonS
 		cleanMetrics := `{"scan_health":{"business_chains":{"total":83,"completed":83,"incomplete":0,"local_incomplete":0,"execution_failed":0,"closure_rate":1.0}}}`
 
 		db, mock := deletedTaskTestDB(t)
-		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 			WithArgs("proj-idurar", "agent", "cur-1206", created, "completed", "completed_with_warnings", 10).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "phase", "error_msg", "quality_metrics_json", "created_at", "completed_at", "deleted_at"}).
 				AddRow("degraded-analyzer-96pct", "proj-idurar", "agent", "completed_with_warnings", "warning", partialAnalyzerTask.ErrorMsg, partialMetrics, partialFinished.Add(-2*time.Hour), partialFinished, nil).
@@ -252,8 +252,11 @@ func TestHardening1206HealthyBaselineRejectsPartialStageAndSuppressesComparisonS
 				AddRow("f-clean-1", "clean-baseline-1205", "backend/src/controllers/paymentController/update.js", 10, "CWE-840", "confirmed", "confirmed"))
 		mock.ExpectQuery(`^SELECT \* FROM "agent_checkpoints" WHERE \(?task_id = \$1 AND agent_name IN \(\$2,\$3,\$4\)\)? AND "agent_checkpoints"\."deleted_at" IS NULL ORDER BY created_at ASC$`).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
-		mock.ExpectQuery(`^SELECT "agent_name","event_type","status","created_at" FROM "agent_events" WHERE \(?task_id = \$1\)? AND "agent_events"\."deleted_at" IS NULL$`).
-			WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "created_at"}))
+		mock.ExpectQuery(`^SELECT "agent_name","event_type","status","metadata_json","created_at" FROM "agent_events" WHERE \(?task_id = \$1\)? AND "agent_events"\."deleted_at" IS NULL$`).
+			WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "metadata_json", "created_at"}))
+		mock.ExpectQuery(`^SELECT "snapshot_json" FROM "scan_tasks" WHERE id = \$1 LIMIT \$2$`).
+			WithArgs("clean-baseline-1205", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"snapshot_json"}).AddRow("{}"))
 
 		previous := previousScanHealthInput(db, curTask)
 		if err := mock.ExpectationsWereMet(); err != nil {

@@ -202,12 +202,16 @@ func compactRepositoryReference(ref *RepositorySourceReference, budget int) {
 	ref.EndLine = ref.Line + strings.Count(ref.Code, "\n")
 }
 
-func repositoryReviewInstruction(input AgentInput) string {
-	text := evidenceRecoveryInstruction + "\n\n" + `Repository evidence contract (overrides earlier extension-only rejection rules):
+func repositoryReviewBaseInstruction() string {
+	return evidenceRecoveryInstruction + "\n\n" + `Repository evidence contract (overrides earlier extension-only rejection rules):
 Determine execution role from code/framework, never a file extension. Mapper XML, mixed templates and configuration may execute SQL or affect commands/authorization. Intrinsic weaknesses and business invariants do not require an invented taint chain.
-repository_evidence contains locally indexed source, positional call-argument/formal-parameter bindings, return assignments and framework registrations. These are evidence to inspect, not vulnerability verdicts. Do not treat a resolved call as proof that every argument is tainted. Trace the particular argument/field/return through the actual assignments and branches. Do not mix sibling methods, same-named classes, overloaded methods or different implementations. Ambiguous/declaration-only links and partial excerpts are unresolved, not safe or proven reachable. Policy/Gate/middleware or sanitizers merely existing somewhere is not a defense: prove activation on this route and protection of this subject/object/argument/output context. Registration, authentication and object authorization are different facts. List exact gaps if evidence is insufficient. Never claim full coverage when complete=false or references are truncated.`
+repository_evidence contains locally indexed source, positional call-argument/formal-parameter bindings, return assignments and framework registrations. These are evidence to inspect, not vulnerability verdicts. Do not treat a resolved call as proof that every argument is tainted. Trace the particular argument/field/return through the actual assignments and branches. Do not mix sibling methods, same-named classes, overloaded methods or different implementations. Ambiguous/declaration-only links and partial excerpts are unresolved, not safe or proven reachable. Policy/Gate/middleware or sanitizers merely existing somewhere is not a defense: prove activation on this route and protection of this subject/object/argument/output context. Registration, authentication and object authorization are different facts. List exact gaps if evidence is insufficient. Never claim full coverage when complete=false or references are truncated.` +
+		"\nScope each requested counterexample to this weakness. For injection, authentication/URL permissions are access prerequisites, not parameter binding, escaping or identifier allowlisting. If a concrete permitted actor controls the dangerous argument and the source-backed sink chain is established, state that actor as a prerequisite; do not require proof that anonymous or every ordinary user can reach it. Conversely, an intentional administrator SQL console is not automatically injection: establish an unintended trust-boundary crossing. For any candidate, first test whether the alleged operation/invariant exists; a scheduler callback is not a payment callback. Reject a source-disproven hypothesis with explicit disproven facets instead of turning it into a different vulnerability or demanding unrelated safeguards. Unknown reachability or missing source remains unknown."
+}
+
+func repositoryReviewCategoryAddenda(findings []FindingInput) string {
 	joined := ""
-	for _, f := range input.Findings {
+	for _, f := range findings {
 		joined += " " + strings.ToLower(strings.Join([]string{f.CWE, f.Category, f.Title, f.VulnerabilityType}, " "))
 	}
 	type check struct {
@@ -223,13 +227,24 @@ repository_evidence contains locally indexed source, positional call-argument/fo
 		{[]string{"327", "326", "330", "338", "798", "321", "922", "614", "1004", "1275", "crypto", "random", "prng", "shortid", "密钥", "加密", "随机", "会话", "配置"}, "Intrinsic weaknesses: inspect actual algorithms/modes, key origin and storage, randomness purpose, cookie/session flags and active configuration. Public keys, hashes used as non-security identifiers, test-only data and inactive configurations are not automatically vulnerabilities. Prove the unsafe statement and impact prerequisites without manufacturing a taint chain."},
 		{[]string{"cve-", "dependency", "依赖"}, "Dependency findings: separately state affected installed version, patched version from supplied advisory, feature use, reachable path and exploit prerequisites. Missing reachability evidence is unknown, not proof of safety or exploitation; do not invent versions."},
 	}
+	var out []string
 	for _, c := range checks {
 		for _, n := range c.needles {
 			if strings.Contains(joined, n) {
-				text += "\n" + c.instruction
+				out = append(out, c.instruction)
 				break
 			}
 		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func repositoryReviewInstruction(input AgentInput) string {
+	text := evidenceRecoveryInstruction + "\n\n" + `Repository evidence contract (overrides earlier extension-only rejection rules):
+Determine execution role from code/framework, never a file extension. Mapper XML, mixed templates and configuration may execute SQL or affect commands/authorization. Intrinsic weaknesses and business invariants do not require an invented taint chain.
+repository_evidence contains locally indexed source, positional call-argument/formal-parameter bindings, return assignments and framework registrations. These are evidence to inspect, not vulnerability verdicts. Do not treat a resolved call as proof that every argument is tainted. Trace the particular argument/field/return through the actual assignments and branches. Do not mix sibling methods, same-named classes, overloaded methods or different implementations. Ambiguous/declaration-only links and partial excerpts are unresolved, not safe or proven reachable. Policy/Gate/middleware or sanitizers merely existing somewhere is not a defense: prove activation on this route and protection of this subject/object/argument/output context. Registration, authentication and object authorization are different facts. List exact gaps if evidence is insufficient. Never claim full coverage when complete=false or references are truncated.`
+	if addenda := repositoryReviewCategoryAddenda(input.Findings); addenda != "" {
+		text += "\n" + addenda
 	}
 	text += "\nScope each requested counterexample to this weakness. For injection, authentication/URL permissions are access prerequisites, not parameter binding, escaping or identifier allowlisting. If a concrete permitted actor controls the dangerous argument and the source-backed sink chain is established, state that actor as a prerequisite; do not require proof that anonymous or every ordinary user can reach it. Conversely, an intentional administrator SQL console is not automatically injection: establish an unintended trust-boundary crossing. For any candidate, first test whether the alleged operation/invariant exists; a scheduler callback is not a payment callback. Reject a source-disproven hypothesis with explicit disproven facets instead of turning it into a different vulnerability or demanding unrelated safeguards. Unknown reachability or missing source remains unknown."
 	if factsBlock := renderRepositoryFactsInstruction(input.RepositoryFacts); factsBlock != "" {

@@ -32,6 +32,10 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 	targets := make([]ai.EvidenceRequest, 0)
 	var gaps []string
 	symbol := strings.TrimSpace(q.Symbol)
+	maxTargets := 24
+	if q.Kind == "search_files" && symbol != "" {
+		maxTargets = 8
+	}
 	// A filename extension is an inventory filter. A directory named ".java"
 	// or a servlet name in a template is not an implementation file.
 	if q.Kind == "search_files" && discoveryFileExtension.MatchString(symbol) {
@@ -41,7 +45,7 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 				return nil, []string{"lookup_cancelled"}
 			}
 			if strings.EqualFold(path.Ext(p), extension) {
-				if len(targets) == 24 {
+				if len(targets) == maxTargets {
 					return targets, []string{"inventory_partial"}
 				}
 				targets = append(targets, ai.EvidenceRequest{Kind: "source", FilePath: p, Line: 1, EndLine: 60})
@@ -77,7 +81,7 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 				return
 			}
 		}
-		if len(targets) < 24 {
+		if len(targets) < maxTargets {
 			targets = append(targets, target)
 		} else {
 			gaps = appendUniqueString(gaps, "inventory_partial")
@@ -110,13 +114,18 @@ func (r *repositoryEvidenceResolver) discoverEvidenceTargets(ctx context.Context
 			}
 		}
 	}
+	commonTopPrefix := ""
+	if q.Kind == "search_files" && scope == "" {
+		commonTopPrefix = commonRepositoryTopPrefix(r.allowed)
+	}
 	for _, p := range paths {
 		if ctx.Err() != nil {
 			gaps = appendUniqueString(gaps, "lookup_cancelled")
 			break
 		}
 		if q.Kind == "search_files" {
-			if symbol == "" || strings.Contains(strings.ToLower(p), strings.ToLower(symbol)) || (cleanSymbol != "" && strings.Contains(strings.ToLower(p), strings.ToLower(cleanSymbol))) {
+			matchTarget := strings.ToLower(searchableDiscoverySubpathWithTop(p, scope, commonTopPrefix))
+			if symbol == "" || strings.Contains(matchTarget, strings.ToLower(symbol)) || (cleanSymbol != "" && strings.Contains(matchTarget, strings.ToLower(cleanSymbol))) {
 				add(p, "", 1, 60)
 			}
 			continue
@@ -311,4 +320,54 @@ func (r *repositoryEvidenceResolver) missingPathAlternatives(ctx context.Context
 		scope = path.Dir(scope)
 	}
 	return nil
+}
+
+func commonRepositoryTopPrefix[V any](allAllowed map[string]V) string {
+	if len(allAllowed) == 0 {
+		return ""
+	}
+	common := ""
+	for p := range allAllowed {
+		norm := strings.TrimPrefix(normalizeRelativePath(p), "/")
+		slash := strings.IndexByte(norm, '/')
+		if slash <= 0 {
+			return ""
+		}
+		top := norm[:slash]
+		if common == "" {
+			common = top
+		} else if common != top {
+			return ""
+		}
+	}
+	return common
+}
+
+func searchableDiscoverySubpath[V any](p, scope string, allAllowed map[string]V) string {
+	top := ""
+	if strings.Trim(normalizeRelativePath(scope), "/") == "" || strings.Trim(normalizeRelativePath(scope), "/") == "." {
+		top = commonRepositoryTopPrefix(allAllowed)
+	}
+	return searchableDiscoverySubpathWithTop(p, scope, top)
+}
+
+func searchableDiscoverySubpathWithTop(p, scope, commonTopPrefix string) string {
+	normP := strings.TrimPrefix(normalizeRelativePath(p), "/")
+	normScope := strings.Trim(normalizeRelativePath(scope), "/")
+	if normScope == "." {
+		normScope = ""
+	}
+	if normScope != "" {
+		if normP == normScope {
+			return path.Base(normP)
+		}
+		if strings.HasPrefix(normP, normScope+"/") {
+			return strings.TrimPrefix(normP, normScope+"/")
+		}
+		return normP
+	}
+	if commonTopPrefix != "" && strings.HasPrefix(normP, commonTopPrefix+"/") {
+		return strings.TrimPrefix(normP, commonTopPrefix+"/")
+	}
+	return normP
 }

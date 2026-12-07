@@ -234,23 +234,38 @@ export default function Scans() {
   }, [page, pageSize, search, scans.map((item) => `${item.id}:${item.status}`).join('|')])
 
   useEffect(() => {
-    if (!detailModal?.id) return
+    if (!detailModal?.id || isTerminalScan(detailModal)) return
 
     let stopped = false
+    let consecutiveErrors = 0
     let timer: number | undefined
+    const targetId = detailModal.id
     const refresh = async () => {
+      if (stopped) return
       try {
-        const latest: any = await scanAPI.getSummary(detailModal.id, { silentError: true })
+        const latest: any = await scanAPI.getSummary(targetId, { silentError: true })
         if (stopped) return
-        setDetailModal((current: any) => current?.id === detailModal.id ? {
+        consecutiveErrors = 0
+        setDetailModal((current: any) => current?.id === targetId ? {
           ...current,
           ...latest,
           agent_events: current.agent_events,
         } : current)
-      } catch {
+        if (isTerminalScan(latest)) {
+          stopped = true
+          return
+        }
+      } catch (err: any) {
+        consecutiveErrors += 1
+        const httpStatus = err?.response?.status ?? err?.status
+        if (httpStatus === 404 || consecutiveErrors >= 3) {
+          stopped = true
+          return
+        }
         // Keep the last SSE state visible when a refresh is temporarily unavailable.
-      } finally {
-        if (!stopped) timer = window.setTimeout(refresh, 10000)
+      }
+      if (!stopped) {
+        timer = window.setTimeout(refresh, 10000)
       }
     }
     timer = window.setTimeout(refresh, 10000)
@@ -258,7 +273,7 @@ export default function Scans() {
       stopped = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [detailModal?.id])
+  }, [detailModal?.id, detailModal?.status])
 
   useEffect(() => {
     if (!detailModal?.id || !['pending', 'running'].includes(detailModal.status)) return
@@ -544,7 +559,12 @@ export default function Scans() {
     const stage = llm.current
     if (!llm.available || !stage) return ''
     const total = stage.totalDynamic ? '动态规划中' : String(stage.planned)
-    return `${stage.label}：已处理 ${stage.processed}/${total}${stage.failed > 0 ? `，失败 ${stage.failed}` : ''}，模型执行中 ${stage.providerActive}，排队 ${stage.providerQueued}`
+    const parts = [`${stage.label}：已处理 ${stage.processed}/${total}`]
+    if (stage.executionFailed > 0) parts.push(`异常 ${stage.executionFailed}`)
+    if (stage.inconclusive > 0) parts.push(`有界未决 ${stage.inconclusive}`)
+    if (stage.externalBlocked > 0) parts.push(`待外部证据 ${stage.externalBlocked}`)
+    parts.push(`模型执行中 ${stage.providerActive}`, `排队 ${stage.providerQueued}`)
+    return parts.join('，')
   }
 
   const llmLastActivityText = (scan: any) => {
@@ -1041,11 +1061,15 @@ export default function Scans() {
                             <Progress
                               className="mt-2"
                               percent={stage.percent}
-                              status={stage.failed > 0 ? 'exception' : stage.stageCompleted ? 'success' : stage.active > 0 ? 'active' : 'normal'}
+                              status={stage.executionFailed > 0 ? 'exception' : stage.stageCompleted ? 'success' : stage.active > 0 ? 'active' : 'normal'}
                               showInfo={!stage.totalDynamic}
                             />
                             <div className="mt-1 text-xs text-gray-500">
-                              工作线程 {stage.active} · 模型执行中 {stage.providerActive} · 排队 {stage.providerQueued} · 失败 {stage.failed} · 当前结果 {stage.findings}
+                              工作线程 {stage.active} · 模型执行中 {stage.providerActive} · 排队 {stage.providerQueued}
+                              {stage.executionFailed > 0 ? ` · 异常 ${stage.executionFailed}` : ' · 失败 0'}
+                              {stage.inconclusive > 0 ? ` · 有界未决 ${stage.inconclusive}` : ''}
+                              {stage.externalBlocked > 0 ? ` · 待外部证据 ${stage.externalBlocked}` : ''}
+                              {' · '}当前结果 {stage.findings}
                             </div>
                             {stage.stalled && (
                               <div className="mt-2 text-xs font-medium text-orange-600">

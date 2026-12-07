@@ -82,16 +82,16 @@ func TestSQLPerf1206bLivePartialIndexesAndHiddenBaselinePreservation(t *testing.
 	chainState := `{"result":{"job_id":"chain-1","status":"completed","calls":4}}`
 
 	db2, mock2 := deletedTaskTestDB(t)
-	mock2.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+	mock2.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 		WithArgs("proj-clear", "agent", "cur-after-clear", created, "completed", "completed_with_warnings", 10).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "project_id", "scan_type", "status", "phase", "error_msg",
 			"created_at", "updated_at", "started_at", "completed_at", "deleted_at",
-			"snapshot_json", "quality_metrics_json",
+			"quality_metrics_json",
 		}).AddRow(
 			"prev-hidden", "proj-clear", "agent", "completed", "completed", "",
 			started, finished, started, finished, cleared,
-			prevSnap, prevMetrics,
+			prevMetrics,
 		))
 
 	mock2.ExpectQuery(`^SELECT "id","project_id","scan_task_id","file_path","line_number","end_line","function_start_line","severity","dimension","scanner","cwe","category","title","vulnerability_type","description","status","verification_status","verification_reason","confidence_tier","missing_evidence","finding_metadata" FROM "findings" WHERE \(deleted_at IS NULL OR deleted_at >= \$1\) AND \(?project_id = \$2 AND scan_task_id = \$3\)?$`).
@@ -104,11 +104,15 @@ func TestSQLPerf1206bLivePartialIndexesAndHiddenBaselinePreservation(t *testing.
 		WillReturnRows(sqlmock.NewRows([]string{"id", "task_id", "agent_name", "state_json"}).
 			AddRow("cp-health-1", "prev-hidden", "Independent Business Chain Audit", chainState))
 
-	mock2.ExpectQuery(`^SELECT "agent_name","event_type","status","created_at" FROM "agent_events" WHERE \(deleted_at IS NULL OR deleted_at >= \$1\) AND \(?task_id = \$2\)?$`).
+	mock2.ExpectQuery(`^SELECT "agent_name","event_type","status","metadata_json","created_at" FROM "agent_events" WHERE \(deleted_at IS NULL OR deleted_at >= \$1\) AND \(?task_id = \$2\)?$`).
 		WithArgs(finished, "prev-hidden").
-		WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "created_at"}).
-			AddRow("Analyzer Agent", "agent_start", "running", started).
-			AddRow("Analyzer Agent", "agent_complete", "completed", started.Add(12*time.Minute)))
+		WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "metadata_json", "created_at"}).
+			AddRow("Analyzer Agent", "agent_start", "running", "{}", started).
+			AddRow("Analyzer Agent", "agent_complete", "completed", "{}", started.Add(12*time.Minute)))
+
+	mock2.ExpectQuery(`^SELECT "snapshot_json" FROM "scan_tasks" WHERE id = \$1 LIMIT \$2$`).
+		WithArgs("prev-hidden", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"snapshot_json"}).AddRow(prevSnap))
 
 	previous := previousScanHealthInput(db2, curTask)
 	if err := mock2.ExpectationsWereMet(); err != nil {
@@ -193,13 +197,15 @@ func TestSQLPerf1206bChainGraphSkipsPureDependencyAndBatchesAt40Nodes80Edges(t *
 	}
 
 	db, mock := deletedTaskTestDB(t)
-	// 90 nodes batched at 40 -> 3 statements: 40 + 40 + 10 (never 204 rows from the 114 skipped dependency findings).
-	mock.ExpectExec(`INSERT INTO "finding_chain_nodes"`).WillReturnResult(sqlmock.NewResult(0, 40))
-	mock.ExpectExec(`INSERT INTO "finding_chain_nodes"`).WillReturnResult(sqlmock.NewResult(0, 40))
-	mock.ExpectExec(`INSERT INTO "finding_chain_nodes"`).WillReturnResult(sqlmock.NewResult(0, 10))
-
-	// 60 edges batched at 80 -> 1 statement: 60.
-	mock.ExpectExec(`INSERT INTO "finding_chain_edges"`).WillReturnResult(sqlmock.NewResult(0, 60))
+	// 90 nodes and 60 edges batched by chainGraphNodeInsertBatchSize / chainGraphEdgeInsertBatchSize (never 204 rows from the 114 skipped dependency findings).
+	for rem := 90; rem > 0; rem -= chainGraphNodeInsertBatchSize {
+		chunk := min(rem, chainGraphNodeInsertBatchSize)
+		mock.ExpectExec(`INSERT INTO "finding_chain_nodes"`).WillReturnResult(sqlmock.NewResult(0, int64(chunk)))
+	}
+	for rem := 60; rem > 0; rem -= chainGraphEdgeInsertBatchSize {
+		chunk := min(rem, chainGraphEdgeInsertBatchSize)
+		mock.ExpectExec(`INSERT INTO "finding_chain_edges"`).WillReturnResult(sqlmock.NewResult(0, int64(chunk)))
+	}
 
 	persistFindingChainGraphsBatch(context.Background(), db, "task-1206b", findings)
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -305,12 +311,12 @@ func TestSQLPerf1206bPreviousScanHealthInputAvoidsSelectStarAndPreservesCrossMod
 	rows := sqlmock.NewRows([]string{
 		"id", "project_id", "scan_type", "status", "phase", "error_msg",
 		"created_at", "updated_at", "started_at", "completed_at", "deleted_at",
-		"snapshot_json", "quality_metrics_json",
+		"quality_metrics_json",
 	}).
-		AddRow("prior-crashed", "proj-model", "agent", "completed_with_warnings", "warning", "LLM request failed", started1, finished1, started1, finished1, nil, `{"llm":{"model":"deepseek-v3.2"}}`, degradedMetrics).
-		AddRow("prior-healthy", "proj-model", "agent", "completed", "completed", "", started2, finished2, started2, finished2, nil, `{"llm":{"model":"deepseek-v3.2","analyzer_model":"deepseek-v3.2"}}`, healthyMetrics)
+		AddRow("prior-crashed", "proj-model", "agent", "completed_with_warnings", "warning", "LLM request failed", started1, finished1, started1, finished1, nil, degradedMetrics).
+		AddRow("prior-healthy", "proj-model", "agent", "completed", "completed", "", started2, finished2, started2, finished2, nil, healthyMetrics)
 
-	mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+	mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 		WithArgs("proj-model", "agent", "cur-v4", created, "completed", "completed_with_warnings", 10).
 		WillReturnRows(rows)
 
@@ -319,8 +325,11 @@ func TestSQLPerf1206bPreviousScanHealthInputAvoidsSelectStarAndPreservesCrossMod
 		WillReturnRows(sqlmock.NewRows([]string{"id", "scan_task_id", "file_path", "line_number", "cwe", "status", "verification_status"}))
 	mock.ExpectQuery(`^SELECT \* FROM "agent_checkpoints"`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
-	mock.ExpectQuery(`^SELECT "agent_name","event_type","status","created_at" FROM "agent_events"`).
-		WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "created_at"}))
+	mock.ExpectQuery(`^SELECT "agent_name","event_type","status","metadata_json","created_at" FROM "agent_events"`).
+		WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "metadata_json", "created_at"}))
+	mock.ExpectQuery(`^SELECT "snapshot_json" FROM "scan_tasks" WHERE id = \$1 LIMIT \$2$`).
+		WithArgs("prior-healthy", 1).
+		WillReturnRows(sqlmock.NewRows([]string{"snapshot_json"}).AddRow(`{"llm":{"model":"deepseek-v3.2","analyzer_model":"deepseek-v3.2"}}`))
 
 	previous := previousScanHealthInput(db, curTask)
 	if err := mock.ExpectationsWereMet(); err != nil {

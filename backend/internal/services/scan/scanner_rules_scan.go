@@ -8,6 +8,31 @@ import (
 	"github.com/aicr/platform/internal/models"
 )
 
+const (
+	BuiltinNoSQLInjectionPattern = `(?i)(?:(?:findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|updateMany|deleteOne|deleteMany|aggregate)\s*\([\s\S]{0,220}?(?:\b(?:req\.(?:body|query)|request\.|c\.Query\s*\(|r\.URL\.Query\s*\()|\$where|\$regex)|\.(?:where|equals)\s*\([^\r\n;]{0,160}\b(?:req\.(?:query|body)|request\.)|\b(?:const|let|var)\s*\{[^};]{1,160}\}\s*=\s*req\.(?:body|query)\b[\s\S]{0,360}?\b(?:findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|deleteOne)\s*\(\s*\{[^}){]{0,120}\b(?:user|_id|id|email|username|token|resetToken|filter)\s*:)`
+	BuiltinMassAssignmentPattern = `(?i)(?:(?:Object\.assign|_\.merge|BeanUtils\.copyProperties|Model\(\*\*|serializer\.save\s*\(|fill\s*\(|assign_attributes)\s*[^\r\n;]{0,180}\b(?:req\.body|request\.(?:body|POST|data|json)|\$request->(?:all|input)\s*\(|params\.permit!)|(?:\b(?-i:[A-Z])[\w$]*|\bModel)\s*\.\s*(?:create|insertMany)\s*\(\s*(?:\{\s*\.\.\.req\.body|req\.body)\b|\bnew\s+(?:(?-i:[A-Z])[\w$]*|Model)\s*\(\s*(?:\{\s*\.\.\.req\.body|req\.body)\b|(?:\b(?-i:[A-Z])[\w$]*|\bModel)\s*\.\s*(?:findOneAndUpdate|findByIdAndUpdate|updateOne|updateMany)\s*\(\s*\{[^}]*\}\s*,\s*(?:\{\s*\.\.\.req\.body|req\.body)\b)`
+)
+
+var (
+	nosqlMultilineDestructMatchRE = regexp.MustCompile(`(?i)^\s*(?:const|let|var)\s*\{[\s\S]*?\}\s*=\s*(?:req|request)\.(?:body|query)\b`)
+	nosqlSinkAnchorInMatchRE      = regexp.MustCompile(`(?i)\b(?:findOneAndUpdate|findOneAndDelete|findOneAndRemove|findOne|findById|find|countDocuments|updateOne|updateMany|deleteOne|deleteMany|aggregate)\s*\(`)
+)
+
+func anchorRuleMatchOffset(region, normalizedCWE, ruleName string, start, end int) int {
+	if start < 0 || end <= start || end > len(region) {
+		return start
+	}
+	if normalizedCWE == "CWE-943" || strings.EqualFold(strings.TrimSpace(ruleName), "NoSQL query injection") {
+		matched := region[start:end]
+		if strings.Contains(matched, "\n") && nosqlMultilineDestructMatchRE.MatchString(matched) {
+			if locs := nosqlSinkAnchorInMatchRE.FindAllStringIndex(matched, -1); len(locs) > 0 {
+				return start + locs[len(locs)-1][0]
+			}
+		}
+	}
+	return start
+}
+
 // scanFileWithRules 使用规则扫描单个文件
 func scanFileWithRules(filePath, realFilePath, content string, rules []models.AuditRule) []models.Finding {
 	var findings []models.Finding
@@ -39,7 +64,9 @@ func scanFileWithRules(filePath, realFilePath, content string, rules []models.Au
 			continue
 		}
 
-		matches := re.FindAllStringIndex(ruleOperationRegions(filePath, content, executable, normalizeCWEValue(rule.CWE)), -1)
+		normalizedCWE := normalizeCWEValue(rule.CWE)
+		region := ruleOperationRegions(filePath, content, executable, normalizedCWE)
+		matches := re.FindAllStringIndex(region, -1)
 		if len(matches) == 0 {
 			continue
 		}
@@ -49,10 +76,11 @@ func scanFileWithRules(filePath, realFilePath, content string, rules []models.Au
 			if len(loc) != 2 {
 				continue
 			}
-			if nonExecutableRuleMatch(filePath, content, executable, normalizeCWEValue(rule.CWE), loc[0]) {
+			anchorOffset := anchorRuleMatchOffset(region, normalizedCWE, rule.Name, loc[0], loc[1])
+			if nonExecutableRuleMatch(filePath, content, executable, normalizedCWE, anchorOffset) {
 				continue
 			}
-			line := lineForOffset(offsets, loc[0])
+			line := lineForOffset(offsets, anchorOffset)
 			if line < 1 || line > len(lines) || shouldSkipSinkDiscoveryLine(lines[line-1]) {
 				continue
 			}

@@ -246,6 +246,9 @@ func runAIAgentScanWithActiveConfig(db *gorm.DB, task *models.ScanTask, rootPath
 			}
 		}
 	}
+	if resumeAgent == "" {
+		seedFindings = injectBaselineConfirmedRegressionSeeds(db, task, rootPath, files, seedFindings, semanticIndex)
+	}
 	// Tool triage: unverified secrets go to model review, unreachable/dev-only
 	// dependency advisories become component risks, Trivy lines are folded.
 	var toolTriageCounts map[string]int
@@ -2085,4 +2088,217 @@ func computedAgentFindingCandidateID(finding ai.FindingInput) string {
 	}, "|")
 	digest := sha256.Sum256([]byte(identity))
 	return fmt.Sprintf("aicr-%x", digest[:10])
+}
+
+func sameBaselineVulnerabilityFamily(a, b models.Finding) bool {
+	keyA, _ := findingTaxonomy(a)
+	keyB, _ := findingTaxonomy(b)
+	if keyA != "" && keyA == keyB {
+		return true
+	}
+	cwesA := extractReviewKnowledgeCWEs(a.CWE, a.Title, a.Category, a.FindingMetadata)
+	cwesB := extractReviewKnowledgeCWEs(b.CWE, b.Title, b.Category, b.FindingMetadata)
+	_, ok := reviewKnowledgeSameCWEFamily(cwesA, cwesB)
+	return ok
+}
+
+func loadHealthyBaselineConfirmedFindings(db *gorm.DB, task *models.ScanTask) (string, []models.Finding) {
+	if db == nil || task == nil || strings.TrimSpace(task.ProjectID) == "" {
+		return "", nil
+	}
+	query := db.Select(scanHealthPriorTaskColumns).
+		Where("project_id = ? AND scan_type = ? AND id <> ? AND status IN ?",
+			task.ProjectID, firstNonEmpty(task.ScanType, "agent"), task.ID, []string{"completed", "completed_with_warnings"})
+	if !task.CreatedAt.IsZero() {
+		query = query.Where("created_at < ?", task.CreatedAt)
+	}
+	var priors []models.ScanTask
+	if err := query.Order("created_at DESC").Limit(10).Find(&priors).Error; err != nil || len(priors) == 0 {
+		return "", nil
+	}
+	var chosen *models.ScanTask
+	for i := range priors {
+		prior := &priors[i]
+		if healthy, decided := priorTaskHealthyFromMetrics(*prior); decided {
+			if healthy {
+				chosen = prior
+				break
+			}
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(prior.Status), "completed") && !taskHasBaselineExecutionDegradation(*prior) {
+			chosen = prior
+			break
+		}
+	}
+	if chosen == nil {
+		return "", nil
+	}
+	var baselineFindings []models.Finding
+	if err := db.Select(scanHealthFindingColumns).
+		Where("project_id = ? AND scan_task_id = ? AND (verification_status = ? OR status = ?)",
+			chosen.ProjectID, chosen.ID, "confirmed", "confirmed").
+		Find(&baselineFindings).Error; err != nil {
+		return "", nil
+	}
+	return chosen.ID, baselineFindings
+}
+
+func buildBaselineConfirmedRegressionSeeds(
+	task *models.ScanTask,
+	rootPath string,
+	files []string,
+	existingSeeds []models.Finding,
+	baselineFindings []models.Finding,
+) []models.Finding {
+	if task == nil || strings.TrimSpace(rootPath) == "" || len(files) == 0 || len(baselineFindings) == 0 {
+		return nil
+	}
+	type resolvedFileEntry struct {
+		displayPath string
+		absPath     string
+	}
+	byExact := make(map[string]resolvedFileEntry, len(files))
+	byStrippedTop := make(map[string][]resolvedFileEntry, len(files))
+	for _, absFile := range files {
+		disp := relativeDisplayPath(rootPath, absFile)
+		norm := normalizeRelativePath(disp)
+		if norm == "" {
+			continue
+		}
+		entry := resolvedFileEntry{displayPath: disp, absPath: absFile}
+		byExact[strings.ToLower(norm)] = entry
+		if slash := strings.IndexByte(norm, '/'); slash > 0 && slash+1 < len(norm) {
+			sub := strings.ToLower(norm[slash+1:])
+			byStrippedTop[sub] = append(byStrippedTop[sub], entry)
+		}
+	}
+	resolveBaselineFile := func(fp string) (resolvedFileEntry, bool) {
+		norm := normalizeRelativePath(fp)
+		if norm == "" {
+			return resolvedFileEntry{}, false
+		}
+		lower := strings.ToLower(norm)
+		if entry, ok := byExact[lower]; ok {
+			return entry, true
+		}
+		if slash := strings.IndexByte(lower, '/'); slash > 0 && slash+1 < len(lower) {
+			sub := lower[slash+1:]
+			if entry, ok := byExact[sub]; ok {
+				return entry, true
+			}
+			if list := byStrippedTop[sub]; len(list) == 1 {
+				return list[0], true
+			}
+		}
+		if list := byStrippedTop[lower]; len(list) == 1 {
+			return list[0], true
+		}
+		return resolvedFileEntry{}, false
+	}
+
+	var injected []models.Finding
+	allExisting := append([]models.Finding(nil), existingSeeds...)
+	for _, bf := range baselineFindings {
+		if normalizeAgentVerificationStatus(bf.VerificationStatus) == "rejected" ||
+			strings.EqualFold(strings.TrimSpace(bf.Status), "false_positive") ||
+			strings.EqualFold(strings.TrimSpace(bf.Status), "ignored") {
+			continue
+		}
+		if normalizeAgentVerificationStatus(bf.VerificationStatus) != "confirmed" &&
+			!strings.EqualFold(strings.TrimSpace(bf.Status), "confirmed") {
+			continue
+		}
+		if bf.LineNumber <= 0 || isPersistenceLockfileOrManifestPath(bf.FilePath) || isExternalToolScanner(bf.Scanner) {
+			continue
+		}
+		targetFile, ok := resolveBaselineFile(bf.FilePath)
+		if !ok {
+			continue
+		}
+		targetNorm := strings.ToLower(normalizeRelativePath(targetFile.displayPath))
+		alreadyCovered := false
+		for _, seed := range allExisting {
+			seedNorm := strings.ToLower(normalizeRelativePath(seed.FilePath))
+			if seedNorm != targetNorm && !coveragePathsOverlap(seedNorm, targetNorm) {
+				continue
+			}
+			if absHealthDelta(seed.LineNumber-bf.LineNumber) <= 15 && sameBaselineVulnerabilityFamily(seed, bf) {
+				alreadyCovered = true
+				break
+			}
+		}
+		if alreadyCovered {
+			continue
+		}
+		raw, reason := readAuditableSource(targetFile.absPath)
+		if reason != "" {
+			continue
+		}
+		content := string(raw)
+		lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+		if bf.LineNumber > len(lines) {
+			continue
+		}
+		snippet, snippetEnd := codeSnippet(lines, bf.LineNumber, 3)
+		functionCode := hydratedSinkFunctionCode(targetFile.displayPath, targetFile.absPath, content, lines, bf.LineNumber)
+		metaJSON, _ := json.Marshal(map[string]interface{}{
+			"baseline_regression_seed": map[string]interface{}{
+				"prior_task_id": bf.ScanTaskID,
+				"prior_line":    bf.LineNumber,
+				"prior_cwe":     normalizeCWEValue(bf.CWE),
+			},
+		})
+		candidate := models.Finding{
+			ScanTaskID:         task.ID,
+			ProjectID:          task.ProjectID,
+			FilePath:           targetFile.displayPath,
+			LineNumber:         bf.LineNumber,
+			EndLine:            max(bf.LineNumber, snippetEnd),
+			Severity:           normalizeRuleSeverity(bf.Severity),
+			Dimension:          firstNonEmpty(bf.Dimension, "security"),
+			Category:           firstNonEmpty(bf.Category, bf.Title),
+			Title:              firstNonEmpty(bf.Title, bf.Category),
+			VulnerabilityType:  bf.VulnerabilityType,
+			CWE:                normalizeCWEValue(bf.CWE),
+			Scanner:            "baseline_regression_seed",
+			Description:        fmt.Sprintf("历史健康基线曾在 %s:%d 确认同类问题（%s）。本候选作为未验证回归种子送审，请仅依据当前真实源码独立验证可达性、可控性与防护有效性；若代码已修复或存在确凿反例请直接判为 rejected。", targetFile.displayPath, bf.LineNumber, firstNonEmpty(normalizeCWEValue(bf.CWE), bf.Title)),
+			CodeSnippet:        snippet,
+			FunctionCode:       functionCode,
+			FindingMetadata:    string(metaJSON),
+			Status:             "open",
+			Confidence:         0.58,
+			VerificationStatus: "unverified",
+			VerificationReason: "Baseline confirmed regression seed; Analyzer/Confirmer must independently re-verify or refute against current source.",
+		}
+		candidate.ChainNodes = ensureFindingChainNodes(candidate)
+		injected = append(injected, candidate)
+		allExisting = append(allExisting, candidate)
+	}
+	return injected
+}
+
+func injectBaselineConfirmedRegressionSeeds(
+	db *gorm.DB,
+	task *models.ScanTask,
+	rootPath string,
+	files []string,
+	seedFindings []models.Finding,
+	semanticIndex *repositorySemanticIndex,
+) []models.Finding {
+	priorTaskID, baselineFindings := loadHealthyBaselineConfirmedFindings(db, task)
+	if len(baselineFindings) == 0 {
+		return seedFindings
+	}
+	injected := buildBaselineConfirmedRegressionSeeds(task, rootPath, files, seedFindings, baselineFindings)
+	if len(injected) == 0 {
+		return seedFindings
+	}
+	injected = enrichFindingsWithCodeSAG(db, task, rootPath, injected, semanticIndex)
+	log.Printf("[Scan %s] injected %d baseline confirmed regression seed(s) from healthy baseline %s", task.ID, len(injected), priorTaskID)
+	recordAgentCheckpoint(db, task.ID, "baseline_regression_seed", "Baseline Confirmed Regression Seeds", "preparation", len(injected), map[string]interface{}{
+		"prior_task_id":  priorTaskID,
+		"injected_seeds": len(injected),
+	})
+	return append(seedFindings, injected...)
 }

@@ -187,7 +187,7 @@ func TestScanHealthComparesWithAClearedPreviousScan(t *testing.T) {
 			deletedAt, n = cleared, 2
 			args = append([]driver.Value{finished}, args...)
 		}
-		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","snapshot_json","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
+		mock.ExpectQuery(`^SELECT "id","project_id","scan_type","status","phase","error_msg","created_at","updated_at","started_at","completed_at","deleted_at","quality_metrics_json" FROM "scan_tasks" WHERE [^"]*ORDER BY created_at DESC LIMIT \$7$`).
 			WithArgs("proj", "agent", "cur", created, "completed", "completed_with_warnings", 10).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "project_id", "scan_type", "status", "created_at", "completed_at", "deleted_at"}).
 				AddRow("prev", "proj", "agent", "completed_with_warnings", finished.Add(-4*time.Hour), finished, deletedAt))
@@ -196,8 +196,11 @@ func TestScanHealthComparesWithAClearedPreviousScan(t *testing.T) {
 				AddRow("f1", "prev", "src/a.js", 3, "CWE-639", "false_positive", "rejected"))
 		mock.ExpectQuery(`^SELECT \* FROM "agent_checkpoints" ` + where("agent_checkpoints", fmt.Sprintf(`task_id = \$%d AND agent_name IN \(\$%d,\$%d,\$%d\)`, n, n+1, n+2, n+3)) + ` ORDER BY created_at ASC$`).
 			WillReturnRows(sqlmock.NewRows([]string{"id"}))
-		mock.ExpectQuery(`^SELECT "agent_name","event_type","status","created_at" FROM "agent_events" ` + where("agent_events", fmt.Sprintf(`task_id = \$%d`, n)) + `$`).
-			WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "created_at"}))
+		mock.ExpectQuery(`^SELECT "agent_name","event_type","status","metadata_json","created_at" FROM "agent_events" ` + where("agent_events", fmt.Sprintf(`task_id = \$%d`, n)) + `$`).
+			WillReturnRows(sqlmock.NewRows([]string{"agent_name", "event_type", "status", "metadata_json", "created_at"}))
+		mock.ExpectQuery(`^SELECT "snapshot_json" FROM "scan_tasks" WHERE id = \$1 LIMIT \$2$`).
+			WithArgs("prev", 1).
+			WillReturnRows(sqlmock.NewRows([]string{"snapshot_json"}).AddRow("{}"))
 		previous := previousScanHealthInput(db, task)
 		if err := mock.ExpectationsWereMet(); err != nil {
 			t.Fatalf("hidden=%v: %v", hidden, err)

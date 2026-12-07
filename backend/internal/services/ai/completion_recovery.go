@@ -19,6 +19,7 @@ const CompletionRecoveryPolicy = "sec-completion-recovery-v14-escalate-to-standa
 const (
 	completionRecoveryStateLimit     = 4096
 	completionRecoveryStateTTL       = 12 * time.Hour
+	adaptiveThinkingStateTTL         = 30 * time.Minute
 	adaptiveThinkingDisableThreshold = 2
 )
 
@@ -61,7 +62,7 @@ func adaptiveThinkingConsecutiveCount(scope string) int {
 	if !ok {
 		return 0
 	}
-	if time.Since(state.updated) > completionRecoveryStateTTL {
+	if time.Since(state.updated) > adaptiveThinkingStateTTL {
 		delete(adaptiveThinkingStates.entries, scope)
 		return 0
 	}
@@ -76,7 +77,7 @@ func recordAdaptiveThinkingExhaustion(scope string) int {
 	defer adaptiveThinkingStates.Unlock()
 	now := time.Now()
 	for key, entry := range adaptiveThinkingStates.entries {
-		if now.Sub(entry.updated) > completionRecoveryStateTTL {
+		if now.Sub(entry.updated) > adaptiveThinkingStateTTL {
 			delete(adaptiveThinkingStates.entries, key)
 		}
 	}
@@ -97,18 +98,11 @@ func recordAdaptiveThinkingExhaustion(scope string) int {
 }
 
 func resetAdaptiveThinkingExhaustion(scope string, force bool) {
-	if scope == "" {
+	if scope == "" || !force {
 		return
 	}
 	adaptiveThinkingStates.Lock()
 	defer adaptiveThinkingStates.Unlock()
-	state, ok := adaptiveThinkingStates.entries[scope]
-	if !ok {
-		return
-	}
-	if !force && state.consecutiveEmpty >= adaptiveThinkingDisableThreshold {
-		return
-	}
 	delete(adaptiveThinkingStates.entries, scope)
 }
 

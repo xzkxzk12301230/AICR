@@ -403,9 +403,9 @@ func TestScan1122PromptBudgetConditionalDirectivesAndCompactReview(t *testing.T)
 	})
 
 	t.Run("compact mode still preserves RequestedAgain already_provided_source", func(t *testing.T) {
-		msgs := businessChainMessagesWithLookupReview(job, packet, nil, nil, nil, 19000, review, true)
+		msgs := businessChainMessagesWithLookupReview(job, packet, nil, nil, nil, 10000, review, true)
 		if strings.Contains(msgs[0].Content, "Independently audit this business chain") {
-			t.Fatalf("expected forced compact mode at budget 19000")
+			t.Fatalf("expected forced compact mode at budget 10000")
 		}
 		var payload struct {
 			Review BusinessChainLookupReview `json:"source_lookup_review"`

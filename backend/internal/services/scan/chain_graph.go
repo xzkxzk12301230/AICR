@@ -198,8 +198,8 @@ func normalizeChainGraphRole(role string, index, total int) string {
 }
 
 const (
-	chainGraphNodeInsertBatchSize = 40
-	chainGraphEdgeInsertBatchSize = 80
+	chainGraphNodeInsertBatchSize = 15
+	chainGraphEdgeInsertBatchSize = 15
 )
 
 func isDependencyManifestChainPath(filePath string) bool {

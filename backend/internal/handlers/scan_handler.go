@@ -102,6 +102,8 @@ func (h *Handler) ListScans(c *gin.Context) {
 	listQuery := query.Session(&gorm.Session{})
 	if optionsView {
 		listQuery = listQuery.Select(lightweightScanOptionsSelectColumns)
+	} else {
+		listQuery = listQuery.Omit("snapshot_json", "benchmark_metrics_json", "quality_metrics_json", "config")
 	}
 	if err := listQuery.
 		Order("scan_tasks.created_at DESC").
@@ -258,6 +260,8 @@ func (h *Handler) GetScan(c *gin.Context) {
 			return db.Select("id", "task_id", "agent_id", "agent_name", "phase", "iteration", "created_at", "updated_at").
 				Order("created_at DESC").Limit(20)
 		})
+	} else {
+		query = query.Omit("snapshot_json", "benchmark_metrics_json", "config")
 	}
 	if err := query.First(&task, "id = ?", id).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "not_found"})

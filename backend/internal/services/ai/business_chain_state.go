@@ -2,7 +2,9 @@ package ai
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 )
@@ -178,11 +180,15 @@ func (a *businessChainBudgetAdapter) PromptBudget() PromptBudget {
 	return AdapterPromptBudget(a.LLMAdapter)
 }
 
+func (a *businessChainBudgetAdapter) remainingBudget() int {
+	return max(0, a.effectiveLimits().MaxReservedTokens-a.result.ReservedTokens)
+}
+
 // Plan against the same hard reservation enforced before each physical call.
 // Keep completion capacity intact; trim navigation overhead before source.
 func (a *businessChainBudgetAdapter) remainingInputBudget() int {
 	b := AdapterPromptBudget(a.LLMAdapter)
-	return max(0, min(b.MaxInput, a.effectiveLimits().MaxReservedTokens-a.result.ReservedTokens-b.MaxOutput))
+	return max(0, min(b.MaxInput, a.remainingBudget()-b.MaxOutput))
 }
 func (a *businessChainBudgetAdapter) Chat(ctx context.Context, messages []Message) (string, error) {
 	if a.LLMAdapter == nil {
@@ -247,6 +253,21 @@ func businessChainRequestFailure(err error) string {
 // a reply that spends the entire allowance on reasoning. Every recovery call
 // still passes through the durable physical-attempt/token budget above.
 func chatBusinessChainObserved(ctx context.Context, llm LLMAdapter, messages []Message) (string, error, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	meta := llmRequestMetadata(ctx)
+	if meta.PromptPrefixTokens == 0 && len(messages) > 0 {
+		if prefix := businessChainPromptPrefix(messages); prefix != "" {
+			sum := sha256.Sum256([]byte(prefix))
+			meta.PromptPrefixTokens = EstimateTextTokens(prefix)
+			meta.PromptPrefixHash = fmt.Sprintf("%x", sum[:6])
+			if meta.Stage == "" {
+				meta.Stage = "business_chain_audit"
+			}
+			ctx = WithLLMRequestMetadata(ctx, meta)
+		}
+	}
 	return chatWithCompletionRecoveryObserved(ctx, llm, messages, ChatWithTransientRetry)
 }
 

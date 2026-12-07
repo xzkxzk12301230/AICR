@@ -178,7 +178,7 @@ func auditInfoLookupKey(verdict, sig string, exact bool, srcFP, candFP, ruleVer 
 	return strings.Join([]string{"0", verdict, sig}, "\x00")
 }
 
-const auditInfoInsertBatchSize = 40
+const auditInfoInsertBatchSize = 15
 
 func persistFindingsAuditInfoBatch(ctx context.Context, db *gorm.DB, task *models.ScanTask, findings []models.Finding) {
 	if db == nil || task == nil || len(findings) == 0 || strings.TrimSpace(task.ProjectID) == "" {

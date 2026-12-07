@@ -265,8 +265,8 @@ func TestChainNav1206bCrossRoundCompactedEvidenceIDResolution(t *testing.T) {
 				}
 			}
 			compactedOutObserved = true
-			if !strings.Contains(messages[0].Content, round1ID) {
-				t.Fatalf("expected cumulative ALREADY SUPPLIED SOURCE MANIFEST to retain compacted %s", round1ID)
+			if !strings.Contains(messages[1].Content, round1ID) || strings.Contains(messages[0].Content, round1ID) {
+				t.Fatalf("expected cumulative ALREADY SUPPLIED SOURCE MANIFEST in user payload (not invariant system prompt) to retain compacted %s", round1ID)
 			}
 			checks := make([]BusinessChainCheck, 0, len(businessChainDimensions))
 			for _, dim := range businessChainDimensions {

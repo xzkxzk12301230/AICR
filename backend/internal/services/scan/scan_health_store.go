@@ -23,12 +23,13 @@ func HealthCheckpointAgentNames() []string {
 }
 
 // scanHealthPriorTaskColumns projects only the ScanTask header and lightweight
-// snapshot/health columns needed to select and compare a baseline scan,
-// avoiding multi-hundred-KB benchmark_metrics_json and config blobs across 10 rows.
+// health columns needed to select a baseline scan, omitting snapshot_json,
+// benchmark_metrics_json, and config TOAST blobs across the 10 candidate rows.
+// Only the single selected baseline row fetches snapshot_json by primary key.
 var scanHealthPriorTaskColumns = []string{
 	"id", "project_id", "scan_type", "status", "phase", "error_msg",
 	"created_at", "updated_at", "started_at", "completed_at", "deleted_at",
-	"snapshot_json", "quality_metrics_json",
+	"quality_metrics_json",
 }
 
 // scanHealthFindingColumns projects only the lightweight Finding columns read
@@ -47,10 +48,20 @@ func loadScanHealthInput(db *gorm.DB, task models.ScanTask, findings []models.Fi
 	if err := db.Where("task_id = ? AND agent_name IN ?", task.ID, healthCheckpointAgents).Order("created_at ASC").Find(&input.Checkpoints).Error; err != nil {
 		log.Printf("[Scan health] task=%s load checkpoints failed: %v", task.ID, err)
 	}
-	if err := db.Select("agent_name", "event_type", "status", "created_at").Where("task_id = ?", task.ID).Find(&input.Events).Error; err != nil {
+	if err := db.Select("agent_name", "event_type", "status", "metadata_json", "created_at").Where("task_id = ?", task.ID).Find(&input.Events).Error; err != nil {
 		log.Printf("[Scan health] task=%s load events failed: %v", task.ID, err)
 	}
 	return input
+}
+
+func populatePriorTaskSnapshot(db *gorm.DB, prior *models.ScanTask) {
+	if db == nil || prior == nil || strings.TrimSpace(prior.ID) == "" || strings.TrimSpace(prior.SnapshotJSON) != "" {
+		return
+	}
+	var snapRow models.ScanTask
+	if err := db.Unscoped().Select("snapshot_json").Where("id = ?", prior.ID).Limit(1).Find(&snapRow).Error; err == nil {
+		prior.SnapshotJSON = snapRow.SnapshotJSON
+	}
 }
 
 // previousScanHealthInput loads the project's previous finished scan of the
@@ -66,7 +77,11 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 		return nil
 	}
 	if len(priors) == 1 {
-		return loadPriorScanHealthCandidate(db, task, priors[0])
+		winner := loadPriorScanHealthCandidate(db, task, priors[0])
+		if winner != nil {
+			populatePriorTaskSnapshot(db, &winner.Task)
+		}
+		return winner
 	}
 
 	var fallbackLoaded *ScanHealthInput
@@ -77,6 +92,7 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 				continue
 			}
 			if candidate := loadPriorScanHealthCandidate(db, task, prior); candidate != nil {
+				populatePriorTaskSnapshot(db, &candidate.Task)
 				return candidate
 			}
 			continue
@@ -90,6 +106,7 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 			if candidate != nil {
 				before := collectScanHealthFacts(*candidate)
 				if isHealthyBaselineTask(prior, before.chains) {
+					populatePriorTaskSnapshot(db, &candidate.Task)
 					return candidate
 				}
 			}
@@ -97,9 +114,16 @@ func previousScanHealthInput(db *gorm.DB, task *models.ScanTask) *ScanHealthInpu
 	}
 
 	if fallbackTried {
+		if fallbackLoaded != nil {
+			populatePriorTaskSnapshot(db, &fallbackLoaded.Task)
+		}
 		return fallbackLoaded
 	}
-	return loadPriorScanHealthCandidate(db, task, priors[0])
+	winner := loadPriorScanHealthCandidate(db, task, priors[0])
+	if winner != nil {
+		populatePriorTaskSnapshot(db, &winner.Task)
+	}
+	return winner
 }
 
 func loadPriorScanHealthCandidate(db *gorm.DB, task *models.ScanTask, prior models.ScanTask) *ScanHealthInput {

@@ -74,6 +74,7 @@ type BusinessChainJob struct {
 	Entry             FunctionSecuritySummary `json:"entry"`
 	FunctionIDs       []string                `json:"function_ids"`
 	Gaps              []string                `json:"gaps,omitempty"`
+	RepositoryFacts   []string                `json:"repository_facts,omitempty"`
 }
 
 type BusinessChainPacket struct {
@@ -151,9 +152,10 @@ type BusinessChainLookupReview struct {
 }
 
 type BusinessChainProgress struct {
-	Planned, Completed, Failed, Active int
-	FindingsTotal                      int
-	Result                             BusinessChainResult
+	Planned, Completed, Failed, Active             int
+	ExecutionFailed, Inconclusive, ExternalBlocked int
+	FindingsTotal                                  int
+	Result                                         BusinessChainResult
 }
 
 var businessChainDimensions = []string{"object_ownership", "tenant_isolation", "amount_integrity", "state_transition", "idempotency", "transaction_boundary"}
@@ -388,6 +390,7 @@ func (a *ScannerAgent) auditBusinessChainsWithFatal(ctx context.Context, input A
 
 	results := make([]BusinessChainResult, len(input.BusinessChainJobs))
 	states := make([]*BusinessChainState, len(input.BusinessChainJobs))
+	finished := make([]bool, len(results))
 	jobs := make(chan int, len(results))
 	for i := range results {
 		jobs <- i
@@ -395,8 +398,30 @@ func (a *ScannerAgent) auditBusinessChainsWithFatal(ctx context.Context, input A
 	close(jobs)
 	var wg sync.WaitGroup
 	var mu sync.Mutex
-	completed, failed, active, findings := 0, 0, 0, 0
-	emit := func(result BusinessChainResult, starting bool) {
+	active, findings := 0, 0
+	summarizeFinished := func() (completed, failed, executionFailed, inconclusive, externalBlocked int) {
+		for idx := range results {
+			if !finished[idx] {
+				continue
+			}
+			r := results[idx]
+			if r.Status == "completed" {
+				completed++
+				continue
+			}
+			failed++
+			switch {
+			case isBusinessChainExternalBlockedResult(r):
+				externalBlocked++
+			case IsBusinessChainHardExecutionStop(businessChainPrimaryReason(r)):
+				executionFailed++
+			default:
+				inconclusive++
+			}
+		}
+		return
+	}
+	emit := func(index int, result BusinessChainResult, starting bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		if starting {
@@ -404,14 +429,24 @@ func (a *ScannerAgent) auditBusinessChainsWithFatal(ctx context.Context, input A
 		} else {
 			active--
 			findings += len(result.Findings)
-			if result.Status == "completed" {
-				completed++
-			} else {
-				failed++
+			if index >= 0 && index < len(results) {
+				results[index] = result
+				finished[index] = true
 			}
 		}
+		completed, failed, executionFailed, inconclusive, externalBlocked := summarizeFinished()
 		if input.BusinessChainProgress != nil {
-			input.BusinessChainProgress(BusinessChainProgress{Planned: len(results), Completed: completed, Failed: failed, Active: active, FindingsTotal: findings, Result: result})
+			input.BusinessChainProgress(BusinessChainProgress{
+				Planned:         len(results),
+				Completed:       completed,
+				Failed:          failed,
+				Active:          active,
+				ExecutionFailed: executionFailed,
+				Inconclusive:    inconclusive,
+				ExternalBlocked: externalBlocked,
+				FindingsTotal:   findings,
+				Result:          result,
+			})
 		}
 	}
 	for worker := 0; worker < min(max(1, input.WorkerLimit), len(results)); worker++ {
@@ -423,7 +458,7 @@ func (a *ScannerAgent) auditBusinessChainsWithFatal(ctx context.Context, input A
 					return
 				}
 				job := input.BusinessChainJobs[i]
-				emit(BusinessChainResult{JobID: job.ID, Status: "running"}, true)
+				emit(i, BusinessChainResult{JobID: job.ID, Status: "running"}, true)
 				result, cached := input.CompletedBusinessChains[job.ID]
 				var state *BusinessChainState
 				var jobFatalErr error
@@ -432,9 +467,8 @@ func (a *ScannerAgent) auditBusinessChainsWithFatal(ctx context.Context, input A
 				} else {
 					result.Calls = 0
 				}
-				results[i] = result
 				states[i] = state
-				emit(result, false)
+				emit(i, result, false)
 				if jobFatalErr != nil {
 					recordFatal(jobFatalErr)
 					return
@@ -484,21 +518,20 @@ func (a *ScannerAgent) auditBusinessChainsWithFatal(ctx context.Context, input A
 			states[i] = &updatedState
 			mu.Lock()
 			findings += len(drained.Findings) - len(results[i].Findings)
-			if drained.Status == "completed" && results[i].Status != "completed" {
-				if failed > 0 {
-					failed--
-				}
-				completed++
-			}
 			results[i] = drained
+			finished[i] = true
+			completed, failed, executionFailed, inconclusive, externalBlocked := summarizeFinished()
 			if input.BusinessChainProgress != nil {
 				input.BusinessChainProgress(BusinessChainProgress{
-					Planned:       len(results),
-					Completed:     completed,
-					Failed:        failed,
-					Active:        active,
-					FindingsTotal: findings,
-					Result:        drained,
+					Planned:         len(results),
+					Completed:       completed,
+					Failed:          failed,
+					Active:          active,
+					ExecutionFailed: executionFailed,
+					Inconclusive:    inconclusive,
+					ExternalBlocked: externalBlocked,
+					FindingsTotal:   findings,
+					Result:          drained,
 				})
 			}
 			mu.Unlock()
@@ -622,16 +655,22 @@ func (a *ScannerAgent) drainDeadLetterBusinessChainWithFatal(ctx context.Context
 			dimIssues = []string{invalidMsg}
 		}
 		if len(dimIssues) > 0 && ctx.Err() == nil && result.ProviderCalls < callAdapter.effectiveLimits().MaxProviderCalls {
-			repairMsgs := businessChainMessagesWithLookupReview(
-				job,
-				packet,
-				drainFeedback,
-				state.Continuations,
-				dimIssues[:min(12, len(dimIssues))],
-				callAdapter.remainingInputBudget(),
-				lookupReview,
-				true,
-			)
+			cappedIssues := dimIssues[:min(12, len(dimIssues))]
+			var repairMsgs []Message
+			if !parsed && strings.Contains(strings.Join(dimIssues, "\n"), "json_decode_error") && strings.Contains(response, "{") && strings.TrimSpace(response) != "" {
+				repairMsgs = businessChainSyntaxRepairMessages(job.ID, packet.RequestedDimensions, response, cappedIssues, packet.References...)
+			} else {
+				repairMsgs = businessChainMessagesWithLookupReview(
+					job,
+					packet,
+					drainFeedback,
+					state.Continuations,
+					cappedIssues,
+					callAdapter.remainingInputBudget(),
+					lookupReview,
+					true,
+				)
+			}
 			if EstimateMessageTokens(repairMsgs) <= callAdapter.remainingInputBudget() {
 				result.Repairs++
 				repairResp, repairErr, repairTrunc := chatBusinessChainObserved(drainCtx, callAdapter, repairMsgs)
@@ -837,24 +876,117 @@ func isBusinessChainDiscoveryRequestKind(kind string) bool {
 	}
 }
 
+const businessChainFinalRoundReserveTokens = 48000
+
+func isBusinessChainExternalBlockedResult(result BusinessChainResult) bool {
+	if result.Status == "completed" {
+		return false
+	}
+	if businessChainPrimaryReason(result) != "external_evidence" {
+		return false
+	}
+	if len(result.Checks) > 0 {
+		return result.ExternalUnknownChecks > 0 && result.ExternalUnknownChecks == businessChainUnknownCount(result.Checks)
+	}
+	return result.NextAction == "supply_external_evidence"
+}
+
+func jobOrPacketHasChainFact(job BusinessChainJob, packet BusinessChainPacket, token string) bool {
+	for _, group := range [][]string{job.RepositoryFacts, packet.RepositoryFacts, job.Gaps, packet.Gaps} {
+		for _, item := range group {
+			if strings.Contains(item, token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func applyEntryAndFactBusinessChainBounds(limits BusinessChainLimits, job BusinessChainJob, packet BusinessChainPacket) BusinessChainLimits {
+	if jobOrPacketHasChainFact(job, packet, "backend_route_absent_in_repo:") ||
+		jobOrPacketHasChainFact(job, packet, "unmounted_dead_code_in_repo") {
+		limits.MaxRounds = 1
+		limits.MaxCalls = min(limits.MaxCalls, 2)
+		return limits
+	}
+	if strings.EqualFold(strings.TrimSpace(job.Entry.EntryKind), "frontend_component") {
+		limits.MaxRounds = min(limits.MaxRounds, 4)
+		limits.MaxCalls = min(limits.MaxCalls, 6)
+	}
+	return limits
+}
+
+func businessChainMaxPhysicalCalls(limits BusinessChainLimits) int {
+	ceiling := limits.MaxCalls + 2
+	if limits.MaxRounds > 1 && limits.MaxCalls < 6 {
+		ceiling = max(6, ceiling)
+	}
+	return ceiling
+}
+
 func businessChainRefExplicitlyRequested(ref RepositorySourceReference, explicitRequests []EvidenceRequest) bool {
 	for _, q := range explicitRequests {
 		if isBusinessChainDiscoveryRequestKind(q.Kind) {
 			continue
 		}
 		qPath := strings.TrimSpace(q.FilePath)
-		if qPath == "" || chainPathMatches(ref.FilePath, qPath) {
+		if qPath == "" {
+			continue
+		}
+		if chainPathMatches(ref.FilePath, qPath) {
 			return true
 		}
 	}
 	return false
 }
 
+func explicitlyRepeatedSourceRefs(
+	refs []RepositorySourceReference,
+	explicitRequests []EvidenceRequest,
+	allSuppliedRefs []RepositorySourceReference,
+) []RepositorySourceReference {
+	if len(refs) == 0 || len(explicitRequests) == 0 {
+		return nil
+	}
+	var out []RepositorySourceReference
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		key := EvidenceReferenceFingerprint(ref)
+		if seen[key] {
+			continue
+		}
+		explicitSource := false
+		for _, q := range explicitRequests {
+			if !strings.EqualFold(strings.TrimSpace(q.Kind), "source") {
+				continue
+			}
+			qPath := strings.TrimSpace(q.FilePath)
+			if qPath == "" || !chainPathMatches(ref.FilePath, qPath) {
+				continue
+			}
+			if q.Line >= 1 && len(allSuppliedRefs) > 0 {
+				qEnd := max(q.Line, q.EndLine)
+				refEnd := max(ref.Line, ref.EndLine)
+				if qEnd < ref.Line || q.Line > refEnd {
+					continue
+				}
+			}
+			explicitSource = true
+			break
+		}
+		if explicitSource {
+			seen[key] = true
+			out = append(out, ref)
+		}
+	}
+	return out
+}
+
 func filterDiscoverySuppliedRequestedReferences(
 	refs []RepositorySourceReference,
 	explicitRequestedRefs []RepositorySourceReference,
 	explicitRequests []EvidenceRequest,
-	currentPacketRefs []RepositorySourceReference,
+	allSuppliedRefs []RepositorySourceReference,
 ) []RepositorySourceReference {
 	if len(refs) == 0 {
 		return refs
@@ -870,10 +1002,10 @@ func filterDiscoverySuppliedRequestedReferences(
 			filtered = append(filtered, ref)
 			continue
 		}
-		// Keep evicted references so packRecoveryEvidence can restore them into
-		// the prompt window, but drop references already present in the current
-		// packet that were only touched via directory/declaration discovery.
-		if !businessChainSourceIntervalSupplied(ref, currentPacketRefs) && !businessChainReferencePresent(ref, currentPacketRefs) {
+		// Drop references already supplied in this or earlier rounds (even if
+		// later evicted from the current prompt window) when they were only
+		// touched via directory/declaration discovery expansion.
+		if !businessChainSourceIntervalSupplied(ref, allSuppliedRefs) && !businessChainReferencePresent(ref, allSuppliedRefs) {
 			filtered = append(filtered, ref)
 		}
 	}
@@ -915,8 +1047,8 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 	packet := input.PrepareBusinessChain(ctx, job, max(256, budget.MaxInput*2/3))
 	initialPreparedRefs := append([]RepositorySourceReference(nil), packet.References...)
 	packet.Gaps = mergeUniqueFindingStrings(job.Gaps, packet.Gaps)
-	if len(input.RepositoryFacts) > 0 {
-		packet.RepositoryFacts = mergeUniqueFindingStrings(packet.RepositoryFacts, input.RepositoryFacts)
+	if len(job.RepositoryFacts) > 0 || len(input.RepositoryFacts) > 0 {
+		packet.RepositoryFacts = mergeUniqueFindingStrings(packet.RepositoryFacts, job.RepositoryFacts, input.RepositoryFacts)
 	}
 	sourceGaps := append([]string(nil), packet.Gaps...)
 	anchor := FindingInput{CandidateID: job.ID, FilePath: job.Entry.FilePath, LineNumber: job.Entry.Line, EvidenceRecovery: &EvidenceRecoveryTrace{}}
@@ -950,8 +1082,8 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		result.Gaps, result.Failure = nil, nil
 		result.NextAction = ""
 		packet, working, decisionReady = saved.Packet, saved.Working, saved.DecisionReady
-		if len(input.RepositoryFacts) > 0 {
-			packet.RepositoryFacts = mergeUniqueFindingStrings(packet.RepositoryFacts, input.RepositoryFacts)
+		if len(job.RepositoryFacts) > 0 || len(input.RepositoryFacts) > 0 {
+			packet.RepositoryFacts = mergeUniqueFindingStrings(packet.RepositoryFacts, job.RepositoryFacts, input.RepositoryFacts)
 		}
 		round, roundRepairs = saved.Round, saved.RoundRepairs
 		sourceGaps, feedback, feedbackSeen, continuations = saved.SourceGaps, saved.Feedback, saved.FeedbackSeen, saved.Continuations
@@ -977,6 +1109,8 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 			}
 		}
 	}
+	limits = applyEntryAndFactBusinessChainBounds(limits, job, packet)
+	maxPhysicalCalls := businessChainMaxPhysicalCalls(limits)
 	packet.BusinessInvariants = input.BusinessInvariants
 	packet.AllSuppliedReferences = allSuppliedRefs
 	deterministicTenantActive := ensureDeterministicBusinessChainChecks(&working, input, job, packet, allSuppliedRefs)
@@ -1030,8 +1164,8 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		}
 		drainTurn := false
 		drainReason := ""
-		if round >= limits.MaxRounds || (logicalCalls() >= limits.MaxCalls && !decisionReady) {
-			if lastRoundAddedFreshSource && !finalDrainUsed && !decisionReady {
+		if round >= limits.MaxRounds || ((logicalCalls() >= limits.MaxCalls || result.Calls >= maxPhysicalCalls) && !decisionReady) {
+			if lastRoundAddedFreshSource && !finalDrainUsed && !decisionReady && result.Calls < maxPhysicalCalls {
 				finalDrainUsed = true
 				drainTurn = true
 				if logicalCalls() >= limits.MaxCalls {
@@ -1039,7 +1173,7 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 				} else {
 					drainReason = "chain_round_limit"
 				}
-			} else if logicalCalls() >= limits.MaxCalls && !decisionReady {
+			} else if (logicalCalls() >= limits.MaxCalls || result.Calls >= maxPhysicalCalls) && !decisionReady {
 				result.Gaps = append(result.Gaps, "chain_request_budget")
 				return result, finalState
 			} else {
@@ -1051,7 +1185,9 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		deterministicTenantActive = ensureDeterministicBusinessChainChecks(&working, input, job, packet, allSuppliedRefs)
 		initialPending := pendingBusinessDimensions(working)
 		packet.RequestedDimensions = initialPending
-		finalRound := drainTurn || finalDrainUsed || round == limits.MaxRounds-1 || logicalCalls()+1 >= limits.MaxCalls
+		lowTokenReserve := callAdapter.remainingBudget() <= businessChainFinalRoundReserveTokens &&
+			(round > 0 || callAdapter.effectiveLimits().MaxReservedTokens > businessChainFinalRoundReserveTokens)
+		finalRound := drainTurn || finalDrainUsed || lowTokenReserve || round == limits.MaxRounds-1 || logicalCalls()+1 >= limits.MaxCalls || result.Calls+1 >= maxPhysicalCalls
 		messages := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
 		if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 			gap := "chain_input_limit"
@@ -1160,7 +1296,7 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 			}
 			decision, parsed, issues = evaluate(response, truncated)
 			remAfterSlice1 := pendingBusinessDimensions(working)
-			if ctx.Err() == nil && parsed && !truncated && len(remAfterSlice1) > 0 && len(remAfterSlice1) <= len(initialPending)-3 {
+			if ctx.Err() == nil && parsed && !truncated && result.Calls < maxPhysicalCalls && len(remAfterSlice1) > 0 && len(remAfterSlice1) <= len(initialPending)-3 {
 				packet.RequestedDimensions = remAfterSlice1
 				slice2Msgs := businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, nil, callAdapter.remainingInputBudget(), lookupReview, finalRound)
 				if EstimateMessageTokens(slice2Msgs) <= callAdapter.remainingInputBudget() {
@@ -1232,7 +1368,7 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		coordinateRetryUsed := false
 		syntaxRetryUsed := false
 		drainRepairUsed := false
-		for len(issues) > 0 && roundRepairs < 12 && (logicalCalls() < limits.MaxCalls || exemptSplitCalls || (drainTurn && !drainRepairUsed)) && ctx.Err() == nil {
+		for len(issues) > 0 && roundRepairs < 12 && result.Calls < maxPhysicalCalls && (logicalCalls() < limits.MaxCalls || exemptSplitCalls || (drainTurn && !drainRepairUsed)) && ctx.Err() == nil {
 			if drainTurn {
 				drainRepairUsed = true
 			}
@@ -1254,7 +1390,11 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 			}
 			packet.RequestedDimensions = pendingBusinessDimensions(working)
 			packet.RequestedDimensions = packet.RequestedDimensions[:min(repairWidth, len(packet.RequestedDimensions))]
-			messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, repairPrompts, callAdapter.remainingInputBudget(), lookupReview, finalRound || logicalCalls()+1 >= limits.MaxCalls)
+			if !parsed && !truncated && strings.Contains(beforeIssues, "json_decode_error") && strings.Contains(prevResponse, "{") && strings.TrimSpace(prevResponse) != "" {
+				messages = businessChainSyntaxRepairMessages(job.ID, packet.RequestedDimensions, prevResponse, repairPrompts, packet.References...)
+			} else {
+				messages = businessChainMessagesWithLookupReview(job, packet, withFailedLookupFeedback(feedback, failedLookups), continuations, repairPrompts, callAdapter.remainingInputBudget(), lookupReview, finalRound || logicalCalls()+1 >= limits.MaxCalls || result.Calls+1 >= maxPhysicalCalls)
+			}
 			if EstimateMessageTokens(messages) > callAdapter.remainingInputBudget() {
 				gap := "chain_repair_input_limit"
 				if callAdapter.remainingInputBudget() < budget.MaxInput {
@@ -1348,7 +1488,7 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		// A valid unknown verdict is not a retrieval plan. Give the model one
 		// bounded opportunity to name missing local source before stopping; it
 		// must leave external facts unknown instead of inventing a local target.
-		if !drainTurn && parsed && !truncated && len(issues) == 0 && businessChainHasUnknown(decision.Checks) && len(decision.Requests) == 0 && len(continuations) == 0 && !planRepairUsed && input.ResolveFindingEvidence != nil && logicalCalls() < limits.MaxCalls && ctx.Err() == nil && !externalOnly(decision.Checks) {
+		if !drainTurn && !lowTokenReserve && parsed && !truncated && len(issues) == 0 && businessChainHasUnknown(decision.Checks) && len(decision.Requests) == 0 && len(continuations) == 0 && !planRepairUsed && input.ResolveFindingEvidence != nil && logicalCalls() < limits.MaxCalls && result.Calls < maxPhysicalCalls && ctx.Err() == nil && !externalOnly(decision.Checks) {
 			planRepairUsed = true
 			working = nextBusinessChecks(working, false)
 			decisionReady = false
@@ -1402,6 +1542,8 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 				gap = "chain_output_truncated"
 				if result.ProviderCalls >= callAdapter.effectiveLimits().MaxProviderCalls {
 					gap = "chain_provider_request_budget"
+				} else if result.Calls >= maxPhysicalCalls {
+					gap = "chain_request_budget"
 				}
 				if gap == "chain_output_truncated" && deferAfterFailedReevaluation(gap) {
 					return result, finalState
@@ -1468,7 +1610,7 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		// once the audit cannot progress further; never for an unknown check.
 		candidateDeferred := sourceClosed && businessChainHasCandidate(decision.Checks) && len(decision.Findings) > 0
 		lastDeferrable = candidateDeferred
-		if drainTurn || finalDrainUsed || round >= limits.MaxRounds-1 || logicalCalls() >= limits.MaxCalls {
+		if drainTurn || finalDrainUsed || lowTokenReserve || round >= limits.MaxRounds-1 || logicalCalls() >= limits.MaxCalls || result.Calls >= maxPhysicalCalls {
 			if candidateDeferred {
 				completeBusinessChainWithDeferredRequests(&result, "candidate_verification_deferred")
 				return result, finalState
@@ -1476,7 +1618,9 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 			gap := "chain_round_limit"
 			if drainTurn && drainReason != "" {
 				gap = drainReason
-			} else if logicalCalls() >= limits.MaxCalls {
+			} else if lowTokenReserve {
+				gap = "chain_token_budget"
+			} else if logicalCalls() >= limits.MaxCalls || result.Calls >= maxPhysicalCalls {
 				gap = "chain_request_budget"
 			}
 			result.Gaps = append(result.Gaps, gap)
@@ -1570,7 +1714,7 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 			lookup.RequestedReferences,
 			explicitRequestedRefs,
 			explicitRequests,
-			packet.References,
+			allSuppliedRefs,
 		)
 		// The resolver normally filters Seen. Enforce progress here too, so a
 		// repeated source payload cannot keep the audit alive by itself.
@@ -1580,11 +1724,11 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 			key := EvidenceReferenceFingerprint(ref)
 			if !containsChainString(anchor.EvidenceRecovery.Seen, key) && !freshSeen[key] {
 				// Different page boundaries produce different fingerprints even
-				// when the exact lines are already in the current prompt. Keep
-				// the requested target for reconciliation without treating that
-				// re-presentation as new source or spending another full round,
-				// unless it only came from directory/declaration discovery expansion.
-				if businessChainSourceIntervalSupplied(ref, packet.References) {
+				// when the exact lines are already in the current/cumulative source.
+				// Keep explicitly requested targets for reconciliation without treating
+				// that re-presentation as new source or spending another full round.
+				if businessChainSourceIntervalSupplied(ref, packet.References) ||
+					(!businessChainRefExplicitlyRequested(ref, explicitRequests) && businessChainSourceIntervalSupplied(ref, allSuppliedRefs)) {
 					if businessChainRefExplicitlyRequested(ref, explicitRequests) {
 						lookup.RequestedReferences = append(lookup.RequestedReferences, ref)
 					}
@@ -1624,11 +1768,12 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		// claim that the current prompt still contains that source.
 		restored := !onlyAlreadySuppliedPointers && businessChainRestoredSource(lookup.RequestedReferences, packet.References, packed.References)
 		addedFreshSource := len(lookup.References) > 0 || restored
+		explicitRepeated := explicitlyRepeatedSourceRefs(lookup.RequestedReferences, explicitRequests, allSuppliedRefs)
 		if onlyAlreadySuppliedPointers && sourceClosed && len(lookup.Missing) == 0 && len(lookup.Continuations) == 0 {
 			step := &result.RecoverySteps[len(result.RecoverySteps)-1]
 			step.Outcome = "already_supplied_pointer"
 			step.SentReferences = len(packet.References)
-			review := BusinessChainLookupReview{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, Complete: true, RequestedAgain: businessChainSourceManifest(lookup.RequestedReferences), CurrentSource: businessChainSourceManifest(packet.References)}
+			review := BusinessChainLookupReview{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, Complete: true, RequestedAgain: businessChainSourceManifest(explicitRepeated), CurrentSource: businessChainSourceManifest(packet.References)}
 			result.LookupReviews = append(result.LookupReviews, review)
 			completeBusinessChainWithDeferredRequests(&result, "requested_source_already_supplied")
 			return result, finalState
@@ -1642,8 +1787,8 @@ func (a *ScannerAgent) auditBusinessChainWithStateCore(ctx context.Context, inpu
 		if restored {
 			result.RecoverySteps[len(result.RecoverySteps)-1].RestoredReferences = 1
 		}
-		reconcile := lookup.Complete && len(lookup.RequestedReferences) > 0 && !reconcileUsed && !addedFreshSource
-		review := BusinessChainLookupReview{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, Complete: lookup.Complete, Missing: append([]string(nil), lookup.Missing...), Provided: businessChainSourceManifest(lookup.References), RequestedAgain: businessChainSourceManifest(lookup.RequestedReferences), CurrentSource: businessChainSourceManifest(packed.References), Reconcile: reconcile}
+		reconcile := lookup.Complete && len(explicitRepeated) > 0 && !reconcileUsed && !addedFreshSource
+		review := BusinessChainLookupReview{LookupBatches: lookup.Batches, RequestStatuses: lookup.RequestStatuses, Round: round + 1, Requests: requests, Complete: lookup.Complete, Missing: append([]string(nil), lookup.Missing...), Provided: businessChainSourceManifest(lookup.References), RequestedAgain: businessChainSourceManifest(explicitRepeated), CurrentSource: businessChainSourceManifest(packed.References), Reconcile: reconcile}
 		packedView := businessChainSourceView(packed.References)
 		omittedSeen := map[string]bool{}
 		for _, ref := range append(append([]RepositorySourceReference(nil), lookup.References...), retained...) {
@@ -2166,6 +2311,7 @@ func retainBusinessChainCandidates(result *BusinessChainResult, decision busines
 		}
 		valid := true
 		for _, node := range check.Evidence {
+			alignBusinessChainBlankLineNode(&node, check.Reason, validationRefs)
 			valid = valid && resolveEvidenceNode(&node, validationRefs) && chainSourceQuote(node.FilePath, node.Line, node.Evidence, validationRefs)
 		}
 		if valid {
@@ -2189,6 +2335,7 @@ func retainBusinessChainCandidates(result *BusinessChainResult, decision busines
 		if IsNegativeFindingIdentity(finding.Title) || IsNegativeFindingIdentity(finding.Category) || IsNegativeFindingIdentity(finding.VulnerabilityType) {
 			continue
 		}
+		alignBusinessChainBlankLineFinding(&finding, validationRefs)
 		if !resolveFindingEvidenceID(&finding, validationRefs) {
 			continue
 		}
@@ -2470,6 +2617,7 @@ func validateBusinessChainChecks(checks []BusinessChainCheck, refs []RepositoryS
 			return false
 		}
 		for _, ref := range check.Evidence {
+			alignBusinessChainBlankLineNode(&ref, check.Reason, refs)
 			if !resolveEvidenceNode(&ref, refs) || !chainSourceQuote(ref.FilePath, ref.Line, ref.Evidence, refs) {
 				return false
 			}

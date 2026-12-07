@@ -176,6 +176,11 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 			findings[i] = applyBusinessInvariantResolution(findings[i], invDecision, matchedInvs)
 			continue
 		}
+		if normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "rejected" ||
+			strings.EqualFold(strings.TrimSpace(findings[i].Status), "false_positive") {
+			findings[i] = syncRejectedFindingEvidenceContract(findings[i])
+			continue
+		}
 		candidatePolicy := policy
 		candidatePolicy.AutoRejectUnproven = policy.autoRejectUnprovenForFinding(findings[i])
 		decision := evaluateFindingEvidenceContractWithPolicy(findings[i], candidatePolicy)
@@ -256,6 +261,55 @@ func applyFindingEvidenceContractWithPolicy(findings []models.Finding, policy fi
 		note := findingEvidenceContractNote(decision)
 		findings[i].Description = appendTextBlock(findings[i].Description, note)
 		findings[i].VerificationReason = appendTextBlock(findings[i].VerificationReason, note)
+		if normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "rejected" ||
+			strings.EqualFold(strings.TrimSpace(findings[i].Status), "false_positive") {
+			findings[i] = syncRejectedFindingEvidenceContract(findings[i])
+		}
+	}
+	return findings
+}
+
+const rejectedByCounterexampleReason = "独立审查已由源码反例或有效防护否证该候选"
+
+func syncRejectedFindingEvidenceContract(finding models.Finding) models.Finding {
+	statusLower := strings.ToLower(strings.TrimSpace(finding.Status))
+	if normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" && statusLower != "false_positive" {
+		return finding
+	}
+	finding.VerificationStatus = "rejected"
+	if statusLower != "ignored" {
+		finding.Status = "false_positive"
+	}
+	finding.IsVerified = false
+	finding.FixCode = ""
+	finding.MissingEvidence = "[]"
+	metadata := parseFindingObject(finding.FindingMetadata)
+	ec := map[string]interface{}{
+		"action":         "rejected_by_counterexample",
+		"reason":         rejectedByCounterexampleReason,
+		"missing":        make([]string, 0),
+		"evidence_grade": strings.TrimSpace(finding.EvidenceGrade),
+	}
+	metadata["evidence_contract"] = ec
+	if card, ok := metadata["decision_card"].(map[string]interface{}); ok && card != nil {
+		card["evidence_contract"] = ec
+		card["review_only"] = false
+		card["verdict"] = "rejected"
+		card["status"] = findingDecisionStatus(finding)
+		card["is_verified"] = false
+		card["missing_evidence"] = make([]string, 0)
+		metadata["decision_card"] = card
+	}
+	finding.FindingMetadata = marshalFindingObject(metadata)
+	return finding
+}
+
+func syncRejectedFindingsEvidenceContract(findings []models.Finding) []models.Finding {
+	for i := range findings {
+		if normalizeAgentVerificationStatus(findings[i].VerificationStatus) == "rejected" ||
+			strings.EqualFold(strings.TrimSpace(findings[i].Status), "false_positive") {
+			findings[i] = syncRejectedFindingEvidenceContract(findings[i])
+		}
 	}
 	return findings
 }
@@ -343,6 +397,20 @@ func evaluateFindingEvidenceContractWithPolicy(finding models.Finding, policy fi
 			Reason:        "sink discovery candidate was not proven by a source-backed confirmed flow",
 			Missing:       []string{"source-backed confirmed flow"},
 			ConfidenceCap: 0.35,
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(finding.Scanner), "baseline_regression_seed") &&
+		normalizeAgentVerificationStatus(finding.VerificationStatus) != "confirmed" {
+		if normalizeAgentVerificationStatus(finding.VerificationStatus) != "rejected" && findingHasAutomatedVerificationFailure(finding) {
+			return findingEvidenceDecision{Action: "review", Reason: "基线回归种子的自动重验尚未完成，不能在未复核前静默丢弃", Missing: []string{"automated_verification_incomplete"}, ConfidenceCap: 0.6}
+		}
+		if !findingHasExternalEvidenceGap(finding) {
+			return findingEvidenceDecision{
+				Action:        "false_positive",
+				Reason:        "baseline regression seed was not re-confirmed against current source",
+				Missing:       []string{"current-source re-confirmation"},
+				ConfidenceCap: 0.35,
+			}
 		}
 	}
 
@@ -1572,6 +1640,9 @@ func applyBusinessInvariantResolution(finding models.Finding, decision findingEv
 	}
 	finding.Description = appendTextBlock(finding.Description, note)
 	finding.VerificationReason = appendTextBlock(finding.VerificationReason, note)
+	if normalizeAgentVerificationStatus(finding.VerificationStatus) == "rejected" {
+		finding = syncRejectedFindingEvidenceContract(finding)
+	}
 	return finding
 }
 

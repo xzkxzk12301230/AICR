@@ -56,14 +56,66 @@ func clusterAnalyzerCandidates(findings []FindingInput) []FindingInput {
 	return clusters
 }
 
+func canonicalClusterTaxonomy(finding FindingInput) string {
+	cwe := strings.ToUpper(strings.TrimSpace(InferFindingCWE(finding)))
+	text := strings.ToLower(strings.Join([]string{
+		cwe,
+		finding.VulnerabilityType,
+		finding.Category,
+		finding.Title,
+		finding.ToolRuleID,
+	}, " "))
+	switch {
+	case cwe == "CWE-943" || strings.Contains(text, "cwe-943") || strings.Contains(text, "nosql") || strings.Contains(text, "mongodb"):
+		return "nosql_injection"
+	case cwe == "CWE-89" || cwe == "CWE-564" || strings.Contains(text, "cwe-89") || strings.Contains(text, "sql injection") || strings.Contains(text, "sql 注入") || strings.Contains(text, "sql注入"):
+		return "sql_injection"
+	case cwe == "CWE-78" || cwe == "CWE-77" || strings.Contains(text, "cwe-78") || strings.Contains(text, "command injection") || strings.Contains(text, "os command") || strings.Contains(text, "命令注入") || strings.Contains(text, "命令执行"):
+		return "command_injection"
+	case cwe == "CWE-94" || cwe == "CWE-95" || strings.Contains(text, "cwe-94") || strings.Contains(text, "code injection") || strings.Contains(text, "代码注入"):
+		return "code_injection"
+	case cwe == "CWE-79" || strings.Contains(text, "cwe-79") || strings.Contains(text, "cross-site scripting") || strings.Contains(text, "xss") || strings.Contains(text, "跨站脚本"):
+		return "xss"
+	case cwe == "CWE-22" || cwe == "CWE-23" || cwe == "CWE-36" || cwe == "CWE-73" || strings.Contains(text, "cwe-22") || strings.Contains(text, "path traversal") || strings.Contains(text, "directory traversal") || strings.Contains(text, "路径遍历") || strings.Contains(text, "路径穿越"):
+		return "path_traversal"
+	case cwe == "CWE-918" || strings.Contains(text, "cwe-918") || strings.Contains(text, "ssrf") || strings.Contains(text, "server-side request forgery") || strings.Contains(text, "服务端请求伪造"):
+		return "ssrf"
+	case cwe == "CWE-611" || strings.Contains(text, "cwe-611") || strings.Contains(text, "xxe") || strings.Contains(text, "xml external entity") || strings.Contains(text, "外部实体"):
+		return "xxe"
+	case cwe == "CWE-502" || strings.Contains(text, "cwe-502") || strings.Contains(text, "deserialization") || strings.Contains(text, "反序列化"):
+		return "deserialization"
+	case cwe == "CWE-770" || cwe == "CWE-400" || strings.Contains(text, "cwe-770") || strings.Contains(text, "unbounded") || strings.Contains(text, "allocation of resources without limits") || strings.Contains(text, "资源分配无上限") || strings.Contains(text, "分页未限制"):
+		return "unbounded_allocation"
+	case cwe == "CWE-209" || cwe == "CWE-200" || cwe == "CWE-497" || cwe == "CWE-532" || strings.Contains(text, "cwe-209") || strings.Contains(text, "error exposure") || strings.Contains(text, "错误信息泄露") || strings.Contains(text, "异常信息泄露") || strings.Contains(text, "敏感信息泄露"):
+		return "error_info_exposure"
+	case cwe == "CWE-915" || strings.Contains(text, "cwe-915") || strings.Contains(text, "mass assignment") || strings.Contains(text, "批量赋值"):
+		return "mass_assignment"
+	case cwe == "CWE-639" || cwe == "CWE-284" || cwe == "CWE-285" || cwe == "CWE-862" || cwe == "CWE-863" || strings.Contains(text, "cwe-639") || strings.Contains(text, "idor") || strings.Contains(text, "bola") || strings.Contains(text, "broken access control") || strings.Contains(text, "missing authorization") || strings.Contains(text, "越权") || strings.Contains(text, "对象级授权") || strings.Contains(text, "功能级授权") || strings.Contains(text, "访问控制缺陷"):
+		return "object_authorization"
+	case cwe == "CWE-840" || cwe == "CWE-841" || strings.Contains(text, "cwe-840") || strings.Contains(text, "cwe-841") || strings.Contains(text, "amount_integrity") || strings.Contains(text, "state_transition") || strings.Contains(text, "金额篡改") || strings.Contains(text, "价格篡改") || strings.Contains(text, "状态流转"):
+		return "business_workflow"
+	case cwe == "CWE-799" || cwe == "CWE-837" || cwe == "CWE-362" || cwe == "CWE-367" || cwe == "CWE-662" || strings.Contains(text, "cwe-799") || strings.Contains(text, "cwe-662") || strings.Contains(text, "idempotency") || strings.Contains(text, "transaction_boundary") || strings.Contains(text, "toctou") || strings.Contains(text, "幂等") || strings.Contains(text, "竞态") || strings.Contains(text, "事务边界"):
+		return "idempotency_race"
+	case cwe == "CWE-338" || cwe == "CWE-330" || cwe == "CWE-331" || strings.Contains(text, "cwe-338") || strings.Contains(text, "weak random") || strings.Contains(text, "prng") || strings.Contains(text, "伪随机") || strings.Contains(text, "随机数"):
+		return "weak_random"
+	case cwe == "CWE-798" || cwe == "CWE-259" || cwe == "CWE-321" || strings.Contains(text, "cwe-798") || strings.Contains(text, "hard-coded") || strings.Contains(text, "hardcoded") || strings.Contains(text, "硬编码"):
+		return "hardcoded_secret"
+	case cwe == "CWE-327" || cwe == "CWE-326" || cwe == "CWE-328" || strings.Contains(text, "cwe-327") || strings.Contains(text, "weak crypt") || strings.Contains(text, "弱加密") || strings.Contains(text, "弱哈希"):
+		return "weak_crypto"
+	case cwe == "CWE-601" || strings.Contains(text, "cwe-601") || strings.Contains(text, "open redirect") || strings.Contains(text, "开放重定向"):
+		return "open_redirect"
+	}
+	return strings.ToLower(strings.TrimSpace(firstNonEmpty(cwe, finding.VulnerabilityType, finding.Category)))
+}
+
 func sameAnalyzerEvidenceCluster(left, right FindingInput) bool {
 	leftPath := strings.ToLower(path.Clean(strings.ReplaceAll(left.FilePath, "\\", "/")))
 	rightPath := strings.ToLower(path.Clean(strings.ReplaceAll(right.FilePath, "\\", "/")))
 	if leftPath == "" || leftPath != rightPath {
 		return false
 	}
-	leftTaxonomy := strings.ToLower(strings.TrimSpace(firstNonEmpty(left.CWE, left.VulnerabilityType, left.Category)))
-	rightTaxonomy := strings.ToLower(strings.TrimSpace(firstNonEmpty(right.CWE, right.VulnerabilityType, right.Category)))
+	leftTaxonomy := canonicalClusterTaxonomy(left)
+	rightTaxonomy := canonicalClusterTaxonomy(right)
 	if leftTaxonomy == "" || leftTaxonomy != rightTaxonomy {
 		return false
 	}

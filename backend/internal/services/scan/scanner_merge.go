@@ -339,12 +339,33 @@ func mergeFindingVerification(base, incoming models.Finding) models.Finding {
 			base = applyTieredConflictWinner(base, incoming, incomingStatus, base, baseStatus)
 			tieredWinnerApplied = true
 		default:
+			confirmedSide, rejectedSide := base, incoming
+			confirmedTier, rejectedTier := baseTier, incomingTier
+			if incomingStatus == "confirmed" {
+				confirmedSide, rejectedSide = incoming, base
+				confirmedTier, rejectedTier = incomingTier, baseTier
+			}
+			mergedNodes := mergeDistinctChainNodesJSON(base.ChainNodes, incoming.ChainNodes)
+			base.ChainNodes = mergedNodes
 			base.VerificationStatus = "needs_review"
 			base.VerificationReason = "Conflicting verification evidence: confirmed and rejected results were returned by different scanners."
 			base.Status = "open"
 			if baseTier >= 2 && incomingTier >= 2 {
 				meta := findingMetadataObject(base.FindingMetadata)
 				meta["conflict_arbitration_required"] = true
+				meta["conflict_confirmed_reason"] = strings.TrimSpace(confirmedSide.VerificationReason)
+				meta["conflict_rejected_reason"] = strings.TrimSpace(rejectedSide.VerificationReason)
+				meta["conflict_confirmed_scanner"] = strings.TrimSpace(confirmedSide.Scanner)
+				meta["conflict_rejected_scanner"] = strings.TrimSpace(rejectedSide.Scanner)
+				meta["conflict_confirmed_method"] = strings.TrimSpace(confirmedSide.VerificationMethod)
+				meta["conflict_rejected_method"] = strings.TrimSpace(rejectedSide.VerificationMethod)
+				meta["conflict_confirmed_tier"] = confirmedTier
+				meta["conflict_rejected_tier"] = rejectedTier
+				meta["conflict_confirmed_chain_nodes"] = confirmedSide.ChainNodes
+				meta["conflict_rejected_chain_nodes"] = rejectedSide.ChainNodes
+				meta["conflict_chain_nodes"] = mergedNodes
+				meta["conflict_confirmed_unresolved_gaps"] = extractUnresolvedRecoveryGaps(confirmedSide.FindingMetadata)
+				meta["conflict_rejected_unresolved_gaps"] = extractUnresolvedRecoveryGaps(rejectedSide.FindingMetadata)
 				base.FindingMetadata = marshalFindingObject(meta)
 			}
 		}
@@ -415,6 +436,52 @@ func applyTieredConflictWinner(base, winner models.Finding, winnerStatus string,
 	return base
 }
 
+func mergeDistinctChainNodesJSON(leftRaw, rightRaw string) string {
+	leftNodes := modelChainNodesToAgent(leftRaw)
+	rightNodes := modelChainNodesToAgent(rightRaw)
+	if len(leftNodes) == 0 && len(rightNodes) == 0 {
+		return firstNonEmpty(strings.TrimSpace(leftRaw), strings.TrimSpace(rightRaw), "[]")
+	}
+	if len(leftNodes) == 0 {
+		return agentChainNodesJSON(rightNodes)
+	}
+	if len(rightNodes) == 0 {
+		return agentChainNodesJSON(leftNodes)
+	}
+	combined := make([]ai.FindingChainNode, 0, len(leftNodes)+len(rightNodes))
+	seen := make(map[string]bool, len(leftNodes)+len(rightNodes))
+	for _, n := range append(leftNodes, rightNodes...) {
+		key := fmt.Sprintf("%s|%s|%d|%s", strings.ToLower(strings.TrimSpace(n.Role)), normalizeRelativePath(n.FilePath), n.Line, strings.TrimSpace(n.Evidence))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		combined = append(combined, n)
+	}
+	return agentChainNodesJSON(combined)
+}
+
+func extractUnresolvedRecoveryGaps(metadataRaw string) []string {
+	trace := recoveryTraceFromMetadata(metadataRaw)
+	if trace == nil {
+		return nil
+	}
+	var gaps []string
+	for _, g := range trace.RemainingGaps {
+		if strings.TrimSpace(g) != "" {
+			gaps = appendUniqueString(gaps, strings.TrimSpace(g))
+		}
+	}
+	if len(trace.Steps) > 0 {
+		for _, g := range trace.Steps[len(trace.Steps)-1].Missing {
+			if strings.TrimSpace(g) != "" {
+				gaps = appendUniqueString(gaps, strings.TrimSpace(g))
+			}
+		}
+	}
+	return gaps
+}
+
 func verificationEvidenceTier(f models.Finding) int {
 	metadata := findingMetadataObject(f.FindingMetadata)
 	method := strings.ToLower(strings.TrimSpace(f.VerificationMethod))
@@ -483,7 +550,7 @@ func verificationEvidenceTier(f models.Finding) int {
 			strings.Contains(metaLower, `"evidence_recovery"`)
 		if !hasAIMarker {
 			switch {
-			case scanner == "sink_discovery" || scanner == "rule" || scanner == "regex" || scanner == "candidate" || strings.HasPrefix(scanner, "rule:"):
+			case scanner == "sink_discovery" || scanner == "baseline_regression_seed" || scanner == "rule" || scanner == "regex" || scanner == "candidate" || strings.HasPrefix(scanner, "rule:"):
 				isLowTierHeuristic = true
 			case isExternalToolScanner(scanner) && normalizeAgentVerificationStatus(f.VerificationStatus) != "not_required":
 				isLowTierHeuristic = true

@@ -1,11 +1,16 @@
 package scan
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/aicr/platform/internal/models"
 	"github.com/aicr/platform/internal/services/ai"
@@ -49,6 +54,7 @@ func finalizeQuickCandidateFindings(db *gorm.DB, task *models.ScanTask, sourcePr
 		return nil, err
 	}
 	candidates = restoreToolFindingPresentations(candidates)
+	candidates = syncRejectedFindingsEvidenceContract(candidates)
 	candidates, err = generateScanFindingRepairs(db, task, candidates)
 	if err != nil {
 		return nil, err
@@ -129,6 +135,7 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		}
 		return nil, nil
 	}
+	candidates = arbitrateConflictingMergedFindings(activeScanContext(task.ID), db, task, codePath, candidates, nil)
 	// Re-derive claimed flows from the original source before the evidence
 	// contract and persistence (paths are still repository-relative here).
 	proofModels := loadSecurityModelLibrary(db, task.ProjectID, codePath)
@@ -221,6 +228,7 @@ func finalizeCandidateFindings(db *gorm.DB, task *models.ScanTask, codePath, sou
 		return nil, err
 	}
 	candidates = restoreToolFindingPresentations(candidates)
+	candidates = syncRejectedFindingsEvidenceContract(candidates)
 	recordAgentFindingSetCheckpoint(db, task, "verification", "pre_persistence", candidates)
 	candidates, err = generateScanFindingRepairs(db, task, candidates)
 	if err != nil {
@@ -546,4 +554,253 @@ func normalizeCandidateFindingsObserved(task *models.ScanTask, findings []models
 		progress(len(findings))
 	}
 	return normalized
+}
+
+func findingNeedsConflictArbitration(f models.Finding) bool {
+	meta := findingMetadataObject(f.FindingMetadata)
+	return metadataBool(meta, "conflict_arbitration_required")
+}
+
+func countUnresolvedConflictGapTokens(raw interface{}) int {
+	var items []string
+	switch typed := raw.(type) {
+	case []string:
+		items = typed
+	case []interface{}:
+		for _, v := range typed {
+			items = append(items, fmt.Sprint(v))
+		}
+	}
+	count := 0
+	for _, g := range items {
+		lower := strings.ToLower(strings.TrimSpace(g))
+		if lower == "" {
+			continue
+		}
+		if textContainsAny(lower, "inventory_not_found", "local_lookup_unresolved", "reference_not_found", "automated_verification_incomplete", "round_limit") {
+			count++
+		}
+	}
+	return count
+}
+
+func collectConflictArbitrationNodeSnippets(codePath string, finding models.Finding, meta map[string]interface{}) string {
+	nodesRaw := firstNonEmpty(fmt.Sprint(meta["conflict_chain_nodes"]), finding.ChainNodes)
+	nodes := modelChainNodesToAgent(nodesRaw)
+	seen := map[string]bool{}
+	var sections []string
+	for _, node := range nodes {
+		fp := normalizeRelativePath(firstNonEmpty(node.FilePath, finding.FilePath))
+		if fp == "" {
+			continue
+		}
+		key := fmt.Sprintf("%s:%d", fp, node.Line)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		excerpt := strings.TrimSpace(firstNonEmpty(node.FunctionCode, node.Evidence))
+		if strings.TrimSpace(codePath) != "" && node.Line > 0 {
+			absPath := filepath.Join(codePath, filepath.FromSlash(fp))
+			if raw, err := os.ReadFile(absPath); err == nil {
+				lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+				if snip, _ := codeSnippet(lines, node.Line, 6); strings.TrimSpace(snip) != "" {
+					excerpt = snip
+				}
+			}
+		}
+		if excerpt != "" {
+			sections = append(sections, fmt.Sprintf("[%s] %s:%d\n%s", firstNonEmpty(node.Role, "node"), fp, node.Line, truncateUTF8Bytes(excerpt, 2048)))
+		}
+		if len(sections) >= 8 {
+			break
+		}
+	}
+	return strings.Join(sections, "\n\n")
+}
+
+func offlineDeterministicConflictVerdict(finding models.Finding, meta map[string]interface{}) (string, string) {
+	confirmedReason := strings.TrimSpace(fmt.Sprint(meta["conflict_confirmed_reason"]))
+	rejectedReason := strings.TrimSpace(fmt.Sprint(meta["conflict_rejected_reason"]))
+	if confirmedReason == "<nil>" {
+		confirmedReason = ""
+	}
+	if rejectedReason == "<nil>" {
+		rejectedReason = ""
+	}
+	confirmedGaps := countUnresolvedConflictGapTokens(meta["conflict_confirmed_unresolved_gaps"])
+	rejectedGaps := countUnresolvedConflictGapTokens(meta["conflict_rejected_unresolved_gaps"])
+	if rejectedGaps == 0 && confirmedGaps > 0 {
+		return "rejected", firstNonEmpty(rejectedReason, "冲突终局裁决：驳回方已完成无缺口本地源码核验，确认方仍存在未闭合检索缺口。")
+	}
+	if confirmedGaps == 0 && rejectedGaps > 0 {
+		return "confirmed", firstNonEmpty(confirmedReason, "冲突终局裁决：确认方已完成无缺口本地源码链路核验，驳回方存在未闭合检索缺口。")
+	}
+
+	confirmedTier := jsonIntWithFallback(meta["conflict_confirmed_tier"], 2)
+	rejectedTier := jsonIntWithFallback(meta["conflict_rejected_tier"], 2)
+	rejectedHasConcreteCounterproof := textContainsAny(strings.ToLower(rejectedReason),
+		"override", "overridden", "methods.", "覆盖", "重写",
+		"unmounted", "未挂载", "dead code", "死代码", "0 callers", "0 处静态路由", "0 处跨文件调用",
+		"parameterized", "参数化", "allowlist", "whitelist", "白名单", "joi.", "schema.validate",
+	)
+	if rejectedHasConcreteCounterproof && rejectedTier >= confirmedTier {
+		return "rejected", firstNonEmpty(rejectedReason, "冲突终局裁决：源码反例证明该路径已被具体控制器覆盖、未挂载或存在有效防护。")
+	}
+	if confirmedTier > rejectedTier {
+		return "confirmed", firstNonEmpty(confirmedReason, "冲突终局裁决：独立盲审级源码链路证明优先于低层级驳回。")
+	}
+	if rejectedTier > confirmedTier {
+		return "rejected", firstNonEmpty(rejectedReason, "冲突终局裁决：独立盲审级源码反证优先于低层级确认。")
+	}
+	confirmedNodesRaw := strings.TrimSpace(fmt.Sprint(meta["conflict_confirmed_chain_nodes"]))
+	rejectedNodesRaw := strings.TrimSpace(fmt.Sprint(meta["conflict_rejected_chain_nodes"]))
+	if chainNodeCount(confirmedNodesRaw) > chainNodeCount(rejectedNodesRaw) && !rejectedHasConcreteCounterproof {
+		return "confirmed", firstNonEmpty(confirmedReason, "冲突终局裁决：确认方提供了更完整的跨节点源码传播链证据。")
+	}
+	if rejectedHasConcreteCounterproof || rejectedReason != "" {
+		return "rejected", firstNonEmpty(rejectedReason, "冲突终局裁决：源码反例推翻了未闭合假设。")
+	}
+	return "confirmed", firstNonEmpty(confirmedReason, "冲突终局裁决：确认方源码链路成立。")
+}
+
+func parseConflictArbitrationLLMVerdict(raw string) (string, string, bool) {
+	cleaned := strings.TrimSpace(raw)
+	if start := strings.Index(cleaned, "{"); start >= 0 {
+		if end := strings.LastIndex(cleaned, "}"); end > start {
+			cleaned = cleaned[start : end+1]
+		}
+	}
+	var payload struct {
+		Verdict string `json:"verdict"`
+		Status  string `json:"status"`
+		Reason  string `json:"reason"`
+	}
+	if json.Unmarshal([]byte(cleaned), &payload) != nil {
+		return "", "", false
+	}
+	v := normalizeAgentVerificationStatus(firstNonEmpty(payload.Verdict, payload.Status))
+	if v != "confirmed" && v != "rejected" {
+		return "", "", false
+	}
+	return v, strings.TrimSpace(payload.Reason), true
+}
+
+func arbitrateConflictingMergedFindings(
+	ctx context.Context,
+	db *gorm.DB,
+	task *models.ScanTask,
+	codePath string,
+	findings []models.Finding,
+	explicitAdapter ai.LLMAdapter,
+) []models.Finding {
+	hasConflict := false
+	for i := range findings {
+		if findingNeedsConflictArbitration(findings[i]) {
+			hasConflict = true
+			break
+		}
+	}
+	if !hasConflict {
+		return findings
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	adapter := explicitAdapter
+	if adapter == nil && db != nil && task != nil {
+		llmRuntime := ai.EffectiveRuntimeConfig(db, task.UserID)
+		if ai.RuntimeConfigAvailable(llmRuntime) {
+			agentRuntime := ai.AgentRuntimeConfig(llmRuntime)
+			agentRuntime.Model = firstNonEmpty(agentRuntime.ConfirmerModel, agentRuntime.AnalyzerModel, agentRuntime.Model)
+			adapter = ai.NewAdapterWithRuntimeConfig(agentRuntime)
+		}
+	}
+
+	resolvedCount := 0
+	for i := range findings {
+		if !findingNeedsConflictArbitration(findings[i]) {
+			continue
+		}
+		meta := findingMetadataObject(findings[i].FindingMetadata)
+		functionSrc := strings.TrimSpace(firstNonEmpty(findings[i].FunctionCode, findings[i].CodeSnippet))
+		if functionSrc == "" && strings.TrimSpace(codePath) != "" && strings.TrimSpace(findings[i].FilePath) != "" {
+			absPath := filepath.Join(codePath, filepath.FromSlash(normalizeRelativePath(findings[i].FilePath)))
+			if raw, err := os.ReadFile(absPath); err == nil {
+				lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+				functionSrc = hydratedSinkFunctionCode(findings[i].FilePath, absPath, string(raw), lines, max(1, findings[i].LineNumber))
+			}
+		}
+		confirmedReason := strings.TrimSpace(fmt.Sprint(meta["conflict_confirmed_reason"]))
+		rejectedReason := strings.TrimSpace(fmt.Sprint(meta["conflict_rejected_reason"]))
+		nodeSnippets := collectConflictArbitrationNodeSnippets(codePath, findings[i], meta)
+
+		verdict, reason, mode := "", "", "deterministic_tiebreak"
+		if adapter != nil {
+			callCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			messages := []ai.Message{
+				{
+					Role:    "system",
+					Content: "你是独立终局安全仲裁器（Conflict Arbitrator）。同一源码位置出现了 confirmed 与 rejected 的冲突结论。请严格核对下方真实函数源码与双方调用链节点：若路由未挂载、被具体控制器方法覆盖（override）、或存在有效类型/权限/参数化防护，必须输出 rejected；仅当外部可控输入真实可达该汇点且无有效防护时输出 confirmed。禁止输出 needs_review，仅输出严格 JSON：{\"verdict\":\"confirmed\"|\"rejected\",\"reason\":\"基于源码行号的终局裁决理由\"}。",
+				},
+				{
+					Role: "user",
+					Content: fmt.Sprintf(
+						"候选位置: %s:%d (%s %s)\n\n[确认方理由]\n%s\n\n[驳回方理由]\n%s\n\n[目标函数源码]\n%s\n\n[双方关联调用链节点源码]\n%s",
+						findings[i].FilePath, findings[i].LineNumber, findings[i].CWE, findings[i].Title,
+						confirmedReason, rejectedReason,
+						truncateUTF8Bytes(functionSrc, 8192),
+						truncateUTF8Bytes(nodeSnippets, 8192),
+					),
+				},
+			}
+			resp, err := adapter.Chat(callCtx, messages)
+			cancel()
+			if err == nil {
+				if llmVerdict, llmReason, ok := parseConflictArbitrationLLMVerdict(resp); ok {
+					verdict = llmVerdict
+					reason = firstNonEmpty(llmReason, confirmedReason, rejectedReason)
+					mode = "llm_blind_arbitration"
+				}
+			}
+		}
+		if verdict == "" {
+			verdict, reason = offlineDeterministicConflictVerdict(findings[i], meta)
+		}
+
+		delete(meta, "conflict_arbitration_required")
+		meta["conflict_arbitration"] = map[string]interface{}{
+			"resolved": true,
+			"verdict":  verdict,
+			"mode":     mode,
+		}
+		findings[i].FindingMetadata = marshalFindingObject(meta)
+		findings[i].VerificationStatus = verdict
+		findings[i].VerificationReason = reason
+		if mode == "llm_blind_arbitration" || strings.TrimSpace(findings[i].VerificationMethod) == "" {
+			findings[i].VerificationMethod = "independent_blind_review"
+		}
+		findings[i].Status = statusWithVerification(findings[i].Status, verdict)
+		findings[i].MissingEvidence = "[]"
+		if verdict == "confirmed" {
+			findings[i].IsVerified = true
+			if findings[i].Confidence < 0.85 {
+				findings[i].Confidence = 0.85
+			}
+		} else {
+			findings[i].IsVerified = false
+			findings[i].FixCode = ""
+			if findings[i].Confidence > 0.35 {
+				findings[i].Confidence = 0.35
+			}
+			findings[i] = syncRejectedFindingEvidenceContract(findings[i])
+		}
+		resolvedCount++
+	}
+	if resolvedCount > 0 && task != nil && strings.TrimSpace(task.ID) != "" {
+		recordAgentCheckpoint(db, task.ID, "conflict_arbitration", "Conflict Arbitration", "verification", resolvedCount, map[string]interface{}{
+			"resolved_conflicts": resolvedCount,
+		})
+	}
+	return findings
 }
